@@ -1,0 +1,44 @@
+name: Verify reviewed source
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: Approved tagged commit SHA
+        required: true
+        type: string
+      ledger_sha256:
+        description: Approved review ledger SHA-256
+        required: true
+        type: string
+      archive_sha256:
+        description: Approved source ZIP SHA-256
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: >-
+      ${{ github.event.repository.visibility == 'public'
+          && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.12'
+      - name: Build and test the exact reviewed source ZIP
+        env:
+          APPROVED_COMMIT: ${{ inputs.commit_sha }}
+          APPROVED_LEDGER: ${{ inputs.ledger_sha256 }}
+          APPROVED_ARCHIVE: ${{ inputs.archive_sha256 }}
+        run: >-
+          python -B tools/verify_reviewed_source.py
+          --commit "$APPROVED_COMMIT" --ledger-sha256 "$APPROVED_LEDGER" --archive-sha256 "$APPROVED_ARCHIVE"

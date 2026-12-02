@@ -1,0 +1,652 @@
+#include "ColonySimulation.h"
+#include "LocalTables.h"
+#include "NestDepth.h"
+#include "ScentNavigation.h"
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+#include <stdexcept>
+
+namespace antcolonysim {
+namespace {
+using Side = Nest::Colony;
+constexpr std::array sides{Side::Black, Side::Red};
+constexpr int nestCapacity = 500;
+constexpr int maleBreeder = 0x20;
+constexpr int queenBreeder = 0x40;
+constexpr int color(Side side) {
+    return side == Side::Red ? 0x80 : 0;
+}
+bool inGrid(GridPoint p, bool inside) {
+    return p.x >= 0 && p.x < (inside ? 64 : 128) && p.y >= (inside ? 1 : 0) && p.y < 64;
+}
+// A lone red breeder cannot collect food. Quick Game reserves an otherwise
+// reproductive roll for a worker until red has a worker or soldier again.
+int redWorkforceCaste(GameMode mode, int rolledCaste, bool hasForager) {
+    if (mode == GameMode::Quick && !hasForager &&
+        (rolledCaste == maleBreeder || rolledCaste == queenBreeder))
+        return 0x10;
+    return rolledCaste;
+}
+void tallyAdult(ColonyCensus &census, int caste) {
+    if (caste == 0x10) {
+        ++census.workers;
+    } else if (caste == 0x30) {
+        ++census.soldiers;
+    } else {
+        ++census.breeders;
+        if (caste == maleBreeder)
+            ++census.maleBreeders;
+        else if (caste == queenBreeder)
+            ++census.newQueens;
+    }
+}
+
+int blackHatchCaste(const ColonyCensus &census, bool playerActive,
+                    const ColonySimulation::Weights &weights) {
+    struct Quota {
+        int target, current, caste;
+    };
+    const int breederTarget = weights[2] / 2;
+    const std::array quotas{
+        Quota{weights[0], census.workers + playerActive, 0x10},
+        Quota{weights[1], census.soldiers, 0x30},
+        Quota{breederTarget, census.maleBreeders, maleBreeder},
+        Quota{breederTarget, census.newQueens, queenBreeder},
+    };
+    const int total = census.workers + census.soldiers + census.maleBreeders +
+                      census.newQueens + playerActive;
+    const auto shortfall = [total](const Quota &quota) {
+        return quota.target - (total ? 100 * quota.current / total : 0);
+    };
+    const auto best = std::ranges::max_element(quotas, {}, shortfall);
+    return shortfall(*best) > 0 ? best->caste : quotas.front().caste;
+}
+} // namespace
+
+ColonySimulation::ColonySimulation(SurfaceWorld &surface, Nest &nest,
+                                   std::vector<std::uint8_t> sineTable, GameMode mode,
+                                   bool caterpillars, std::optional<RaidPolicy> raidPolicy)
+    : surface_(surface), nest_(nest), sine_(std::move(sineTable)), passable_(128 * 64),
+      battleRandom_(surface.randomState() ? surface.randomState() : 1), battles_(fightRules()),
+      mode_(mode), raidPolicy_(std::move(raidPolicy)) {
+    registerWildlife();
+    if (mode_ != GameMode::Experimental)
+        surface_.placeStartingFood(sine_);
+    targets_.reserve(passable_.size());
+    spiderActor_->random = GameRandom(surface_.randomState() ? surface_.randomState() : 1);
+    redFlightRandom_ = spiderActor_->random;
+    for (int x = 0; x < 128; ++x)
+        for (int y = 0; y < 64; ++y)
+            if (!surface_.house() && surface_.tile(x, y) == 0x38)
+                pits_.push_back({x, y});
+    for (auto side : sides) {
+        auto &group = colonies_[index(side)];
+        group.ants.reserve(nestCapacity);
+        group.brood.reserve(nestCapacity);
+        group.census.queenAlive = activateQueen(side);
+    }
+    for (int x = 0; x < 128; ++x)
+        for (int y = 0; y < 64; ++y) {
+            const int life = surface_.life(x, y);
+            if (life == 0 || life >= 0xfe)
+                continue;
+            const auto side = (life & 0x80) ? Side::Red : Side::Black;
+            newWorker(colonies_[index(side)], side, {x, y}, life & 0x70, life & 7, false);
+        }
+    auto &redAdults = colonies_[index(Side::Red)].ants;
+    if (redAdults.size() == 1) {
+        auto &starter = redAdults.front();
+        const auto caste = redWorkforceCaste(mode_, starter.caste, false);
+        if (starter.caste != caste) {
+            starter.caste = caste;
+            mark(starter.at, false, Side::Red,
+                 static_cast<std::uint8_t>(color(Side::Red) + caste + starter.direction));
+        }
+    }
+    rebuildSurfaceRoutes();
+    for (auto side : sides) {
+        auto &g = colonies_[index(side)];
+        rebuildNestRoutes(g, side);
+        count(g, side);
+        if (mode_ == GameMode::Full)
+            g.populationSnapshot =
+                g.census.adults() + (side == Side::Black && nest_.playerActive());
+    }
+    if (caterpillars)
+        spawnCaterpillar();
+}
+void ColonySimulation::setAllocation(bool caste, Weights weights, bool automatic) {
+    if (std::ranges::any_of(weights, [](int v) { return v < 0 || v > 100; }) ||
+        std::accumulate(weights.begin(), weights.end(), 0) != 100)
+        throw std::invalid_argument("Invalid colony allocation");
+    (caste ? casteWeights_ : taskWeights_) = weights;
+    if (!caste)
+        automaticNursing_ = automatic;
+}
+void ColonySimulation::depositAlarm(GridPoint at) {
+    alarmScent_.dose(at, 50, 200);
+}
+
+void ColonySimulation::playerFoodStep(bool fresh) {
+    const auto ant = nest_.yellow();
+    if (!ant.carryingFood || ant.underground)
+        return;
+
+    constexpr unsigned loadedCharge = 200, remainingCharge = 10;
+    const unsigned dose = fresh ? loadedCharge : playerFoodScent_;
+    playerFoodScent_ = dose - (!fresh && dose > remainingCharge);
+    colonies_[index(Side::Black)].scent[1].raise({ant.x, ant.y}, static_cast<std::uint8_t>(dose));
+}
+void ColonySimulation::rebuildSurfaceRoutes() {
+    targets_.clear();
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 128; ++x) {
+            passable_[y * 128 + x] = surface_.antWalkable(x, y);
+        }
+    for (const auto side : sides) {
+        targets_.clear();
+        for (int y = 0; y < 64; ++y) {
+            const int x = surface_.entranceX(side == Side::Red, y);
+            if (x && !nest_.flooded(1) && surface_.isEntrance(x, y))
+                targets_.push_back({x, y});
+        }
+        colonies_[index(side)].home.rebuild(passable_, targets_);
+    }
+    revision_ = surface_.terrainRevision();
+}
+void ColonySimulation::rebuildNestRoutes(Colony &g, Side side) {
+    targets_.clear();
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x) {
+            const auto t = nest_.tile(x, y, side);
+            const bool mouth = y == 0 && !nest_.flooded(1) &&
+                               surface_.entranceX(side == Side::Red, x) != 0 && t == 0x18;
+            const auto life = nest_.adultAt(x, y, side);
+            const bool stationary = life && (life >= 0xfe || (life & 0x78) == 0x60 ||
+                                             (life & 0x78) == 0x68 || (life & 0x70) == 0);
+            passable_[y * 64 + x] = !stationary && (mouth || (y > 0 && t < 0x20));
+            if (mouth)
+                targets_.push_back({x, y});
+        }
+    g.exits.rebuild(std::span{passable_}.first(64 * 64), targets_);
+    for (int y = 1; y < 64; ++y)
+        for (int x = 0; x < 64; ++x) {
+            const auto t = nest_.tile(x, y, side);
+            if (!nest_.life(x, y, side) && t >= 0x20 && t <= 0x2e)
+                passable_[y * 64 + x] = 1;
+        }
+    g.digExits.rebuild(std::span{passable_}.first(64 * 64), targets_);
+}
+std::uint8_t ColonySimulation::occupant(GridPoint p, bool inside, Side c) const {
+    return inside ? nest_.adultAt(p.x, p.y, c) : surface_.life(p.x, p.y);
+}
+void ColonySimulation::mark(GridPoint p, bool inside, Side c, std::uint8_t type) {
+    if (inside)
+        nest_.setAnt(p.x, p.y, c, type);
+    else
+        surface_.setAnt(p.x, p.y, type);
+}
+void ColonySimulation::move(Worker &ant, Side c, GridPoint to, bool inside, int direction,
+                            std::optional<Side> destinationNest) {
+    if (inside && nest_.flooded(to.y))
+        return;
+    mark(ant.at, ant.inside, ant.nestSide, 0);
+    if (to != ant.at || inside != ant.inside)
+        ant.body.successfulStep();
+    ant.nestSide = destinationNest.value_or(c);
+    ant.at = to;
+    ant.inside = inside;
+    ant.direction = direction;
+    mark(to, inside, ant.nestSide,
+         static_cast<std::uint8_t>(color(c) + ant.caste + (ant.carrying ? 8 : 0) + direction));
+    if (!inside && ant.scentStrength > 0) {
+        colonies_[index(c)].scent[ant.carrying ? 1 : 0].raise(
+            to, static_cast<std::uint8_t>(ant.scentStrength--));
+    }
+}
+void ColonySimulation::work(Colony &g, Side side, Worker &ant) {
+    auto &rng = surface_.random();
+    if (ant.inside && ant.carrying) {
+        std::array<GridDirection, 8> free{};
+        std::size_t count = 0;
+        const int reverse = (ant.direction + 4) % 8;
+        for (int i = 0; i < 8; ++i) {
+            const int d = (ant.direction + i) % 8;
+            const auto p = gridNeighbor(ant.at, clockwiseDirections[d]);
+            if (d != reverse && inGrid(p, true) && !occupant(p, true, side) &&
+                nest_.tile(p.x, p.y, side) < 0x20)
+                free[count++] = clockwiseDirections[d];
+        }
+        const auto inward = nestInwardStep(g.exits, ant.at, std::span{free}.first(count));
+        if (inward && (ant.at.y <= 2 || rng.draw(16) != 0)) {
+            move(ant, side, gridNeighbor(ant.at, *inward), true, static_cast<int>(*inward));
+            return;
+        }
+        if (ant.at.y == 1) {
+            // Keep traffic moving into the shaft when another ant briefly blocks the landing.
+            for (auto d : std::span{free}.first(count)) {
+                auto p = gridNeighbor(ant.at, d);
+                if (p.y > ant.at.y) {
+                    move(ant, side, p, true, static_cast<int>(d));
+                    return;
+                }
+            }
+            yieldEntrance(g, side, ant);
+            return;
+        }
+        if (nest_.storeFood(ant.at.x, ant.at.y, side)) {
+            ant.carrying = false;
+            if (ant.raid == RaidPhase::Delivering) {
+                ++encounters_.raidDeposits;
+                encounters_.lastRaidDeposit = {ant.at, ant.id};
+                ant.raid = RaidPhase::Idle;
+            }
+            ++g.census.delivered;
+            g.census.depositDepthSum += ant.at.y;
+            g.census.deepestDeposit =
+                std::max(g.census.deepestDeposit, static_cast<unsigned>(ant.at.y));
+            if (rng.draw(100) > g.census.health)
+                feed(g, side, ant.at);
+            const auto weights = side == Side::Black ? taskWeights_ : Weights{60, 20, 20};
+            const int role = rng.draw(100);
+            ant.nestTask = role < weights[0] ? 0 : (role < weights[0] + weights[1] ? 1 : 2);
+            ant.dutyTurns = ant.nestTask ? 16 : 0;
+            move(ant, side, ant.at, true, ant.direction);
+            return;
+        }
+        if (count) {
+            auto d = free[rng.draw(static_cast<int>(count))];
+            move(ant, side, gridNeighbor(ant.at, d), true, static_cast<int>(d));
+        }
+        return;
+    }
+    if (ant.migrating && !ant.inside)
+        return;
+    if (ant.inside && ant.nestSide == side && ant.nestTask == 2 && ant.dutyTurns &&
+        nurseBrood(g, side, ant)) {
+        if (g.census.health < 100 && !(cycle_ & 7))
+            feed(g, side, ant.at);
+        return;
+    }
+    const bool forager = ant.migrating || ant.caste == 0x10 || ant.caste == 0x30;
+    if (ant.inside && (ant.carryingDirt || (ant.dutyTurns && ant.nestTask == 1))) {
+        growNest(g, side, ant);
+        return;
+    }
+    if (ant.inside && (ant.dutyTurns > 0 || !forager)) {
+        const auto openFloor = [&](GridPoint cell) {
+            return inGrid(cell, true) && occupant(cell, true, side) == 0 &&
+                   nest_.tile(cell.x, cell.y, side) < 0x20;
+        };
+        const auto hasFreeOutward = [&](GridPoint at, int depth, GridPoint blocked) {
+            return std::ranges::any_of(clockwiseDirections, [&](GridDirection heading) {
+                const auto next = gridNeighbor(at, heading);
+                const int nextDepth = g.exits.distance(next);
+                return next != blocked && nextDepth >= 0 && nextDepth < depth && openFloor(next);
+            });
+        };
+        const auto hasWaitingForager = [&](GridPoint choke) {
+            const int depth = g.exits.distance(choke);
+            if (depth <= 0)
+                return false;
+            return std::ranges::any_of(clockwiseDirections, [&](GridDirection heading) {
+                const auto at = gridNeighbor(choke, heading);
+                const int nextDepth = g.exits.distance(at);
+                if (!inGrid(at, true) || nextDepth != depth + 1)
+                    return false;
+                const int marker = occupant(at, true, side);
+                const int type = marker & 0xf8;
+                return (type == color(side) + 0x10 || type == color(side) + 0x30) &&
+                       !hasFreeOutward(at, nextDepth, choke);
+            });
+        };
+        const auto hasWaitingCarrier = [&](GridPoint choke) {
+            if (choke.y != 2)
+                return false;
+            for (const auto heading :
+                 {GridDirection::North, GridDirection::NorthEast, GridDirection::NorthWest}) {
+                const auto landing = gridNeighbor(choke, heading);
+                if (!inGrid(landing, true) || !surface_.entranceX(side == Side::Red, landing.x))
+                    continue;
+                const int type = occupant(landing, true, side) & 0xf8;
+                if (type != color(side) + 0x18 && type != color(side) + 0x38)
+                    continue;
+                const bool canPass = std::ranges::any_of(clockwiseDirections, [&](GridDirection d) {
+                    const auto next = gridNeighbor(landing, d);
+                    return next.y > landing.y && openFloor(next);
+                });
+                if (!canPass)
+                    return true;
+            }
+            return false;
+        };
+        if (ant.at.y == 1 && surface_.entranceX(side == Side::Red, ant.at.x)) {
+            // The entrance has one landing. A resident must yield even when the tunnel is crowded.
+            for (int d : {2, 6, 3, 5, 4}) {
+                const auto next = gridNeighbor(ant.at, clockwiseDirections[d]);
+                if (!inGrid(next, true) || occupant(next, true, side))
+                    continue;
+                if (next.y <= 1 && nest_.tile(next.x, next.y, side) >= 0x20)
+                    continue;
+                if (nest_.tile(next.x, next.y, side) >= 0x20)
+                    nest_.excavateWorker(next.x, next.y, side);
+                if (nest_.tile(next.x, next.y, side) < 0x20) {
+                    move(ant, side, next, true, d);
+                    return;
+                }
+            }
+            if (!ant.dutyTurns && !forager) {
+                // A resident that yielded into the landing can wait outside the shaft.
+                if (const auto exit = exitTile(side, ant.at.x)) {
+                    move(ant, side, exit->first, false, static_cast<int>(exit->second));
+                    return;
+                }
+            }
+        }
+        const int depth = g.exits.distance(ant.at);
+        if (ant.at.y >= 2 &&
+            ((hasWaitingForager(ant.at) && hasFreeOutward(ant.at, depth, ant.at)) ||
+             hasWaitingCarrier(ant.at))) {
+            // Keep the mouth approach clear for traffic headed either way.
+            constexpr std::array sideSteps{2, 6, 3, 5, 4, 1, 7, 0};
+            for (const int d : sideSteps) {
+                const auto next = gridNeighbor(ant.at, clockwiseDirections[d]);
+                const int nextDepth = g.exits.distance(next);
+                if (next.y >= 2 && openFloor(next) && (nextDepth < 0 || nextDepth >= depth) &&
+                    !hasWaitingForager(next) && !hasWaitingCarrier(next)) {
+                    move(ant, side, next, true, d);
+                    return;
+                }
+            }
+            // Only an actual queue with a free exit ahead can request a side cell.
+            for (const int d : {2, 6, 3, 5}) {
+                const auto next = gridNeighbor(ant.at, clockwiseDirections[d]);
+                if (next.y >= 2 && inGrid(next, true) && !occupant(next, true, side) &&
+                    nest_.excavateWorker(next.x, next.y, side)) {
+                    move(ant, side, next, true, d);
+                    return;
+                }
+            }
+        }
+        if (ant.dutyTurns > 0)
+            --ant.dutyTurns;
+        const auto d = clockwiseDirections[rng.draw(8)];
+        const auto next = gridNeighbor(ant.at, d);
+        if (ant.nestTask == 2 && g.census.health < 100 && !(cycle_ & 7))
+            feed(g, side, ant.at);
+        if (!inGrid(next, true) || occupant(next, true, side) ||
+            (next.y == 1 && surface_.entranceX(side == Side::Red, next.x)) ||
+            hasWaitingForager(next))
+            return;
+        const int tile = nest_.tile(next.x, next.y, side);
+        if (ant.nestTask == 1 && tile >= 0x20 && tile <= 0x2e)
+            nest_.excavate(next.x, next.y, side);
+        if (nest_.tile(next.x, next.y, side) < 0x20)
+            move(ant, side, next, true, static_cast<int>(d));
+        return;
+    }
+    const bool homeward = ant.carrying || !forager;
+    if (!ant.inside && homeward && g.home.distance(ant.at) == 0) {
+        const GridPoint landing{ant.at.y, 1};
+        if (!nest_.flooded(landing.y) && !occupant(landing, true, side))
+            move(ant, side, landing, true, 4);
+        return;
+    }
+    if (!ant.inside) {
+        surfaceForage(g, side, ant);
+        return;
+    }
+    const bool excavating = g.exits.distance(ant.at) < 0;
+    const auto &field = excavating ? g.digExits : g.exits;
+    const int distance = field.distance(ant.at);
+    std::array<GridDirection, 8> candidates{};
+    std::size_t n = 0;
+    constexpr std::array offsets{0, -1, 1, -2, 2, -3, 3, 4};
+    for (int offset : offsets) {
+        const auto d = clockwiseDirections[(ant.direction + offset + 8) % 8];
+        const auto next = gridNeighbor(ant.at, d);
+        if (ant.inside && next.y == 0 && next.x >= 0 && next.x < 64 && field.distance(next) == 0) {
+            if (const auto exit = exitTile(side, next.x)) {
+                ant.scentStrength = 200;
+                move(ant, side, exit->first, false, static_cast<int>(exit->second));
+                return;
+            }
+        }
+        if (!inGrid(next, ant.inside) || occupant(next, ant.inside, side))
+            continue;
+        if (field.distance(next) >= 0)
+            candidates[n++] = d;
+    }
+    if (!n)
+        return;
+    auto step = field.step(ant.at, std::span{candidates}.first(n));
+    // Move aside when another ant occupies the preferred route.
+    if (!step && (distance < 0 || rng.draw(4) == 0))
+        step = candidates[rng.draw(static_cast<int>(n))];
+    if (step) {
+        const auto next = gridNeighbor(ant.at, *step);
+        if (ant.inside && nest_.tile(next.x, next.y, side) >= 0x20) {
+            if (!excavating)
+                return;
+            nest_.excavate(next.x, next.y, side);
+        }
+        move(ant, side, next, ant.inside, static_cast<int>(*step));
+    }
+}
+
+bool ColonySimulation::feed(Colony &g, Side side, GridPoint at) {
+    if (!nest_.takeFood(at.x, at.y, side))
+        return false;
+    ++g.census.eaten;
+    g.eatCount += 5;
+    if (g.eatCount > ((g.populationSnapshot + g.census.soldiers) >> 4)) {
+        g.eatCount = 0;
+        g.census.health = std::min(100, g.census.health + 1);
+    }
+    return true;
+}
+void ColonySimulation::reproduce(Colony &g, Side side) {
+    matureBrood(g, side);
+    if (renewQueen(g, side))
+        layBrood(g, side);
+}
+
+std::optional<GridPoint> ColonySimulation::hatchSite(GridPoint layingSite, Side side) const {
+    if ((occupant(layingSite, true, side) & 0x70) == 0)
+        return layingSite;
+    for (const auto direction : clockwiseDirections) {
+        const auto cell = gridNeighbor(layingSite, direction);
+        if (inGrid(cell, true) && !occupant(cell, true, side) &&
+            nest_.tile(cell.x, cell.y, side) < 0x20)
+            return cell;
+    }
+    return std::nullopt;
+}
+
+void ColonySimulation::matureBrood(Colony &g, Side side) {
+    constexpr unsigned smallColonyPeriod = 32, matureColonyPeriod = 128;
+    constexpr int finalEggStage = 7;
+    const bool black = side == Side::Black;
+    const int smallPopulation = black ? 2 : 1;
+    const auto period = g.populationSnapshot <= smallPopulation ? smallColonyPeriod : matureColonyPeriod;
+    if (cycle_ % period != 0 || g.brood.empty())
+        return;
+
+    // A census from this turn feeds one allocation decision for the maturity batch.
+    count(g, side);
+    auto &s = g.census;
+    auto &rng = surface_.random();
+    const int blackCaste = black ? blackHatchCaste(s, nest_.playerActive(), casteWeights_) : 0;
+    const bool manualAdmission = black && !automaticNursing_;
+    const int nursingCredit = taskWeights_[2] * 65'535 / (100 * 128);
+    const auto &redOptions = localTables().rules.redCastes;
+    auto retained = g.brood.begin();
+    for (auto egg = g.brood.begin(); egg != g.brood.end(); ++egg) {
+        if (!egg->carrier && ++egg->stage > finalEggStage) {
+            if (manualAdmission && rng.draw(255) > nursingCredit) {
+                ++s.broodLost;
+                continue;
+            }
+            if (const auto cell = hatchSite(egg->at, side)) {
+                const int caste = black ? blackCaste : redWorkforceCaste(
+                    mode_, 8 * redOptions[redStrategy_][rng.draw(8)], s.workers + s.soldiers > 0);
+                newWorker(g, side, *cell, caste, 2, true);
+                tallyAdult(s, caste);
+                mark(*cell, true, side, static_cast<std::uint8_t>(color(side) + caste + 2));
+                ++s.hatched;
+                continue;
+            }
+            egg->stage = finalEggStage;
+        }
+        if (retained != egg)
+            *retained = std::move(*egg);
+        ++retained;
+    }
+    g.brood.erase(retained, g.brood.end());
+}
+
+bool ColonySimulation::renewQueen(Colony &g, Side side) {
+    auto &s = g.census;
+    if (!s.queenAlive)
+        return false;
+    if (surface_.random().draw(64) != 0)
+        return true;
+    if (s.health) {
+        moveQueen(g, side);
+        return true;
+    }
+    mark(g.head, true, side, 0);
+    mark(g.tail, true, side, 0);
+    s.queenAlive = false;
+    return false;
+}
+
+void ColonySimulation::layBrood(Colony &g, Side side) {
+    constexpr unsigned layingPeriod = 16;
+    if (cycle_ % layingPeriod != 0)
+        return;
+    auto &s = g.census;
+    const int layingRoll = surface_.random().draw(128);
+    if (layingRoll > s.health || !s.health || g.ants.size() + g.brood.size() + 2 >= nestCapacity)
+        return;
+    const auto at = gridNeighbor(g.tail, clockwiseDirections[(g.queenDirection + 4) % 8]);
+    if (!inGrid(at, true) || nest_.flooded(at.y))
+        return;
+    // Eggs have independent list positions. On DOS the last writer owns the single tile marker.
+    // Do not evict the player or another adult when several eggs share a laying site.
+    nest_.excavate(at.x, at.y, side);
+    g.brood.push_back({at, 1});
+    ++s.laid;
+    if (--g.eatCount < 0) {
+        g.eatCount = g.populationSnapshot >> 5;
+        s.health = std::max(0, s.health - 1);
+    }
+}
+void ColonySimulation::count(Colony &g, Side side) {
+    auto &s = g.census;
+    s.workers = 0;
+    s.soldiers = 0;
+    s.breeders = 0;
+    s.maleBreeders = 0;
+    s.newQueens = 0;
+    for (const auto &ant : g.ants)
+        tallyAdult(s, ant.caste);
+    // The roster owns brood. Rebuild its visual layer independently of mobile
+    // markers so a hatch, death, pickup or stacked egg cannot erase a passing ant.
+    auto &brood = nest_.layer(side).brood;
+    for (auto &column : brood)
+        column.fill(0);
+    // Lower saved slots take precedence when several ground eggs share a tile.
+    for (const auto &egg : g.brood) {
+        auto &visible = brood[egg.at.x][egg.at.y];
+        if (!egg.carrier && !visible)
+            visible = static_cast<std::uint8_t>(color(side) + egg.stage);
+    }
+    s.eggs = static_cast<int>(g.brood.size());
+    for (const auto &legacy : dormantDosLife_) {
+        const int stage = legacy.type & 0x7f;
+        if (stage < 1 || stage > 7)
+            continue;
+        if ((legacy.type & 0x80) == color(side))
+            ++s.eggs;
+        if (legacy.plane == index(side) + 1)
+            brood[legacy.at.x][legacy.at.y] = static_cast<std::uint8_t>(legacy.type);
+    }
+    s.carriedBrood = static_cast<int>(
+        std::ranges::count_if(g.brood, [](const Egg &egg) { return egg.carrier.has_value(); }));
+    s.food = nest_.foodUnits(side);
+}
+void ColonySimulation::step() {
+    ++turns_;
+    if (++cycle_ > 0x1000)
+        cycle_ = 0;
+    if (!(cycle_ & 63)) {
+        for (auto &g : colonies_)
+            g.census.health = std::max(0, g.census.health - 1);
+        if (mode_ != GameMode::Experimental && surface_.foodUnits() < nextFeed_) {
+            surface_.replenishFood(sine_);
+            nextFeed_ = surface_.random().draw(50) + 1;
+        }
+    }
+    if ((cycle_ & 127) == 32 || (cycle_ & 127) == 96)
+        alarmScent_.diffuseAlarm();
+    if (revision_ != surface_.terrainRevision() || !(turns_ & 15))
+        rebuildSurfaceRoutes();
+    advanceEncounters();
+    PatchTurn turn{turns_};
+    wildlife_.advance(OrganismPhase::Predation, turn);
+    if (playerDefeated() && nest_.controlledCaste() == Nest::Caste::NewQueen) {
+        nest_.stop();
+        nest_.clearPlayerMarker();
+        nest_.nourishment() = Nourishment{0};
+    }
+    wildlife_.advance(OrganismPhase::Ambient, turn);
+    for (auto side : sides) {
+        auto &g = colonies_[index(side)];
+        if (turns_ == 1 || !(cycle_ & 63))
+            g.populationSnapshot =
+                g.census.adults() + (side == Side::Black && nest_.playerActive() ? 1 : 0);
+        const unsigned phase = side == Side::Black ? 32 : 96;
+        if ((cycle_ & 127) == phase) {
+            g.scent[0].fadeHome();
+            g.scent[1].fadeFood();
+            for (int y = 0; y < 64; ++y) {
+                const int x = surface_.entranceX(side == Side::Red, y);
+                if (x)
+                    g.scent[0].replace({x, y}, 255);
+            }
+        }
+        if (!(turns_ & 7) || turns_ == 1)
+            rebuildNestRoutes(g, side);
+        for (auto &ant : g.ants) {
+            ant.body.advanceTurn();
+            const auto *state = battles_.state(ant.id);
+            if (state &&
+                (state->phase == CombatPhase::Fighting || state->phase == CombatPhase::Recovering))
+                continue;
+            if (ant.raid == RaidPhase::Advancing || ant.raid == RaidPhase::Returning)
+                advanceRaider(ant, side);
+            else
+                work(g, side, ant);
+        }
+        reproduce(g, side);
+        count(g, side);
+    }
+    if (!(turns_ & 15)) {
+        const auto &b = colonies_[0].census;
+        const auto &r = colonies_[1].census;
+        history_[samples_ % history_.size()] = {b.adults(),
+                                                r.adults(),
+                                                b.food,
+                                                r.food,
+                                                b.health,
+                                                r.health,
+                                                surface_.foodUnits(),
+                                                static_cast<int>(b.eaten + r.eaten),
+                                                int(!b.queenAlive) + int(!r.queenAlive),
+                                                static_cast<int>(b.casualties + r.casualties)};
+        ++samples_;
+    }
+}
+} // namespace antcolonysim

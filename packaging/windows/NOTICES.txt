@@ -1,0 +1,21 @@
+AntColonySim — Windows x64 playtest
+
+This unofficial project implements compatibility with SimAnt, originally
+developed by Maxis. The game name identifies the compatible product. Original
+game art, music, fonts, writing and other resources belong to their respective
+rightsholders. The user supplies the original game files separately. Prepared
+game data, save files and screenshots remain local to the player.
+
+Development used the simant_recon reconstruction as a reference for behavior
+and data formats. Anderson Klein licenses his original project code,
+documentation and rights in the AI-assisted AntColonySim application icon
+under MIT. The license follows below. The SimAnt name, original game resources
+and third-party rights, including trademarks, remain with their respective
+holders.
+
+Vulkan is used through the system's Vulkan loader and driver. Runtime shader
+code is built from project shader source. Windows supplies the system audio,
+windowing and cryptographic APIs used by this edition.
+
+The Release executables statically link the Microsoft C/C++ runtime.
+Microsoft licenses that runtime separately under its Visual Studio terms.

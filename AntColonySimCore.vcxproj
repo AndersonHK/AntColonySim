@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{4E2C0C41-AC3B-4613-AD88-16458084CF06}</ProjectGuid><Keyword>Win32Proj</Keyword><WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <PlatformToolset>v143</PlatformToolset><CharacterSet>Unicode</CharacterSet>
+    <UseDebugLibraries Condition="'$(Configuration)' == 'Debug'">true</UseDebugLibraries>
+    <UseDebugLibraries Condition="'$(Configuration)' == 'Release'">false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <Import Project="AntColonySim.props" />
+  <ItemGroup>
+    <ClCompile Include="foundation\AntCombat.cpp" />
+    <ClInclude Include="foundation\AntCombat.h" />
+    <ClCompile Include="foundation\ColonyEncounters.cpp" />
+    <ClCompile Include="foundation\ColonyMovement.cpp" />
+    <ClCompile Include="foundation\ColonyNursing.cpp" />
+    <ClCompile Include="foundation\ColonyOrganisms.cpp" />
+    <ClCompile Include="foundation\Organisms.cpp" />
+    <ClCompile Include="foundation\PatchScheduler.cpp" />
+    <ClInclude Include="foundation\Organisms.h" />
+    <ClInclude Include="foundation\PatchScheduler.h" />
+    <ClInclude Include="foundation\SimulationClock.h" />
+    <ClCompile Include="foundation\FoodExchange.cpp" />
+    <ClInclude Include="foundation\FoodExchange.h" />
+    <ClCompile Include="foundation\Nourishment.cpp" />
+    <ClInclude Include="foundation\Nourishment.h" />
+    <ClCompile Include="foundation\NestDepth.cpp" />
+    <ClInclude Include="foundation\NestDepth.h" />
+    <ClInclude Include="foundation\ChamberSteering.h" />
+    <ClCompile Include="foundation\PatchSeeds.cpp" />
+    <ClInclude Include="foundation\PatchSeeds.h" />
+    <ClCompile Include="foundation\Predator.cpp" />
+    <ClInclude Include="foundation\Predator.h" />
+    <ClCompile Include="foundation\SceneAudio.cpp" />
+    <ClInclude Include="foundation\SceneAudio.h" />
+    <ClCompile Include="foundation\ScentNavigation.cpp" />
+    <ClInclude Include="foundation\ScentNavigation.h" />
+    <ClInclude Include="foundation\MapProjection.h" />
+    <ClInclude Include="foundation\AffineGridProjection.h" />
+    <ClCompile Include="foundation\LocalTables.cpp" />
+    <ClInclude Include="foundation\LocalTables.h" />
+    <ClInclude Include="native\ContextOverlay.h" />
+    <ClInclude Include="native\ProximityMenu.h" />
+    <ClInclude Include="native\SpiderView.h" />
+    <ClCompile Include="native\SpiderView.cpp" />
+    <ClCompile Include="foundation\ColonySimulation.cpp" />
+    <ClCompile Include="foundation\ColonyDosSave.cpp" />
+    <ClCompile Include="foundation\EnvironmentalEffects.cpp" />
+    <ClCompile Include="foundation\MidiMusic.cpp" />
+    <ClInclude Include="foundation\MidiMusic.h" />
+    <ClCompile Include="foundation\Soundtrack.cpp" />
+    <ClInclude Include="foundation\Soundtrack.h" />
+    <ClInclude Include="foundation\ColonySimulation.h" />
+    <ClCompile Include="foundation\DistanceField.cpp" />
+    <ClInclude Include="foundation\DistanceField.h" />
+    <ClCompile Include="foundation\InfoCard.cpp" />
+    <ClInclude Include="foundation\InfoCard.h" />
+    <ClCompile Include="foundation\DosSimSave.cpp" />
+    <ClCompile Include="foundation\WorldDosLoad.cpp" />
+    <ClCompile Include="foundation\WorldDosSave.cpp" />
+    <ClInclude Include="foundation\DosSimSave.h" />
+    <ClInclude Include="foundation\DosSimPoint.h" />
+    <ClCompile Include="foundation\Autosave.cpp" />
+    <ClCompile Include="platform\win32\SaveFiles.cpp" />
+    <ClCompile Include="platform\win32\UserDirectories.cpp" />
+    <ClCompile Include="platform\UserProfilePaths.cpp" />
+    <ClInclude Include="foundation\Autosave.h" />
+    <ClCompile Include="native\GameDesktop.cpp" />
+    <ClInclude Include="native\GameDesktop.h" />
+    <ClCompile Include="native\AllocationTriangle.cpp" />
+    <ClInclude Include="native\AllocationTriangle.h" />
+    <ClCompile Include="native\MenuBar.cpp" />
+    <ClInclude Include="native\MenuBar.h" />
+    <ClCompile Include="native\WindowStack.cpp" />
+    <ClInclude Include="native\WindowStack.h" />
+    <ClInclude Include="native\YardView.h" />
+    <ClCompile Include="native\YardPanel.cpp" />
+    <ClInclude Include="native\YardPanel.h" />
+    <ClCompile Include="native\ColonyStatusPanel.cpp" />
+    <ClInclude Include="native\ColonyStatusPanel.h" />
+    <ClCompile Include="native\Audio.cpp" />
+    <ClCompile Include="native\AudioCueQueue.cpp" />
+    <ClInclude Include="native\AudioCueQueue.h" />
+    <ClCompile Include="native\GameAudio.cpp" />
+    <ClInclude Include="native\GameAudio.h" />
+    <ClInclude Include="native\Audio.h" />
+    <ClCompile Include="native\AudioSettings.cpp" />
+    <ClInclude Include="native\AudioSettings.h" />
+    <ClCompile Include="native\CardViewer.cpp" />
+    <ClInclude Include="native\CardViewer.h" />
+    <ClCompile Include="native\InfoPanel.cpp" />
+    <ClInclude Include="native\InfoPanel.h" />
+    <ClInclude Include="native\GuiResources.h" />
+    <ClCompile Include="native\EventAnimation.cpp" />
+    <ClInclude Include="native\EventAnimation.h" />
+    <ClCompile Include="native\EventPictures.cpp" />
+    <ClInclude Include="native\EventPictures.h" />
+    <ClInclude Include="native\EventPictureLayout.h" />
+    <ClInclude Include="foundation\Scenario.h" />
+    <ClCompile Include="foundation\Caterpillar.cpp" />
+    <ClCompile Include="foundation\CaterpillarDos.cpp" />
+    <ClCompile Include="foundation\CaterpillarHabitat.cpp" />
+    <ClInclude Include="foundation\Caterpillar.h" />
+    <ClCompile Include="foundation\YardLife.cpp" />
+    <ClInclude Include="foundation\YardLife.h" />
+    <ClCompile Include="foundation\Scenario.cpp" />
+    <ClCompile Include="foundation\ScenarioTools.cpp" />
+    <ClCompile Include="foundation\Resources.cpp" />
+    <ClCompile Include="foundation\SurfaceGeneration.cpp" />
+    <ClCompile Include="foundation\SurfaceScentField.cpp" />
+    <ClCompile Include="foundation\SurfaceWorld.cpp" />
+    <ClCompile Include="foundation\HousePatch.cpp" />
+    <ClCompile Include="foundation\RoomScenes.cpp" />
+    <ClCompile Include="foundation\EditionProfile.cpp" />
+    <ClInclude Include="foundation\EditionProfile.h" />
+    <ClInclude Include="foundation\RoomScenes.h" />
+    <ClCompile Include="foundation\Nest.cpp" />
+    <ClCompile Include="foundation\SoundEffects.cpp" />
+    <ClInclude Include="foundation\SoundEffects.h" />
+    <ClCompile Include="native\Tiles.cpp" />
+    <ClCompile Include="native\Opening.cpp" />
+    <ClCompile Include="native\QuickGame.cpp" />
+    <ClCompile Include="native\LocalWorldRenderer.cpp" />
+    <ClCompile Include="native\LocalWorldScene.cpp" />
+    <ClInclude Include="native\LocalWorldScene.h" />
+    <ClInclude Include="foundation\Resources.h" />
+    <ClInclude Include="foundation\SurfaceScentField.h" />
+    <ClInclude Include="foundation\SurfaceWorld.h" />
+    <ClInclude Include="foundation\Nest.h" />
+    <ClInclude Include="foundation\NestConstruction.h" />
+    <ClInclude Include="foundation\FounderPlacement.h" />
+    <ClInclude Include="foundation\NestExcavation.h" />
+    <ClInclude Include="foundation\NestRouting.h" />
+    <ClInclude Include="native\Tiles.h" />
+    <ClInclude Include="native\TileArchiveFormat.h" />
+    <ClInclude Include="foundation\GameRandom.h" />
+    <ClInclude Include="native\Opening.h" />
+    <ClInclude Include="native\QuickGame.h" />
+    <ClInclude Include="native\LocalWorldRenderer.h" />
+    <ClInclude Include="native\LocalView.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
+

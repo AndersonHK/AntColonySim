@@ -1,0 +1,532 @@
+#include "Tiles.h"
+#include "EditionProfile.h"
+#include "GameDesktop.h"
+#include "QuickGame.h"
+#include "Resources.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <iostream>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+
+using namespace antcolonysim;
+using namespace std::chrono_literals;
+using Side = Nest::Colony;
+
+void require(bool condition, const char *message) {
+    if (!condition)
+        throw std::runtime_error(message);
+}
+
+void show(QuickGame &game, CombatPlane plane) {
+    game.showPlane(plane != CombatPlane::Surface,
+                   plane == CombatPlane::RedNest ? Side::Red : Side::Black);
+}
+
+unsigned totalWins(const QuickGame &game) {
+    const auto &simulation = game.simulation();
+    return simulation.census(Side::Black).fightsWon + simulation.census(Side::Red).fightsWon;
+}
+
+bool fightingOccupants(QuickGame &game) {
+    unsigned visiblyFighting = 0;
+    for (const auto plane : {CombatPlane::Surface, CombatPlane::BlackNest, CombatPlane::RedNest}) {
+        show(game, plane);
+        const bool below = plane != CombatPlane::Surface;
+        const int columns = below ? Nest::width : SurfaceWorld::width;
+        for (int y = 0; y < Nest::height; ++y) {
+            for (int x = 0; x < columns; ++x) {
+                if (game.lifeAt(x, y) &&
+                    game.simulation().fightingAt(x, y, below, game.viewedColony()))
+                    ++visiblyFighting;
+            }
+        }
+    }
+    return visiblyFighting >= 2;
+}
+
+void verifyFight(const Resources &resources) {
+    QuickGame game(resources, 1);
+    unsigned fightTurn = 0;
+    unsigned defeatTurn = 0;
+    for (unsigned turn = 1; turn <= 2'400; ++turn) {
+        const auto before = game.simulation().encounters();
+        const auto winsBefore = totalWins(game);
+        (void)game.update(125ms);
+        const auto &after = game.simulation().encounters();
+        if (!fightTurn && after.fights > before.fights && fightingOccupants(game))
+            fightTurn = turn;
+        if (!defeatTurn && after.deaths > before.deaths && after.lastVictimId >= 4) {
+            const auto victim = after.lastVictim;
+            show(game, victim.plane);
+            if (game.lifeAt(victim.x, victim.y) == 0) {
+                require(totalWins(game) > winsBefore,
+                        "A combat death was not credited to the opposing colony");
+                defeatTurn = turn;
+            }
+        }
+        if (fightTurn && defeatTurn)
+            break;
+    }
+    require(fightTurn && defeatTurn,
+            "Seeded play did not realize a fight and a credited actor loss");
+    std::cout << "Encounter seed 1 fought at " << fightTurn << ", removed an actor at "
+              << defeatTurn << ".\n";
+}
+
+void prepareEstablishedRaid(Nest &nest) {
+    for (int x = 24; x <= 40; ++x)
+        for (int y = 2; y <= 24; ++y)
+            nest.excavate(x, y, Side::Red);
+    nest.excavate(32, 2, Side::Black);
+    require(nest.storeFood(32, 2, Side::Black),
+            "Could not supply the defended nest with one physical ration");
+}
+
+void verifyRaidBalance(const Resources &resources, const std::optional<RaidPolicy> &policy) {
+    const auto sine = resources.record(ResourceKind::TileSet, 1000);
+    require(sine.has_value(), "Food resource missing from raid check");
+
+    SurfaceWorld defensiveYard(1);
+    Nest defensiveNest(defensiveYard, Nest::Start{64, 16, true});
+    ColonySimulation defensive(defensiveYard, defensiveNest, *sine, GameMode::Quick, false, policy);
+    require(defensive.census(Side::Red).soldiers > 0 &&
+                defensive.census(Side::Black).adults() > defensive.census(Side::Red).adults(),
+            "Defensive fixture did not start with an outnumbered red force");
+    for (int turn = 0; turn < 160; ++turn) {
+        defensive.step();
+        defensiveYard.advanceSowBugs();
+    }
+    require(!defensive.census(Side::Red).raids && !defensive.encounters().raidEntries,
+            "The outnumbered red colony opened with a tunnel invasion");
+
+    SurfaceWorld establishedYard(1);
+    Nest establishedNest(establishedYard, Nest::Start{4, 155, true});
+    prepareEstablishedRaid(establishedNest);
+    ColonySimulation established(establishedYard, establishedNest, *sine, GameMode::Quick, false, policy);
+    if (!policy) {
+        for (int turn = 0; turn < 160; ++turn) {
+            established.step();
+            establishedYard.advanceSowBugs();
+        }
+        require(!established.census(Side::Red).raids && !established.encounters().raidEntries,
+                "An installation without a raid profile initiated a raid");
+        std::cout << "Unprofiled established colony kept its forces home for 160 turns.\n";
+        return;
+    }
+    unsigned dispatchTurn = 0;
+    unsigned entryTurn = 0;
+    unsigned theftTurn = 0;
+    unsigned withdrawalTurn = 0;
+    unsigned homeTurn = 0;
+    CombatantId carrier = 0;
+    for (unsigned turn = 1; turn <= 1'400; ++turn) {
+        const auto beforeBlack = established.census(Side::Black);
+        const auto beforeRed = established.census(Side::Red);
+        const auto previous = established.encounters();
+        established.step();
+        establishedYard.advanceSowBugs();
+        const auto &black = established.census(Side::Black);
+        const auto &red = established.census(Side::Red);
+        const auto &encounter = established.encounters();
+        require(black.food == beforeBlack.food +
+                                  static_cast<int>(black.delivered - beforeBlack.delivered) -
+                                  static_cast<int>(black.eaten - beforeBlack.eaten) -
+                                  static_cast<int>(encounter.raidThefts - previous.raidThefts) &&
+                    red.food == beforeRed.food +
+                                    static_cast<int>(red.delivered - beforeRed.delivered) -
+                                    static_cast<int>(red.eaten - beforeRed.eaten),
+                "Raid transfer did not balance both physical nest inventories");
+        if (!dispatchTurn && established.census(Side::Red).raids) {
+            require(beforeRed.adults() > beforeBlack.adults(),
+                    "The established raid started without a population advantage");
+            dispatchTurn = turn;
+        }
+        if (!entryTurn && encounter.raidEntries) {
+            const auto hole = encounter.raidHole;
+            const auto landing = encounter.raidLanding;
+            require(dispatchTurn && turn >= dispatchTurn && hole.x > 0 &&
+                        establishedYard.entranceX(false, hole.y) == hole.x && hole.y == landing.x &&
+                        landing.y == 1 && establishedYard.tile(hole.x, hole.y) == 0x50 &&
+                        establishedNest.tile(landing.x, 0, Side::Black) == 0x18 &&
+                        (establishedNest.life(landing.x, 1, Side::Black) & 0x80) != 0,
+                    "A dispatched red ant failed to cross a paired black entrance");
+            entryTurn = turn;
+        }
+        if (!theftTurn && encounter.raidThefts) {
+            const auto source = encounter.lastRaidTheft;
+            require(entryTurn && encounter.raidThefts == 1 && source.tile == GridPoint{32, 2} &&
+                        establishedNest.tile(32, 2, Side::Black) < 0x10 &&
+                        (establishedNest.life(32, 2, Side::Black) & 0x88) == 0x88,
+                    "The raid did not debit the defended tile and mark the carrier");
+            theftTurn = turn;
+            carrier = source.ant;
+        }
+        const auto &withdrawal = encounter.lastRaidWithdrawal;
+        if (carrier && !withdrawalTurn && encounter.raidWithdrawals > previous.raidWithdrawals &&
+            withdrawal.ant == carrier) {
+            const auto exit = withdrawal.surface;
+            require(withdrawal.loaded && withdrawal.landing == GridPoint{withdrawal.mouth.y, 1} &&
+                        establishedYard.entranceX(false, withdrawal.mouth.y) ==
+                            withdrawal.mouth.x &&
+                        std::max(std::abs(exit.x - withdrawal.mouth.x),
+                                 std::abs(exit.y - withdrawal.mouth.y)) == 1 &&
+                        (establishedYard.life(exit.x, exit.y) & 0x88) == 0x88,
+                    "The loaded raider did not withdraw beside a paired black entrance");
+            withdrawalTurn = turn;
+        }
+        const auto &arrival = encounter.lastRaidReturn;
+        if (carrier && !homeTurn && encounter.raidReturns > previous.raidReturns &&
+            arrival.ant == carrier) {
+            require(withdrawalTurn && arrival.loaded &&
+                        arrival.landing == GridPoint{arrival.mouth.y, 1} &&
+                        establishedYard.entranceX(true, arrival.mouth.y) == arrival.mouth.x &&
+                        (establishedNest.life(arrival.landing.x, 1, Side::Red) & 0x88) == 0x88,
+                    "The same loaded actor did not reach a paired friendly entrance");
+            homeTurn = turn;
+        }
+        if (homeTurn && encounter.raidDeposits && encounter.lastRaidDeposit.ant == carrier) {
+            const auto destination = encounter.lastRaidDeposit.tile;
+            require(encounter.raidThefts == 1 && encounter.raidDeposits == 1 &&
+                        !encounter.raidCargoLost && red.delivered > beforeRed.delivered &&
+                        (establishedNest.life(destination.x, destination.y, Side::Red) & 0x88) ==
+                            0x80,
+                    "The returning expedition failed to store its one stolen unit");
+            std::cout << "Established expedition dispatched at " << dispatchTurn << ", crossed at "
+                      << entryTurn << ", took one unit at " << theftTurn << ", withdrew at "
+                      << withdrawalTurn << ", returned at " << homeTurn << " and deposited at "
+                      << turn << ".\n";
+            return;
+        }
+    }
+    throw std::runtime_error("Established expedition did not complete one physical food transfer");
+}
+
+void verifyRaidCargoLoss(const Resources &resources, const RaidPolicy &policy) {
+    const auto sine = resources.record(ResourceKind::TileSet, 1000);
+    require(sine.has_value(), "Food resource missing from raid loss check");
+    SurfaceWorld yard(1);
+    Nest nest(yard, Nest::Start{4, 155, true});
+    prepareEstablishedRaid(nest);
+    ColonySimulation simulation(yard, nest, *sine, GameMode::Quick, false, policy);
+    for (unsigned turn = 1; turn <= 160; ++turn) {
+        simulation.step();
+        yard.advanceSowBugs();
+        const auto before = simulation.encounters();
+        if (!before.lastRaidWithdrawal.loaded)
+            continue;
+        const auto at = before.lastRaidWithdrawal.surface;
+        const auto redStock = nest.foodUnits(Side::Red);
+        const auto blackStock = nest.foodUnits(Side::Black);
+        require((yard.life(at.x, at.y) & 0x88) == 0x88,
+                "Raid casualty fixture did not find the loaded ant outside");
+        const auto result = simulation.strikeSurface({at.x, at.y, 1, 1}, HazardCause::Foot);
+        const auto &after = simulation.encounters();
+        require(result.adults == 1 && !yard.life(at.x, at.y) &&
+                    after.raidCargoLost == before.raidCargoLost + 1 &&
+                    after.raidDeposits == before.raidDeposits &&
+                    nest.foodUnits(Side::Red) == redStock &&
+                    nest.foodUnits(Side::Black) == blackStock,
+                "A raider casualty changed nest stock or failed to account for its carried ration");
+        return;
+    }
+    throw std::runtime_error("Raid cargo loss fixture had no loaded withdrawal");
+}
+
+bool requestFromAdjacentCarrier(QuickGame &game) {
+    const auto player = game.yellow();
+    if (!player.underground)
+        return false;
+    game.showPlane(true, player.colony);
+    for (const int dx : {-1, 0, 1}) {
+        for (const int dy : {-1, 0, 1}) {
+            const int x = player.x + dx;
+            const int y = player.y + dy;
+            if (x < 0 || y < 0 || x >= Nest::width || y >= Nest::height)
+                continue;
+            const auto marker = game.lifeAt(x, y);
+            const unsigned caste = marker & 0x70U;
+            if (marker < 0x80 && (marker & 8) && caste >= 0x10 && caste < 0x60 &&
+                game.commandWorld(x, y, true, true, player.colony))
+                return true;
+        }
+    }
+    return false;
+}
+
+void verifySharing(const Resources &resources) {
+    QuickGame game(resources, 2);
+    for (unsigned turn = 1; turn <= 2'400; ++turn) {
+        const auto before = game.simulation().encounters().shared;
+        const bool requested = requestFromAdjacentCarrier(game);
+        (void)game.update(125ms);
+        const auto &after = game.simulation().encounters();
+        if (after.shared == before)
+            continue;
+        require(after.amount > 0 && after.donorBefore > after.donorAfter &&
+                    after.receiverAfter > after.receiverBefore &&
+                    after.donorBefore - after.donorAfter == after.amount &&
+                    after.receiverAfter - after.receiverBefore == after.amount &&
+                    after.donorBefore + after.receiverBefore ==
+                        after.donorAfter + after.receiverAfter,
+                "Food sharing failed to debit and credit the same amount in two bodies");
+        if (!requested || after.gave)
+            continue;
+        std::cout << "Encounter seed 2 received " << after.amount << " conserved food units at "
+                  << turn << ".\n";
+        return;
+    }
+    throw std::runtime_error("Seeded play did not honor a food request to a friendly carrier");
+}
+
+unsigned verifySpiderFrame(const Resources &resources, QuickGame &game) {
+    game.showSpider();
+    require(!game.underground(), "Focusing on the predator did not switch to the surface");
+    const auto predator = game.simulation().spider().position;
+    const auto [left, top] = game.viewOrigin();
+    std::vector<std::uint32_t> frame(QuickGame::width * QuickGame::height);
+    game.render(frame);
+    const Tiles tiles(resources);
+    std::array<std::uint32_t, 256> baseline{};
+    unsigned changed = 0;
+
+    for (int y = std::max(top, predator.y - 2);
+         y <= std::min(top + QuickGame::height / 16 - 1, predator.y + 2); ++y) {
+        for (int x = std::max(left, predator.x - 2);
+             x <= std::min(left + QuickGame::width / 16 - 1, predator.x + 2); ++x) {
+            if (game.lifeAt(x, y) != 0)
+                continue;
+            tiles.draw(baseline, game.groundAt(x, y));
+            for (int row = 0; row < 16; ++row) {
+                const auto offset = ((y - top) * 16 + row) * QuickGame::width + (x - left) * 16;
+                for (int column = 0; column < 16; ++column) {
+                    if (frame[static_cast<std::size_t>(offset + column)] !=
+                        baseline[static_cast<std::size_t>(16 * row + column)])
+                        ++changed;
+                }
+            }
+        }
+    }
+    require(changed > 0, "The rendered map had no predator pixels above empty ground");
+    return changed;
+}
+
+std::array<std::uint32_t, 256> playerTile(const IndexedCompositeFrame &frame,
+                                          const QuickGame &game) {
+    const auto [left, top] = game.viewOrigin();
+    const auto player = game.yellow();
+    const int x = player.x - left;
+    const int y = player.y - top;
+    require(frame.valid() && x >= 0 && x < QuickGame::width / 16 && y >= 0 &&
+                y < QuickGame::height / 16,
+            "Rebirth presentation left the player outside the rendered view");
+    std::array<std::uint32_t, 256> tile{};
+    for (int row = 0; row < 16; ++row) {
+        const auto start = static_cast<std::size_t>((y * 16 + row) * QuickGame::width + x * 16);
+        std::ranges::copy(frame.world.subspan(start, 16), tile.begin() + row * 16);
+    }
+    return tile;
+}
+
+std::vector<std::uint32_t> desktopFrame(GameDesktop &desktop, QuickGame &game) {
+    std::vector<std::uint32_t> frame(IndexedCompositeFrame::pixelCount);
+    desktop.observe(game);
+    desktop.render(game, frame);
+    return frame;
+}
+
+void verifyRebirthPresentation(const Resources &resources, GameDesktop &dismissal,
+                               GameDesktop &timeout, QuickGame &game) {
+    const auto journal = game.actionCount();
+    dismissal.observe(game);
+    timeout.observe(game);
+    const auto egg = playerTile(dismissal.layers(game), game);
+    require(game.underground() && game.viewedColony() == Side::Black,
+            "Rebirth presentation did not focus the black nest");
+    require(dismissal.advancePresentation(100ms) && playerTile(dismissal.layers(game), game) == egg,
+            "Rebirth animation failed to hold the first stage");
+    require(dismissal.advancePresentation(800ms), "Rebirth stopped before its second stage");
+    const auto second = playerTile(dismissal.layers(game), game);
+    require(dismissal.advancePresentation(450ms), "Rebirth stopped before its later stages");
+    const auto later = playerTile(dismissal.layers(game), game);
+    require(egg != second && second != later && egg != later,
+            "The rebirth stages did not render distinct player tiles");
+
+    GameDesktop control(resources, 30);
+    control.begin(game);
+    const auto plainTile = playerTile(control.layers(game), game);
+    const auto plainFrame = desktopFrame(control, game);
+    require(plainTile != egg && plainTile != later, "Rebirth initially drew the ordinary player");
+
+    require(dismissal.advancePresentation(1'400ms), "Rebirth stopped before its notification");
+    require(playerTile(dismissal.layers(game), game) == plainTile &&
+                desktopFrame(dismissal, game) != plainFrame,
+            "The rebirth notification was not composited over the restored player");
+    const auto card = resources.picture(9101);
+    const auto palette = resources.palette();
+    const auto frame = desktopFrame(dismissal, game);
+    for (int y = 20; y < card.height; ++y)
+        for (int x = 0; x < card.width; ++x) {
+            const auto at = y * card.width + x;
+            if (card.opaque.empty() || card.opaque[at])
+                require(frame[(85 + y) * QuickGame::width + 153 + x] == palette[card.pixels[at]],
+                        "Rebirth illustration differs from the installed event picture");
+        }
+    const auto speed = dismissal.speedFactor();
+    require(dismissal.key(game, ' ') && dismissal.speedFactor() == speed &&
+                !dismissal.advancePresentation(0ms) && desktopFrame(dismissal, game) == plainFrame,
+            "Dismissing rebirth leaked its input or left presentation pixels behind");
+
+    require(playerTile(timeout.layers(game), game) == egg && timeout.advancePresentation(2'750ms) &&
+                desktopFrame(timeout, game) != plainFrame,
+            "The independent rebirth notification did not start");
+    require(timeout.advancePresentation(8s) && !timeout.advancePresentation(0ms) &&
+                desktopFrame(timeout, game) == plainFrame && game.actionCount() == journal,
+            "Rebirth timeout left visible state or recorded a gameplay command");
+}
+
+void verifyCaptureAndRebirth(const Resources &resources) {
+    const bool importedCapture =
+        readEditionProfile(resources.dataDirectory() / editionProfileFilename).events.contains(3);
+    QuickGame game(resources, 16);
+    GameDesktop dismissal(resources, 30);
+    GameDesktop timeout(resources, 30);
+    dismissal.begin(game);
+    timeout.begin(game);
+    require(!dismissal.advancePresentation(0ms) && !timeout.advancePresentation(0ms),
+            "Rebirth presentation was already active before the encounter");
+    const auto pixels = verifySpiderFrame(resources, game);
+    unsigned rayTurn = 0;
+    unsigned captureTurn = 0;
+    GridPoint captureCell{};
+    for (unsigned turn = 1; turn <= 280; ++turn) {
+        const auto before = game.simulation().encounters();
+        const auto from = game.yellow();
+        const auto oldSpider = game.simulation().spider();
+        if (turn == 1 || turn % 8 == 0) {
+            (void)game.commandWorld(oldSpider.position.x, oldSpider.position.y, false, false,
+                                    Side::Black);
+        }
+        (void)game.update(125ms);
+        const auto &after = game.simulation().encounters();
+        const auto spider = game.simulation().spider();
+        if (!rayTurn && !from.underground && spider.target == std::uint32_t{1}) {
+            const auto heading = gridNeighbor({0, 0}, oldSpider.heading);
+            const int dx = from.x - oldSpider.position.x;
+            const int dy = from.y - oldSpider.position.y;
+            if (std::max(std::abs(dx), std::abs(dy)) > 1 && dx * heading.x + dy * heading.y > 0 &&
+                std::abs(dx * heading.y - dy * heading.x) <= 1) {
+                rayTurn = turn;
+            }
+        }
+        if (!captureTurn && after.caught > before.caught && after.lastCapturedId == 1 &&
+            spider.cooldown > oldSpider.cooldown) {
+            const auto victim = after.lastCaptured;
+            require(!from.underground && victim.plane == CombatPlane::Surface &&
+                        GridPoint{victim.x, victim.y} == spider.position,
+                    "The capture did not happen on the predator's occupied surface cell");
+            captureCell = spider.position;
+            captureTurn = turn;
+            const auto first = desktopFrame(dismissal, game);
+            require(desktopFrame(timeout, game) == first && timeout.advancePresentation(160ms),
+                    "The independent capture presentation did not start on the same frame");
+            require(dismissal.advancePresentation(160ms), "Spider attack presentation stopped early");
+            require((desktopFrame(dismissal, game) != first) == importedCapture,
+                    "Spider attack did not use the prepared overlay or static fallback");
+            require(dismissal.advancePresentation(900ms), "A long update stopped a looping view");
+            for (int frame = 0; frame < 6; ++frame) {
+                require(timeout.advancePresentation(150ms),
+                        "A short update stopped a looping view");
+            }
+            require(desktopFrame(dismissal, game) == desktopFrame(timeout, game),
+                    "Capture animation phase depended on how elapsed time was split");
+            require(dismissal.key(game, 13) && timeout.key(game, 13),
+                    "Spider attack picture did not dismiss");
+
+            QuickGame replacement(resources, 16);
+            desktopFrame(timeout, replacement);
+            require(!timeout.advancePresentation(0ms),
+                    "Changing to a session with a lower capture count replayed the capture");
+            timeout.begin(game);
+        }
+        if (captureTurn && after.rebirths > before.rebirths) {
+            const auto player = game.yellow();
+            require(player.underground && player.colony == Side::Black && game.yellowHealth() > 90,
+                    "A captured player did not return to the black nest in good health");
+            show(game, CombatPlane::BlackNest);
+            require(game.lifeAt(player.x, player.y) == 0xff,
+                    "Rebirth did not place the new player on the map");
+            show(game, CombatPlane::Surface);
+            require(game.lifeAt(captureCell.x, captureCell.y) != 0xff,
+                    "The captured player marker survived at the old surface position");
+            require(rayTurn != 0, "No heading-aligned player pursuit occurred before capture");
+            verifyRebirthPresentation(resources, dismissal, timeout, game);
+            std::cout << "Encounter seed 16 rendered " << pixels
+                      << " predator pixels, acquired a ray target at " << rayTurn
+                      << ", captured at " << captureTurn << ", and rebirthed at " << turn << ".\n";
+            return;
+        }
+    }
+    throw std::runtime_error(
+        "Guided seeded play did not realize predator capture and player rebirth");
+}
+
+} // namespace
+
+void checkRaidPolicy() {
+    constexpr std::array<std::uint8_t, raidPolicyBytes> bytes{
+        8, 0, 24, 0, 46, 0, 3, 0, 3, 0, 90, 0, 4, 0, 17, 0,
+        5, 0, 9, 0, 12, 0, 40, 0,
+    };
+    const std::optional policy{decodeRaidPolicy(bytes)};
+    RaidObservation observation{60, 30, 80, 180, true, true, 0};
+    std::vector<int> ranges;
+    const auto draw = [&](int range) {
+        ranges.push_back(range);
+        return range == 40 ? 4 : 0;
+    };
+    const auto opened = assessRaid(observation, policy, draw);
+    require(opened.priority == ColonyNeed::None && opened.window == RaidWindow::Opened &&
+                opened.turns == 16 && ranges == std::vector{5, 9, 40},
+            "Raid controller did not consume the imported probe and duration ranges in order");
+    observation.space = 179;
+    ranges.clear();
+    const auto expanding = assessRaid(observation, policy, draw);
+    require(expanding.priority == ColonyNeed::Expansion && expanding.window == RaidWindow::None &&
+                ranges.empty(),
+            "The imported floor requirement failed to defer a raid");
+
+    observation.population = 150;
+    observation.health = 40;
+    const auto defensive = assessRaid(observation, {}, draw);
+    require(defensive.priority == ColonyNeed::Recovery && defensive.window == RaidWindow::None &&
+                ranges.empty(), "Defensive fallback opened a raid or drew RNG");
+    observation.activeTurns = 3;
+    const auto resumed = assessRaid(observation, {}, draw);
+    require(resumed.window == RaidWindow::Existing && resumed.turns == 2 && ranges.empty(),
+            "Defensive fallback discarded or extended an existing raid window");
+
+    auto invalid = bytes;
+    invalid[6] = 0;
+    bool rejected = false;
+    try {
+        static_cast<void>(decodeRaidPolicy(invalid));
+    } catch (const std::runtime_error &) {
+        rejected = true;
+    }
+    require(rejected, "Raid profile accepted a zero population divisor");
+}
+
+void checkEncounter(const antcolonysim::Resources &resources) {
+    const auto policy = readEditionProfile(resources.dataDirectory() / editionProfileFilename).raidPolicy;
+    verifyFight(resources);
+    verifyRaidBalance(resources, policy);
+    if (policy)
+        verifyRaidCargoLoss(resources, *policy);
+    verifySharing(resources);
+    verifyCaptureAndRebirth(resources);
+}

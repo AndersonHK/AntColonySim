@@ -1,0 +1,151 @@
+#include "Tiles.h"
+#include "DosSimPoint.h"
+#include "QuickGame.h"
+#include "Resources.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <stdexcept>
+
+namespace {
+
+using namespace antcolonysim;
+using namespace std::chrono_literals;
+using Side = Nest::Colony;
+
+constexpr GridPoint stacked{32, 3};
+constexpr GridPoint adultStart{32, 4};
+constexpr GridPoint destination{32, 2};
+
+void require(bool condition, const char *problem) {
+    if (!condition)
+        throw std::runtime_error(problem);
+}
+
+void setLifeRecord(DosSimSave &save, std::size_t slot, GridPoint at, int type, int mode,
+                   int status = 0) {
+    save.set("BlistX", at.x, slot);
+    save.set("BlistY", at.y, slot);
+    save.set("BlistT", type, slot);
+    save.set("BlistM", mode, slot);
+    save.set("BlistS", status, slot);
+}
+
+DosSimSave corridor(const Resources &resources) {
+    auto save = QuickGame(resources, 14161).toDos();
+    save.set("GameTime", 2);
+    save.set("Cycle", 2);
+    save.set("WaterTable", 64);
+    save.set("RainOn", 0);
+    save.set("SpidOn", 0);
+    save.set("ListIndexA", 0);
+    save.set("ListIndexB", 2);
+    save.set("ListIndexR", 0);
+    save.set("MeMoveMe", 0);
+    save.set("MeMode", 0);
+    save.set("MePlane", 2);
+    save.set("MeLocX", adultStart.x);
+    save.set("MeLocY", adultStart.y);
+    save.set("MeType", 0x10);
+    save.set("MeDir", 0);
+    save.set("MeHealth", 100);
+    std::ranges::fill(save.record("MapA"), std::uint8_t{0});
+    std::ranges::fill(save.record("MapB"), std::uint8_t{0x2e});
+    std::ranges::fill(save.record("MapR"), std::uint8_t{0x2e});
+    std::ranges::fill(save.record("HoleMapB"), std::uint8_t{0});
+    std::ranges::fill(save.record("HoleMapR"), std::uint8_t{0});
+    save.record("MapA")[32 * SurfaceWorld::height + 32] = 0x50;
+    auto map = save.record("MapB");
+    map[32 * Nest::height] = 0x18;
+    for (int y = 1; y <= 5; ++y)
+        map[static_cast<std::size_t>(32 * Nest::height + y)] = 0;
+    save.set("HoleMapB", 32, 32);
+    writeDosPoint(save, "LastNewHoleB", {32, 32});
+    writeDosPoint(save, "LastNewExitB", {32, 0});
+    setLifeRecord(save, 0, stacked, 2, 8);
+    setLifeRecord(save, 1, stacked, 5, 8);
+    return save;
+}
+
+void checkVisibleEgg(const Resources &resources, QuickGame &game) {
+    game.centerAt(stacked.x, stacked.y);
+    const auto [left, top] = game.viewOrigin();
+    std::vector<std::uint32_t> frame(QuickGame::width * QuickGame::height);
+    game.render(frame);
+    std::array<std::uint32_t, 256> expected{};
+    const Tiles tiles(resources);
+    tiles.compose(expected, 0x90, TileSprite{2, TileSprite::Bank::Nest, TileSprite::Inversion::AllPlanes});
+    for (int row = 0; row < 16; ++row) {
+        const auto source = expected.begin() + row * 16;
+        const auto output = frame.begin() + ((stacked.y - top) * 16 + row) * QuickGame::width +
+                            (stacked.x - left) * 16;
+        require(std::equal(source, source + 16, output),
+                "Revealed stacked brood failed to paint its first ground egg");
+    }
+}
+
+} // namespace
+
+void checkBroodPassage(const Resources &resources) {
+    auto save = corridor(resources);
+    auto player = QuickGame::fromDos(resources, save);
+    player->showPlane(true, Side::Black);
+    require(player->lifeAt(stacked.x, stacked.y) == 2 &&
+                player->simulation().census(Side::Black).eggs == 2,
+            "A loaded stack lost brood or exposed the wrong slot");
+    require(player->commandWorld(destination.x, destination.y, false, true, Side::Black),
+            "Player input rejected the route over stacked brood");
+    player->update(125ms);
+    require(GridPoint{player->yellow().x, player->yellow().y} == stacked &&
+                player->lifeAt(stacked.x, stacked.y) == 0xff,
+            "The player could not enter or draw over the egg tile");
+    player->update(125ms);
+    require(GridPoint{player->yellow().x, player->yellow().y} == destination &&
+                player->lifeAt(stacked.x, stacked.y) == 2,
+            "The player's movement did not reveal the brood again");
+    checkVisibleEgg(resources, *player);
+
+    save.set("MeMode", 2);
+    save.set("ListIndexB", 3);
+    setLifeRecord(save, 2, adultStart, 0x10, 2);
+    auto worker = QuickGame::fromDos(resources, save);
+    worker->showPlane(true, Side::Black);
+    worker->update(125ms);
+    require((worker->lifeAt(stacked.x, stacked.y) & 0x70) == 0x10,
+            "Autonomous routing avoided the only exit through stacked brood");
+    worker->update(125ms);
+    require(worker->lifeAt(stacked.x, stacked.y) == 2 &&
+                (worker->lifeAt(destination.x, destination.y) & 0x70) == 0x10 &&
+                worker->simulation().census(Side::Black).eggs == 2,
+            "An autonomous step displaced or erased brood data");
+    checkVisibleEgg(resources, *worker);
+
+    setLifeRecord(save, 2, adultStart, 0x0e, 1, 4);
+    auto nurse = QuickGame::fromDos(resources, save);
+    nurse->showPlane(true, Side::Black);
+    const auto &census = nurse->simulation().census(Side::Black);
+    require(census.eggs == 3 && census.carriedBrood == 1 &&
+                nurse->simulation().carriedBroodStage(Side::Black, adultStart) == 4 &&
+                (nurse->lifeAt(adultStart.x, adultStart.y) & 0x70) == 0x10,
+            "Carried brood was not attached to its worker on DOS load");
+    const auto exported = nurse->toDos();
+    const auto types = exported.record("BlistT").first(3);
+    require(std::ranges::count(types, 2) == 1 && std::ranges::count(types, 5) == 1 &&
+                std::ranges::count(types, 0x0e) == 1 && exported.get("BlistS", 0) == 4,
+            "DOS export duplicated carried brood or lost one of the stacked stages");
+
+    // Queen and closed soil leave no spare nursery floor two cells from the stack.
+    save.set("ListIndexB", 5);
+    save.record("MapB")[32 * Nest::height + 5] = 0x2e;
+    setLifeRecord(save, 2, adultStart, 0x10, 1);
+    setLifeRecord(save, 3, {32, 1}, 0x60, 9);
+    setLifeRecord(save, 4, {32, 2}, 0x68, 9);
+    auto blocked = QuickGame::fromDos(resources, save);
+    require(blocked->simulation().census(Side::Black).queenAlive,
+            "Rollback fixture lost the queen defining its laying cell");
+    blocked->update(125ms);
+    require(blocked->simulation().census(Side::Black).carriedBrood == 0 &&
+                blocked->simulation().groundBroodAt(Side::Black, stacked) == 2,
+            "A nurse took brood even though it had no reachable nursery destination");
+}

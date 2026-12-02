@@ -1,0 +1,58 @@
+# AntColonySim
+
+AntColonySim is an unofficial native C++20 fan remake of **SimAnt**, the 1991 game by Maxis. You play an individual ant while directing a colony competing for food, defending its nest, and expanding across a yard. The engine reads graphics, sound, layouts, and edition-specific data from your own English DOS VGA installation. It supports DOS saves, Vulkan rendering, and a headless simulation.
+
+The original game provides a playable baseline. Our aim is to keep the engine native, modernize it, and expand the simulation over time. The current build supports Quick Game, Full Game, Experimental, and Tutorial. New species and expanded game modes are future work. [Gameplay roadmap](docs/roadmap.md)
+
+If close reproduction of the DOS game is your priority, **OpenSimAnt** is another fan project. Its C# simulation and Godot frontend explicitly target a faithful 1:1 remake, and its developers compare recorded simulation runs against the original. [OpenSimAnt project and verification approach](https://github.com/Jrbesse/OpenSimAnt#readme)
+
+AntColonySim is independent of OpenSimAnt, Maxis and Electronic Arts. The MIT license covers the original project contributions under the maintainer's control. Original game material stays with the player. [License](LICENSE) · [Notices](NOTICE.md) · [Source and distribution review](docs/source-release-review.md)
+
+## Install the Windows playtest
+
+| Edition | Setup |
+| --- | --- |
+| Windows x64 MSI | Read the release notes in Setup, select the directory containing the original DOS `SIMANT.EXE`, and install for your Windows account. Run **AntColonySim** from the Start menu. |
+| Portable Windows ZIP | Extract the ZIP into a writable folder and open **AntColonySim.exe**. If setup is needed, choose your DOS installation when prompted. You can also double-click **antcolonysim-import.exe** to prepare the data yourself. |
+
+The importer validates the supported DOS installation read-only, builds private data and omits registration trailers. The 0.1.3 MSI and ZIP carry the same engine and importer. The Windows executable and installed application entries use the AntColonySim icon depicting an ant carrying food. If you already have prepared data, rerun the current importer with the original installation and that destination to add the edition profile. Interactive startup checks the prepared files before showing the title screen. The game offers setup when the directory is missing, incomplete or out of date. Your original files and saves stay in place during import. Keep prepared game data outside source control. [Release notes](packaging/windows/RELEASE-NOTES.txt) · [Installation instructions](packaging/windows/README.txt) · [Edition profile](docs/resources.md#local-edition-profile) · [Icon and distribution scope](docs/source-release-review.md#application-icon)
+
+Saves and options live in the user's settings directory. On Windows this is `%LOCALAPPDATA%\AntColonySim`. Earlier `Sim Ant` profiles remain accessible. **File → Load** opens manual saves and the three rotating automatic checkpoints. For an isolated test, set `--settings-dir <directory>`. For a custom prepared data folder, use `--data <directory>` or `ANTCOLONYSIM_DATA`. The packaged default is `data` beside the executable. [Save compatibility](docs/opening.md#recover-a-session)
+
+## Build and test
+
+Open **AntColonySim.sln** in Visual Studio 2022 with the v143 C++ desktop toolset, Windows SDK and Vulkan SDK. Install Python 3 with the Windows launcher available as `py -3` so the build can stage the icon. The solution builds the engine, the importer and the headless regression executable. PowerShell 7 can run the same build. Replace the example input with your installed DOS folder.
+
+```powershell
+.\tools\build.ps1 -Configuration Release
+if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
+$bin = '.\build\x64\Release'
+& "$bin\antcolonysim-import.exe" 'C:\Games\SimAnt-DOS' "$bin\data" | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'Game data import failed.' }
+& "$bin\AntColonySimCheck.exe" "$bin\data"
+if ($LASTEXITCODE -ne 0) { throw 'Regression suite failed.' }
+& "$bin\AntColonySim.exe"
+```
+
+CMake also exposes the common C++ targets and platform hosts. Use `AntColonySimCheck --core-only` for the synthetic fixtures and supply a prepared directory for original-data parity checks. Windows x64 packages are the distribution target for this playtest. See the portability guide for the status of the other hosts. [Build configuration](CMakeLists.txt) · [Portability guide](docs/build-portability.md)
+
+To assemble both local Windows packages, build Release and run `tools/package_playtest.ps1 -Original "<DOS installation>"` with PowerShell 7. It validates the prepared resources, builds the ZIP and MSI from the same payload, exercises a fresh ZIP installation silently and writes checksums in `build/packages`. Use a Windows Python installation that provides `msilib`. Full package qualification requires a DOS installation with both `SOUND.DAT` and `SOUND.NDX`. Players can run either edition without those sound files. [MSI details](docs/install-msi.md)
+
+## Play
+
+Select **Quick Game** for two established colonies or **Full Game** to found the black nest as a winged yellow queen. Alt+Enter switches presentation at the desktop resolution. **File → About** identifies the running build. [Controls](docs/opening.md) · [Campaign and breeding](docs/breeding-and-spawning.md)
+
+## Project layout
+
+| Location | Owns |
+| --- | --- |
+| `foundation/` | Simulation, campaign, local data decoding and DOS serialization |
+| `native/` | Desktop UI, view and rendering, and the Windows host |
+| `platform/` | System adapters and portable host entry points |
+| `branding/` | Windows application artwork |
+| `tests/`, `headless/` | Synthetic and original-data compatibility checks |
+| `tools/`, `packaging/` | Data import, builds, ZIP/MSI assembly and review tools |
+| `docs/` | Controls, simulation and rendering, build guides and source review |
+| Ignored `build/`, `work/`, `data/` | Private builds, reference material and owner-supplied resources |
+
+See the architecture guide for runtime ownership and the contribution guide for compatibility checks and asset provenance. [Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md)

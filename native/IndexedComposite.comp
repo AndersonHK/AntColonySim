@@ -1,0 +1,41 @@
+#version 450
+
+const uint width = 640;
+const uint height = 480;
+const uint pixels = width * height;
+
+layout(local_size_x = 128) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer CompositeInput {
+    uint ui[pixels / 4];
+    uint world[pixels];
+    uint palette[256];
+} layers;
+
+layout(set = 0, binding = 1, std430) writeonly buffer CompositeOutput {
+    uint colors[pixels];
+} result;
+
+layout(push_constant) uniform Placement {
+    int worldLeft;
+    int worldTop;
+    uint worldIndex;
+    uint alpha;
+} placement;
+
+void main() {
+    uint pixel = gl_GlobalInvocationID.x;
+    if (pixel >= pixels) {
+        return;
+    }
+    uint index = (layers.ui[pixel / 4] >> (8 * (pixel % 4))) & 255;
+    uint color = layers.palette[index];
+    if (index == placement.worldIndex) {
+        int x = int(pixel % width) - placement.worldLeft;
+        int y = int(pixel / width) - placement.worldTop;
+        if (x >= 0 && x < int(width) && y >= 0 && y < int(height)) {
+            color = layers.world[uint(y) * width + uint(x)];
+        }
+    }
+    result.colors[pixel] = color | placement.alpha;
+}

@@ -1,0 +1,339 @@
+#include "DosSimPoint.h"
+#include "GameDesktop.h"
+#include "QuickGame.h"
+#include "Resources.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <stdexcept>
+
+namespace {
+using namespace antcolonysim;
+using namespace std::chrono_literals;
+using Side = Nest::Colony;
+
+void require(bool condition, const char *message) {
+    if (!condition)
+        throw std::runtime_error(message);
+}
+
+struct PlayerSession {
+    QuickGame game;
+    GameDesktop desktop;
+
+    PlayerSession(const Resources &resources, std::uint16_t seed)
+        : game(resources, seed), desktop(resources, 30) {
+        desktop.begin(game);
+    }
+
+    void click(GridPoint at, bool underground, Side side, bool alternate = false) {
+        game.showPlane(underground, side);
+        game.centerAt(at.x, at.y);
+        const auto [left, top, right, bottom] = desktop.viewBounds();
+        const auto [worldLeft, worldTop] = game.viewOrigin();
+        const int x = left + (at.x - worldLeft) * 16 + 8;
+        const int y = top + (at.y - worldTop) * 16 + 8;
+        require(x >= left && x < right && y >= top && y < bottom,
+                "Player input fixture targeted a tile outside the viewport");
+        const auto previous = game.actionCount();
+        desktop.down(game, x, y, alternate);
+        desktop.up(game, x, y);
+        require(game.actionCount() == previous + 1,
+                "Desktop click did not map to the requested tile and plane");
+    }
+
+    template <typename Goal> bool advance(unsigned limit, const Goal &arrived) {
+        for (unsigned t = 0; t < limit && !arrived(); ++t)
+            if (game.update(125ms) == Nest::StepResult::Rejected)
+                return false;
+        return arrived();
+    }
+
+    bool reaches(GridPoint at, bool underground, Side side) {
+        return advance(150, [&] {
+            const auto player = game.yellow();
+            return GridPoint{player.x, player.y} == at && player.underground == underground &&
+                   (!underground || player.colony == side);
+        });
+    }
+
+    void exit(Side side, int column) {
+        click({column, 0}, true, side);
+        require(advance(180, [&] { return !game.yellow().underground; }) && !game.underground(),
+                "Desktop exit click did not emerge and follow the ant");
+    }
+
+    void enter(GridPoint hole, Side side) {
+        click(hole, false, side);
+        const GridPoint landing{hole.y, 1};
+        require(reaches(landing, true, side) && game.underground() && game.viewedColony() == side,
+                "Desktop entrance click did not land in the selected colony plane");
+    }
+
+    void waitForFoodHandling(unsigned limit) {
+        for (unsigned t = 0; t < limit; ++t) {
+            const auto step = game.update(125ms);
+            if (step == Nest::StepResult::FoodHandled)
+                return;
+            require(step != Nest::StepResult::Rejected, "The player food order was rejected");
+        }
+        throw std::runtime_error("The player food order did not complete");
+    }
+};
+
+GridPoint pairedSurfaceHole(QuickGame &game, int column, Side side) {
+    const int begin = side == Side::Black ? 1 : SurfaceWorld::width / 2;
+    const int end = side == Side::Black ? SurfaceWorld::width / 2 : SurfaceWorld::width;
+    for (int x = begin; x < end; ++x)
+        if (game.groundAt(x, column) == 0x50)
+            return {x, column};
+    throw std::runtime_error("The paired entrance is missing from the surface");
+}
+
+int foodUnits(int tile, int first) {
+    return tile >= first && tile <= first + 3 ? tile - first + 1 : 0;
+}
+
+int visibleNestStock(const QuickGame &game) {
+    int sum = 0;
+    for (int y = 1; y < Nest::height; ++y)
+        for (int x = 0; x < Nest::width; ++x)
+            sum += foodUnits(game.groundAt(x, y), 0x10);
+    return sum;
+}
+
+void checkHungrySurfaceFood(const Resources &resources) {
+    PlayerSession player(resources, 13);
+    auto &game = player.game;
+    player.exit(Side::Black, 32);
+    const auto hole = pairedSurfaceHole(game, 32, Side::Black);
+
+    // Ordinary walking depletes the ant's reserve without test-only health setters.
+    constexpr std::array route{GridPoint{8, 50}, GridPoint{38, 50}, GridPoint{38, 15},
+                               GridPoint{8, 15}, GridPoint{8, 50}};
+    for (const auto at : route) {
+        player.click(at, false, Side::Black);
+        require(player.reaches(at, false, Side::Black), "Could not walk the seeded surface route");
+    }
+    require(game.yellowHealth() < Nourishment::hungerThreshold && !game.yellow().carryingFood,
+            "The surface route did not leave the ant hungry and empty-handed");
+
+    constexpr GridPoint pile{59, 43};
+    const int pieces = foodUnits(game.groundAt(pile.x, pile.y), 0x48);
+    require(pieces >= 2, "The surface fixture did not have two pieces on the selected tile");
+    player.click(pile, false, Side::Black, true);
+    player.waitForFoodHandling(160);
+    require(game.yellowHealth() == Nourishment::maximumHealth && !game.yellow().carryingFood &&
+                foodUnits(game.groundAt(pile.x, pile.y), 0x48) == pieces - 1,
+            "The hungry ant did not consume exactly one piece from the surface pile");
+    const auto mealTurn = game.turns();
+    player.click(pile, false, Side::Black, true);
+    player.waitForFoodHandling(1);
+    require(game.turns() == mealTurn + 1 && game.yellow().carryingFood &&
+                foodUnits(game.groundAt(pile.x, pile.y), 0x48) == pieces - 2,
+            "Eating the first piece prevented immediate pickup of the second");
+
+    player.enter(hole, Side::Black);
+    require(game.yellow().carryingFood, "The paired entrance lost the carried surface food");
+    const auto before = game.simulation().census(Side::Black);
+    player.click({hole.y, 1}, true, Side::Black, true);
+    player.waitForFoodHandling(1);
+    const auto &after = game.simulation().census(Side::Black);
+    const auto extraByWorkers = static_cast<int>(after.delivered - before.delivered) -
+                                static_cast<int>(after.eaten - before.eaten);
+    require(!game.yellow().carryingFood && after.food == before.food + 1 + extraByWorkers &&
+                after.food == visibleNestStock(game),
+            "The deposit turn did not synchronously report the physical nest stock");
+}
+
+void checkTerrainAndPlanes(const Resources &resources) {
+    PlayerSession player(resources, 13);
+    auto &game = player.game;
+    constexpr GridPoint edge{31, 8}, packed{31, 17}, grass{20, 0};
+    const auto edgeTile = game.groundAt(edge.x, edge.y);
+    require(edgeTile >= 0x20 && edgeTile < 0x2e && game.groundAt(packed.x, packed.y) == 0x2e,
+            "The fixture did not expose both an edged dirt tile and packed dirt");
+    for (const auto at : {edge, packed}) {
+        player.click(at, true, Side::Black);
+        require(player.reaches(at, true, Side::Black) && game.groundAt(at.x, at.y) < 0x20,
+                "A plain desktop click did not excavate and reach the dirt target");
+    }
+    const auto grassTile = game.groundAt(grass.x, grass.y);
+    require(grassTile >= 0x1c && grassTile <= 0x1f, "The extra mouth fixture lacked grass");
+    player.click(grass, true, Side::Black);
+    require(player.advance(180, [&] { return game.groundAt(grass.x, grass.y) == 0x18; }) &&
+                game.yellow().underground,
+            "A plain desktop click did not dig the grass into a linked mouth");
+    player.exit(Side::Black, grass.x);
+    const auto addedBlack = pairedSurfaceHole(game, grass.x, Side::Black);
+    const auto red = pairedSurfaceHole(game, 32, Side::Red);
+    require(game.yellow().y == grass.x, "The new nest mouth exited on the wrong surface row");
+    player.enter(red, Side::Red);
+    player.exit(Side::Red, red.y);
+    player.enter(addedBlack, Side::Black);
+}
+
+bool worker(int marker) {
+    return (marker & 0x70) == 0x10;
+}
+
+void checkTransientOccupant(const Resources &resources) {
+    PlayerSession player(resources, 2);
+    auto &game = player.game;
+    const auto reachTurn = [&](std::uint64_t turn) {
+        while (game.turns() < turn)
+            game.update(125ms);
+    };
+    constexpr GridPoint from{33, 9}, occupied{32, 10}, target{31, 11};
+    // Move aside in the starting chamber, then let the workers resume their routes.
+    reachTurn(50);
+    player.click(from, true, Side::Black);
+    reachTurn(513);
+
+    const auto ant = game.yellow();
+    require(ant.underground && ant.colony == Side::Black && GridPoint{ant.x, ant.y} == from &&
+                worker(game.lifeAt(occupied.x, occupied.y)) &&
+                game.groundAt(occupied.x, occupied.y) < 8 && !game.lifeAt(target.x, target.y),
+            "The seeded nest route did not expose an occupied cell on the direct diagonal");
+    player.click(target, true, Side::Black);
+    game.update(125ms);
+    const auto next = game.yellow();
+    const GridPoint stepped{next.x, next.y};
+    require(next.underground && stepped != occupied && stepped != from &&
+                worker(game.lifeAt(occupied.x, occupied.y)),
+            "A worker still occupied the direct step, but the ant did not start a detour");
+    require(player.reaches(target, true, Side::Black) && !game.lifeAt(occupied.x, occupied.y),
+            "The plain click did not reach its destination after avoiding the transient worker");
+}
+
+constexpr GridPoint distantFood{91, 32};
+constexpr GridPoint surfaceStart{24, 32};
+
+DosSimSave distantFixture(const Resources &resources, bool below, bool tracking) {
+    auto save = QuickGame(resources, 14161).toDos();
+    save.set("MeMode", 0);
+    save.set("MeType", 0x10);
+    save.set("MeHealth", 100);
+    save.set("MePlane", below ? 2 : 1);
+    save.set("MeLocX", below ? 32 : surfaceStart.x);
+    save.set("MeLocY", below ? 1 : surfaceStart.y);
+    save.set("MeMoveMe", 0);
+    save.set("MapPlane", 1);
+    save.set("MapMode", 1);
+    save.set("OptionStates", tracking, 0);
+    save.set("SpidOn", 0);
+    save.set("RainOn", 0);
+    save.set("WaterTable", 64);
+    save.set("ListIndexA", 0);
+    save.set("ListIndexB", 0);
+    save.set("ListIndexR", 0);
+    auto surface = save.record("MapA");
+    std::ranges::fill(surface, std::uint8_t{0});
+    surface[distantFood.x * SurfaceWorld::height + distantFood.y] = 0x48;
+    surface[35 * SurfaceWorld::height + 32] = 0x50;
+    auto nest = save.record("MapB");
+    std::ranges::fill(nest, std::uint8_t{0x2e});
+    nest[32 * Nest::height] = 0x18;
+    nest[32 * Nest::height + 1] = 0;
+    std::ranges::fill(save.record("HoleMapB"), std::uint8_t{0});
+    std::ranges::fill(save.record("HoleMapR"), std::uint8_t{0});
+    save.set("HoleMapB", 35, 32);
+    writeDosPoint(save, "LastNewHoleB", {35, 32});
+    writeDosPoint(save, "LastNewExitB", {32, 0});
+    writeDosPoint(save, "AMapPnt", distantFood);
+    return save;
+}
+
+GridPoint localPoint(const GameDesktop &desktop, const QuickGame &game, GridPoint target) {
+    const auto bounds = desktop.viewBounds();
+    const auto origin = game.viewOrigin();
+    const GridPoint p{bounds[0] + (target.x - origin[0]) * 16 + 8,
+                      bounds[1] + (target.y - origin[1]) * 16 + 8};
+    require(p.x >= bounds[0] && p.x < bounds[2] && p.y >= bounds[1] && p.y < bounds[3],
+            "The distant click fixture could not see its target");
+    return p;
+}
+
+void clickGesture(GameDesktop &desktop, QuickGame &game, GridPoint point, DesktopClick click) {
+    const auto actions = game.actionCount();
+    desktop.down(game, point.x, point.y, click);
+    desktop.up(game, point.x, point.y);
+    desktop.cancelPointer(); // Win32 releases capture on each physical button up.
+    require(game.actionCount() == actions + 1, "A local click issued the wrong number of orders");
+}
+
+void checkPannedPrimary(const Resources &resources) {
+    const auto defaults = QuickGame(resources, 14161).toDos();
+    require(defaults.get("OptionStates", 0) == 0, "A new game enabled automatic tracking");
+    const auto save = distantFixture(resources, false, false);
+    auto game = QuickGame::fromDos(resources, save);
+    GameDesktop desktop(resources, 30);
+    desktop.begin(*game);
+    auto preferences = save;
+    desktop.writeDosOptions(preferences);
+    require(preferences.get("OptionStates", 0) == 0, "The desktop enabled automatic tracking");
+    constexpr GridPoint goal{89, 32};
+    const auto pointer = localPoint(desktop, *game, goal);
+    const auto camera = game->viewOrigin();
+    require(game->yellow().x < camera[0], "The long-click fixture did not pan away from the ant");
+    clickGesture(desktop, *game, pointer, DesktopClick::Primary);
+    for (int turn = 0; turn < 120 && game->yellow().x != goal.x; ++turn) {
+        require(game->update(125ms) != Nest::StepResult::Rejected && game->viewOrigin() == camera,
+                "A long left-click was rejected or moved the manually panned camera");
+    }
+    const auto ant = game->yellow();
+    require(GridPoint{ant.x, ant.y} == goal, "The long left-click missed the visible world cell");
+    game->centerAt(3, 3);
+    require(desktop.key(*game, 8) && game->viewOrigin()[0] <= ant.x &&
+                game->viewOrigin()[0] + 22 > ant.x,
+            "Explicit goto stopped locating the ant when tracking was off");
+}
+
+void checkPannedDouble(const Resources &resources, bool below, bool tracking) {
+    const auto save = distantFixture(resources, below, tracking);
+    auto game = QuickGame::fromDos(resources, save);
+    if (tracking && !below) {
+        game->setViewport(22, 20);
+        require(game->viewOrigin()[0] < surfaceStart.x,
+                "Direct load lost the saved follow setting before the first resize");
+    }
+    GameDesktop desktop(resources, 30);
+    desktop.begin(*game);
+    desktop.readDosOptions(*game, save);
+    game->centerAt(distantFood.x, distantFood.y);
+    const auto camera = game->viewOrigin();
+    const auto pointer = localPoint(desktop, *game, distantFood);
+    require(game->groundAt(distantFood.x, distantFood.y) == 0x48 && game->yellow().x < camera[0],
+            "The distant food fixture is not visible or remote");
+    clickGesture(desktop, *game, pointer, DesktopClick::Primary);
+    game->update(125ms);
+    const auto stepped = game->yellow();
+    require(!stepped.underground && (below || stepped.x > surfaceStart.x),
+            "The ant did not step or cross planes between clicks");
+    require((game->viewOrigin() != camera) == tracking,
+            "Tracking failed to follow, or a remote transition moved a panned destination view");
+
+    clickGesture(desktop, *game, pointer, DesktopClick::DoublePrimary);
+    bool pickedUp = false;
+    for (int turn = 0; turn < 125 && !pickedUp; ++turn) {
+        const auto step = game->update(125ms);
+        require(step != Nest::StepResult::Rejected, "The distant double-click was rejected");
+        pickedUp = step == Nest::StepResult::FoodHandled;
+    }
+    require(pickedUp && game->yellow().carryingFood &&
+                game->groundAt(distantFood.x, distantFood.y) < 0x10,
+            "The double-click did not pick up the original visible food piece");
+}
+} // namespace
+
+void checkPlayerInputs(const antcolonysim::Resources &resources) {
+    checkHungrySurfaceFood(resources);
+    checkTerrainAndPlanes(resources);
+    checkTransientOccupant(resources);
+    checkPannedPrimary(resources);
+    for (const bool below : {false, true}) {
+        for (const bool tracking : {false, true})
+            checkPannedDouble(resources, below, tracking);
+    }
+}

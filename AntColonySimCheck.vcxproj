@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{FA8BC87E-9E2E-408F-B73F-B37490139114}</ProjectGuid><Keyword>Win32Proj</Keyword><WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>v143</PlatformToolset><CharacterSet>Unicode</CharacterSet>
+    <UseDebugLibraries Condition="'$(Configuration)' == 'Debug'">true</UseDebugLibraries>
+    <UseDebugLibraries Condition="'$(Configuration)' == 'Release'">false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <Import Project="AntColonySim.props" />
+  <ItemDefinitionGroup><Link><AdditionalDependencies>shell32.lib;ole32.lib;uuid.lib;xaudio2.lib;%(AdditionalDependencies)</AdditionalDependencies></Link></ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="tests\AntCombatCheck.cpp" />
+    <ClCompile Include="tests\ChamberSteeringCheck.cpp" />
+    <ClCompile Include="tests\ColonyTrafficCheck.cpp" />
+    <ClCompile Include="tests\ContextOverlayCheck.cpp" />
+    <ClCompile Include="tests\EncounterCheck.cpp" />
+    <ClCompile Include="tests\EnvironmentalEffectsCheck.cpp" />
+    <ClCompile Include="tests\FoodExchangeCheck.cpp" />
+    <ClCompile Include="tests\MapCheck.cpp" />
+    <ClCompile Include="tests\NestDepthCheck.cpp" />
+    <ClCompile Include="tests\NourishmentCheck.cpp" />
+    <ClCompile Include="tests\NursingCheck.cpp" />
+    <ClCompile Include="tests\PatchSeedsCheck.cpp" />
+    <ClCompile Include="tests\FounderPlacementCheck.cpp" />
+    <ClCompile Include="tests\PredatorCheck.cpp" />
+    <ClCompile Include="tests\SceneAudioCheck.cpp" />
+    <ClCompile Include="tests\ScentNavigationCheck.cpp" />
+    <ClCompile Include="tests\SimulationArchitectureCheck.cpp" />
+    <ClCompile Include="tests\LocalTablesCheck.cpp" />
+    <ClCompile Include="tests\RoomScenesCheck.cpp" />
+    <ClCompile Include="tests\RoomImportCheck.cpp" />
+    <ClCompile Include="tests\EventCompositionCheck.cpp" />
+    <ClCompile Include="tests\SpiderViewCheck.cpp" />
+    <ClCompile Include="tests\WindowPresentationCheck.cpp" />
+    <ClCompile Include="native\WindowPresentation.cpp" />
+    <ClCompile Include="tests\ColonyCheck.cpp" />
+    <ClCompile Include="tests\DosColonyCheck.cpp" />
+    <ClCompile Include="tests\DesktopCheck.cpp" />
+    <ClCompile Include="tests\CardViewerCheck.cpp" />
+    <ClCompile Include="tests\MidiMusicCheck.cpp" />
+    <ClCompile Include="tests\DistanceFieldCheck.cpp" />
+    <ClCompile Include="tests\InfoCardCheck.cpp" />
+    <ClCompile Include="tests\DosSimSaveCheck.cpp" />
+    <ClCompile Include="tests\WorldDosCheck.cpp" />
+    <ClCompile Include="tests\BroodPassageCheck.cpp" />
+    <ClCompile Include="tests\AutosaveCheck.cpp" />
+    <ClCompile Include="tests\PortableStorageCheck.cpp" />
+    <ClCompile Include="tests\AllocationCheck.cpp" />
+    <ClCompile Include="tests\DisplayFitCheck.cpp" />
+    <ClCompile Include="tests\PcmPlayerCheck.cpp" />
+    <ClCompile Include="tests\AudioSettingsCheck.cpp" />
+    <ClCompile Include="tests\MenuBarCheck.cpp" />
+    <ClCompile Include="tests\WindowStackCheck.cpp" />
+    <ClCompile Include="tests\EventAnimationCheck.cpp" />
+    <ClCompile Include="tests\EventPicturesCheck.cpp" />
+    <ClCompile Include="tests\YardLifeCheck.cpp" />
+    <ClCompile Include="tests\ScenarioCheck.cpp" />
+    <ClCompile Include="tests\ScenarioDesktopCheck.cpp" />
+    <ClCompile Include="headless\Check.cpp" />
+    <ClCompile Include="tests\TraversalCheck.cpp" />
+    <ClCompile Include="tests\PlayerInputCheck.cpp" />
+    <ClCompile Include="tests\ResourcesCheck.cpp" />
+    <ClCompile Include="tests\TilesCheck.cpp" />
+    <ClCompile Include="tests\SurfaceCheck.cpp" />
+    <ClCompile Include="tests\SoundEffectsCheck.cpp" />
+    <ProjectReference Include="AntColonySimCore.vcxproj"><Project>{4E2C0C41-AC3B-4613-AD88-16458084CF06}</Project></ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

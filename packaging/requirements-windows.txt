@@ -1,0 +1,2 @@
+# Build-time only. The Windows MSI and ZIP run without Python.
+python-msilib==0.7.3; python_version >= '3.13' and sys_platform == 'win32'

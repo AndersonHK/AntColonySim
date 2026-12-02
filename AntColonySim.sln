@@ -1,0 +1,36 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "AntColonySim", "AntColonySim.vcxproj", "{89C51B38-E6D7-4246-A089-AED1BDDBEA87}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "AntColonySimCore", "AntColonySimCore.vcxproj", "{4E2C0C41-AC3B-4613-AD88-16458084CF06}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "AntColonySimCheck", "AntColonySimCheck.vcxproj", "{FA8BC87E-9E2E-408F-B73F-B37490139114}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "AntColonySimImport", "AntColonySimImport.vcxproj", "{95B76B31-3D0B-428B-A8B8-8278F0C3DC3E}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|x64 = Debug|x64
+		Release|x64 = Release|x64
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{89C51B38-E6D7-4246-A089-AED1BDDBEA87}.Debug|x64.ActiveCfg = Debug|x64
+		{89C51B38-E6D7-4246-A089-AED1BDDBEA87}.Debug|x64.Build.0 = Debug|x64
+		{89C51B38-E6D7-4246-A089-AED1BDDBEA87}.Release|x64.ActiveCfg = Release|x64
+		{89C51B38-E6D7-4246-A089-AED1BDDBEA87}.Release|x64.Build.0 = Release|x64
+		{4E2C0C41-AC3B-4613-AD88-16458084CF06}.Debug|x64.ActiveCfg = Debug|x64
+		{4E2C0C41-AC3B-4613-AD88-16458084CF06}.Debug|x64.Build.0 = Debug|x64
+		{4E2C0C41-AC3B-4613-AD88-16458084CF06}.Release|x64.ActiveCfg = Release|x64
+		{4E2C0C41-AC3B-4613-AD88-16458084CF06}.Release|x64.Build.0 = Release|x64
+		{FA8BC87E-9E2E-408F-B73F-B37490139114}.Debug|x64.ActiveCfg = Debug|x64
+		{FA8BC87E-9E2E-408F-B73F-B37490139114}.Debug|x64.Build.0 = Debug|x64
+		{FA8BC87E-9E2E-408F-B73F-B37490139114}.Release|x64.ActiveCfg = Release|x64
+		{FA8BC87E-9E2E-408F-B73F-B37490139114}.Release|x64.Build.0 = Release|x64
+		{95B76B31-3D0B-428B-A8B8-8278F0C3DC3E}.Debug|x64.ActiveCfg = Debug|x64
+		{95B76B31-3D0B-428B-A8B8-8278F0C3DC3E}.Debug|x64.Build.0 = Debug|x64
+		{95B76B31-3D0B-428B-A8B8-8278F0C3DC3E}.Release|x64.ActiveCfg = Release|x64
+		{95B76B31-3D0B-428B-A8B8-8278F0C3DC3E}.Release|x64.Build.0 = Release|x64
+	EndGlobalSection
+EndGlobal

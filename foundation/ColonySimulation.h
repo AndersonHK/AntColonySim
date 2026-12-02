@@ -1,0 +1,315 @@
+#pragma once
+#include "DistanceField.h"
+#include "Caterpillar.h"
+#include "AntCombat.h"
+#include "Predator.h"
+#include "Nest.h"
+#include "Organisms.h"
+#include "RaidPolicy.h"
+#include "Scenario.h"
+#include "SurfaceScentField.h"
+#include "SurfaceWorld.h"
+#include <array>
+#include <utility>
+#include <vector>
+
+namespace antcolonysim {
+class DosSimSave;
+enum class HazardCause { Flood, Foot, Mower };
+struct HazardArea {
+    int x{}, y{}, width{}, height{};
+};
+struct HazardOutcome {
+    unsigned adults{}, brood{}, food{};
+    bool player{};
+};
+
+struct ColonyCensus {
+    int workers{}, soldiers{}, breeders{}, eggs{}, food{}, health{100};
+    bool queenAlive{true};
+    unsigned depositDepthSum{}, deepestDeposit{}, dugTiles{}, madeEntrances{};
+    unsigned pickedUp{}, delivered{}, eaten{}, laid{}, hatched{}, fightsWon{}, casualties{},
+        raids{}, shared{};
+    int maleBreeders{}, newQueens{};
+    int carriedBrood{};
+    unsigned broodRelocations{}, broodLost{};
+    int adults() const {
+        return workers + soldiers + breeders + (queenAlive ? 1 : 0);
+    }
+};
+class ColonySimulation {
+  public:
+    ColonySimulation(SurfaceWorld &surface, Nest &nest, std::vector<std::uint8_t> sineTable,
+                     GameMode mode = GameMode::Quick, bool caterpillars = false,
+                     std::optional<RaidPolicy> raidPolicy = {});
+    ColonySimulation(const ColonySimulation &) = delete;
+    ColonySimulation &operator=(const ColonySimulation &) = delete;
+    void step();
+    void readDos(const DosSimSave &save);
+    void writeDos(DosSimSave &save) const;
+    void rebuildDosRoutes();
+    bool wetSurfaceCell(GridPoint at, unsigned homeLoss = 20) noexcept;
+    [[nodiscard]] int alarmScent(GridPoint at) const noexcept;
+    HazardOutcome setFloodDepth(int leastFloodedRow);
+    HazardOutcome strikeSurface(HazardArea area, HazardCause cause);
+    bool activateQueen(Nest::Colony side);
+    bool addAnt(GridPoint at, bool inside, Nest::Colony physical, Nest::Colony side);
+    bool removeAnt(GridPoint at, bool inside, Nest::Colony physical);
+    bool editScent(GridPoint at, unsigned channel, bool erase);
+    unsigned flyBreeders(Nest::Colony side, unsigned recruitmentTurns, unsigned &swarm);
+    unsigned flyBreeders(unsigned recruitmentTurns, unsigned &swarm) {
+        return flyBreeders(Nest::Colony::Black, recruitmentTurns, swarm);
+    }
+    [[nodiscard]] const Caterpillar *caterpillar() const noexcept {
+        const auto &body = caterpillarActor_->body;
+        return body && body->alive() ? &*body : nullptr;
+    }
+    bool targetCaterpillar(GridPoint point);
+    void clearCaterpillarTarget() noexcept {
+        caterpillarActor_->hunted = false;
+    }
+    bool strikeCaterpillar(GridPoint point);
+    static constexpr std::uint8_t caterpillarMarker = 0xfe;
+    struct RaidCrossing {
+        GridPoint mouth{}, landing{}, surface{};
+        CombatantId ant{};
+        bool loaded{};
+    };
+    struct RaidSupply {
+        GridPoint tile{};
+        CombatantId ant{};
+    };
+    struct Encounter {
+        unsigned fights{}, yellowFights{}, deaths{}, rebirths{}, shared{}, amount{}, refused{};
+        unsigned caught{}, yellowPitCaptures{}, playerBattleDeaths{}, playerStarvations{},
+            yellowSpiderCaptures{}, spiderMoves{}, spiderPursuits{}, spiderEating{};
+        bool gave{};
+        unsigned donorBefore{}, donorAfter{}, receiverBefore{}, receiverAfter{}, raidEntries{};
+        GridPoint raidHole{}, raidLanding{};
+        unsigned raidWithdrawals{}, raidReturns{}, raidThefts{}, raidDeposits{}, raidCargoLost{};
+        RaidCrossing lastRaidWithdrawal{}, lastRaidReturn{};
+        RaidSupply lastRaidTheft{}, lastRaidDeposit{};
+        CombatPosition lastVictim{}, lastCaptured{};
+        CombatantId lastVictimId{}, lastCapturedId{};
+        unsigned hazardPlayerDeaths{};
+        std::optional<HazardCause> lastPlayerHazard;
+        CombatPosition playerHazardAt{};
+    };
+    const Encounter &encounters() const {
+        return encounters_;
+    }
+    std::optional<GridPoint> nearestAnt(bool enemy) const;
+    bool chooseAnt(int x, int y, bool inside, Nest::Colony plane, bool offer);
+    void cancelInteraction() {
+        interaction_.reset();
+    }
+    bool fightingPlayer() const;
+    PredatorState spider() const {
+        return spiderActor_->model.state();
+    }
+    bool spiderEnabled() const noexcept {
+        return spiderActor_->enabled;
+    }
+    [[nodiscard]] std::vector<OrganismPose> organismPoses() const { return wildlife_.describe(); }
+    [[nodiscard]] std::vector<OrganismRecord> organismState() const { return wildlife_.snapshot(); }
+    unsigned yellowHealth() const {
+        return nest_.nourishment().health();
+    }
+    bool fightingAt(int x, int y, bool inside, Nest::Colony plane) const;
+    void depositAlarm(GridPoint at);
+    void playerFoodStep(bool fresh);
+    void playerMoved() {
+        nest_.nourishment().successfulStep();
+    }
+    bool playerDefeated() const {
+        return !colonies_[0].census.queenAlive && defeatedPlayer_;
+    }
+    [[nodiscard]] int countedAdults(Nest::Colony side) const {
+        return colonies_[index(side)].populationSnapshot;
+    }
+    [[nodiscard]] const ColonyCensus &census(Nest::Colony c) const {
+        return colonies_[index(c)].census;
+    }
+    [[nodiscard]] std::optional<int> carriedBroodStage(Nest::Colony side, GridPoint at) const;
+    [[nodiscard]] unsigned groundBroodAt(Nest::Colony side, GridPoint at) const;
+    void synchronizeNestFood(Nest::Colony side) {
+        colonies_[index(side)].census.food = nest_.foodUnits(side);
+    }
+    [[nodiscard]] GridPoint queen(Nest::Colony c) const {
+        return colonies_[index(c)].head;
+    }
+    [[nodiscard]] unsigned turns() const {
+        return turns_;
+    }
+    using Weights = std::array<int, 3>;
+    bool automaticNursing() const noexcept {
+        return automaticNursing_;
+    }
+    void setAllocation(bool caste, Weights weights, bool automatic = false);
+    [[nodiscard]] Weights allocation(bool caste) const {
+        return caste ? casteWeights_ : taskWeights_;
+    }
+    [[nodiscard]] const std::array<std::array<int, 10>, 120> &history() const {
+        return history_;
+    }
+    [[nodiscard]] unsigned historySamples() const {
+        return samples_;
+    }
+    [[nodiscard]] int scent(Nest::Colony colony, bool food, int x, int y) const {
+        return colonies_[index(colony)].scent[food ? 1 : 0].sample({x, y});
+    }
+
+  private:
+    enum class RaidPhase { Idle, Advancing, Returning, Delivering };
+    struct Worker {
+        GridPoint at;
+        int caste{}, direction{};
+        bool inside{}, carrying{};
+        int nestTask{}, dutyTurns{};
+        int scentStrength{};
+        bool carryingDirt{};
+        CombatantId id{};
+        Nest::Colony nestSide{};
+        RaidPhase raid = RaidPhase::Idle;
+        unsigned raidWindow{};
+        bool migrating{};
+        Nourishment body{};
+    };
+    struct Egg {
+        GridPoint at;
+        int stage;
+        std::optional<CombatantId> carrier{};
+    };
+    struct Colony {
+        ColonyCensus census;
+        GridPoint head{}, tail{};
+        std::vector<Worker> ants;
+        std::vector<Egg> brood;
+        DistanceField home{128, 64};
+        DistanceField exits{64, 64};
+        DistanceField digExits{64, 64};
+        int eatCount{}, populationSnapshot{1};
+        int queenDirection = 2;
+        std::array<SurfaceScentField, 2> scent{};
+    };
+    SurfaceWorld &surface_;
+    Nest &nest_;
+    std::vector<std::uint8_t> sine_;
+    std::array<Colony, 2> colonies_;
+    std::vector<std::uint8_t> passable_;
+    std::vector<GridPoint> targets_;
+    unsigned revision_{}, turns_{}, cycle_{}, samples_{};
+    CombatantId nextId_ = 4, playerId_ = 1;
+    unsigned playerFoodScent_{};
+    GameRandom battleRandom_;
+    int redStrategy_ = 1, attackTurns_{};
+    unsigned raidWindow_{};
+    void selectRedStrategy();
+    AntCombat battles_;
+    std::vector<Combatant> observers_;
+    struct Interaction {
+        CombatantId id;
+        bool offer;
+        std::optional<CombatPosition> lastDestination;
+    };
+    std::optional<Interaction> interaction_;
+    struct DormantDosLife {
+        GridPoint at;
+        std::size_t plane;
+        int type, mode, status;
+    };
+    // Legacy life with no active native model keeps its DOS record and visual occupancy.
+    std::vector<DormantDosLife> dormantDosLife_;
+    Encounter encounters_;
+    unsigned emptyHealthTurns_{};
+    bool defeatedPlayer_{};
+    GameMode mode_;
+    std::optional<RaidPolicy> raidPolicy_;
+    SurfaceScentField alarmScent_{};
+    int nextFeed_{1};
+    bool automaticNursing_ = true;
+    Weights taskWeights_{60, 20, 20}, casteWeights_{60, 40, 0};
+    std::array<std::array<int, 10>, 120> history_{};
+    static std::size_t index(Nest::Colony c) {
+        return c == Nest::Colony::Black ? 0u : 1u;
+    }
+    void rebuildSurfaceRoutes();
+    void rebuildNestRoutes(Colony &group, Nest::Colony c);
+    void work(Colony &group, Nest::Colony c, Worker &ant);
+    bool nurseBrood(Colony &group, Nest::Colony side, Worker &ant);
+    unsigned loseCarriedBrood(Colony &group, CombatantId carrier);
+    void reproduce(Colony &group, Nest::Colony c);
+    void matureBrood(Colony &group, Nest::Colony side);
+    [[nodiscard]] std::optional<GridPoint> hatchSite(GridPoint layingSite, Nest::Colony side) const;
+    bool renewQueen(Colony &group, Nest::Colony side);
+    void layBrood(Colony &group, Nest::Colony side);
+    void count(Colony &group, Nest::Colony c);
+    bool feed(Colony &group, Nest::Colony c, GridPoint position);
+    void move(Worker &ant, Nest::Colony c, GridPoint to, bool inside, int direction,
+              std::optional<Nest::Colony> destinationNest = {});
+    static AntCombatRules fightRules();
+    std::vector<CombatPosition> fightCells_;
+    struct SpiderOrganism final : Organism {
+        explicit SpiderOrganism(ColonySimulation &owner) : patch(owner) {}
+        void step(PatchTurn &) override;
+        void describe(SceneWriter &scene) const override;
+        std::vector<std::int64_t> encode() const override;
+        bool decode(std::span<const std::int64_t> fields);
+
+        ColonySimulation &patch;
+        Predator model{{64, 32}, GridDirection::North, {20, 4, 32, 2, 8}};
+        GameRandom random{0x3751};
+        bool enabled = true;
+    };
+    struct CaterpillarOrganism final : Organism {
+        explicit CaterpillarOrganism(ColonySimulation &owner) : patch(owner) {}
+        void step(PatchTurn &) override;
+        void describe(SceneWriter &scene) const override;
+        std::vector<std::int64_t> encode() const override;
+        bool decode(std::span<const std::int64_t> fields);
+
+        ColonySimulation &patch;
+        std::optional<Caterpillar> body;
+        GameRandom random{1};
+        bool hunted{};
+    };
+    OrganismRegistry wildlife_;
+    SpiderOrganism *spiderActor_{};
+    CaterpillarOrganism *caterpillarActor_{};
+    GameRandom redFlightRandom_{1};
+    std::vector<PredatorPrey> prey_;
+    struct LionState {
+        int frame{}, remaining{};
+        bool closing{};
+    };
+    GameRandom pitRandom_{0xa723};
+    std::vector<LionState> lionState_;
+    std::vector<GridPoint> pits_;
+    std::optional<std::uint32_t> huntAtPit();
+    void registerWildlife();
+    void hunt();
+    void recordHazardDeath(CombatantId id, CombatPosition at);
+    bool defeatByHazard(HazardCause cause);
+    void spawnCaterpillar();
+    void readDosCaterpillar(const DosSimSave &save);
+    void writeDosCaterpillar(DosSimSave &save) const;
+    void advanceCaterpillar();
+    void markCaterpillar(bool placed);
+    void advanceEncounters();
+    [[nodiscard]] std::optional<std::pair<GridPoint, GridDirection>> exitTile(Nest::Colony,
+                                                                              int column) const;
+    void yieldEntrance(Colony &, Nest::Colony, Worker &inbound);
+    void surfaceForage(Colony &, Nest::Colony, Worker &,
+                       std::optional<Nest::Colony> entranceSide = {});
+    void growNest(Colony &, Nest::Colony, Worker &);
+    void moveQueen(Colony &, Nest::Colony);
+    void approachActors();
+    void advanceRaider(Worker &, Nest::Colony);
+    void loseRaidCargo(const Worker &ant);
+    bool exchange(Worker &, bool offer);
+    void newWorker(Colony &, Nest::Colony, GridPoint, int caste, int direction, bool inside);
+    Worker *findWorker(CombatantId id, Nest::Colony &owner);
+    std::uint8_t occupant(GridPoint p, bool inside, Nest::Colony c) const;
+    void mark(GridPoint p, bool inside, Nest::Colony c, std::uint8_t type);
+};
+} // namespace antcolonysim

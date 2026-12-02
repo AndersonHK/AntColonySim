@@ -1,0 +1,3 @@
+#include "ColonyIconId.h"
+
+ANTCOLONYSIM_COLONY_ICON ICON "antcolonysim.ico"

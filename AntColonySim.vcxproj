@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{89C51B38-E6D7-4246-A089-AED1BDDBEA87}</ProjectGuid><Keyword>Win32Proj</Keyword><WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>v143</PlatformToolset><CharacterSet>Unicode</CharacterSet>
+    <UseDebugLibraries Condition="'$(Configuration)' == 'Debug'">true</UseDebugLibraries>
+    <UseDebugLibraries Condition="'$(Configuration)' == 'Release'">false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <Import Project="AntColonySim.props" />
+  <PropertyGroup><TargetName>AntColonySim</TargetName><AntColonySimApplicationIcon>true</AntColonySimApplicationIcon></PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile><AdditionalIncludeDirectories>$(IntDir);$(VULKAN_SDK)\Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>
+    <ResourceCompile><AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ResourceCompile>
+    <Link><SubSystem>Windows</SubSystem><AdditionalDependencies>Shell32.lib;User32.lib;Gdi32.lib;comctl32.lib;xaudio2.lib;ole32.lib;uuid.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
+    <Manifest><AdditionalManifestFiles>native\AntColonySim.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles></Manifest>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="native\SessionDialog.cpp" />
+    <ClInclude Include="native\SessionDialog.h" />
+    <ClCompile Include="native\WinMain.cpp" />
+    <ClCompile Include="native\WindowPresentation.cpp" />
+    <ClInclude Include="native\WindowPresentation.h" />
+    <ClInclude Include="native\BuildIdentity.h" />
+    <ClCompile Include="native\BuildIdentity.cpp" />
+    <ClCompile Include="native\VulkanPresenter.cpp" />
+    <ClInclude Include="native\VulkanPresenter.h" />
+    <ClInclude Include="native\VulkanSurface.h" />
+    <ClCompile Include="platform\win32\VulkanSurface.cpp" />
+    <ClInclude Include="platform\win32\VulkanSurface.h" />
+    <ClInclude Include="platform\win32\WindowIcons.h" />
+    <ClInclude Include="platform\win32\ColonyIconId.h" />
+    <ResourceCompile Include="platform\win32\ColonyIcon.rc" />
+    <None Include="branding\engine.ico" />
+    <ClInclude Include="native\IndexedCompositeFrame.h" />
+    <None Include="native\IndexedComposite.comp" />
+    <None Include="native\IndexedDepth.vert" />
+    <None Include="native\IndexedDepth.frag" />
+    <ClInclude Include="native\Display.h" />
+    <ProjectReference Include="AntColonySimCore.vcxproj"><Project>{4E2C0C41-AC3B-4613-AD88-16458084CF06}</Project></ProjectReference>
+  </ItemGroup>
+  <Target Name="CompileCompositeShader" BeforeTargets="ClCompile" Inputs="native\IndexedComposite.comp" Outputs="$(IntDir)IndexedCompositeSpirv.inc">
+    <MakeDir Directories="$(IntDir)" />
+    <Exec Command="&quot;$(VULKAN_SDK)\Bin\glslc.exe&quot; --target-env=vulkan1.0 -Os -mfmt=c -o &quot;$(IntDir)IndexedCompositeSpirv.inc&quot; &quot;$(MSBuildProjectDirectory)\native\IndexedComposite.comp&quot;" />
+  </Target>
+  <Target Name="CompileDepthShaders" BeforeTargets="ClCompile"
+          Inputs="native\IndexedDepth.vert;native\IndexedDepth.frag"
+          Outputs="$(IntDir)IndexedDepthVertexSpirv.inc;$(IntDir)IndexedDepthFragmentSpirv.inc">
+    <MakeDir Directories="$(IntDir)" />
+    <Exec Command="&quot;$(VULKAN_SDK)\Bin\glslc.exe&quot; --target-env=vulkan1.0 -Os -mfmt=c -o &quot;$(IntDir)IndexedDepthVertexSpirv.inc&quot; &quot;$(MSBuildProjectDirectory)\native\IndexedDepth.vert&quot;" />
+    <Exec Command="&quot;$(VULKAN_SDK)\Bin\glslc.exe&quot; --target-env=vulkan1.0 -Os -mfmt=c -o &quot;$(IntDir)IndexedDepthFragmentSpirv.inc&quot; &quot;$(MSBuildProjectDirectory)\native\IndexedDepth.frag&quot;" />
+  </Target>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

@@ -1,0 +1,39 @@
+AntColonySim 0.1.3 — Windows x64 playtest
+
+AntColonySim 0.1.3 keeps the original .ANT save format. The importer prepares
+the 38 house scenes from your English DOS VGA installation.
+
+Complete prepared data is required to start the game. Reimport from your
+original DOS directory to add NATIVE-PROFILE.BIN for event frames, Yard
+layout, scoring and red strategy. The importer verifies existing prepared
+files before adding the profile. You can continue to open your .ANT saves
+after preparing the data.
+
+The installer, portable executable and Start menu shortcut use the
+AntColonySim name. MSI upgrades retain the earlier per-user install location
+and remembered DOS data source.
+
+For compatibility testing, start a Full Game, settle the winged queen,
+transfer between a yard patch and a house patch, and open a prior save.
+
+Installation
+Choose the per-user MSI for guided setup or extract the portable ZIP and
+double-click antcolonysim-import.exe. The game also offers data preparation
+when it is needed. Both packages use your English DOS VGA installation and
+support the original .ANT save layout. Sound resources are optional.
+Game artwork comes from locally prepared data. Check File > About for your
+executable build ID.
+
+Compatibility
+A completed Full Game shows its result and returns to the scenario chooser.
+Strategic transfers rebuild nests from the yard seed and population.
+Windows x64 is the packaged target for this release.
+
+Known differences include the shortened tutorial and incomplete player body
+exchange, recruitment and some DOS event behavior. Save/load reconstructs
+the represented state; the DOS schema omits several sources of randomness.
+
+Source and data
+This Windows x64 playtest builds the AntColonySim native source. See NOTICES.txt
+for the project license and third-party rights. The prepared data and saves
+belong in your local installation.
