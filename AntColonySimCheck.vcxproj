@@ -43,6 +43,7 @@
     <ClCompile Include="tests\WindowPresentationCheck.cpp" />
     <ClCompile Include="native\WindowPresentation.cpp" />
     <ClCompile Include="tests\ColonyCheck.cpp" />
+    <ClCompile Include="tests\QueenCareCheck.cpp" />
     <ClCompile Include="tests\DosColonyCheck.cpp" />
     <ClCompile Include="tests\DesktopCheck.cpp" />
     <ClCompile Include="tests\CardViewerCheck.cpp" />

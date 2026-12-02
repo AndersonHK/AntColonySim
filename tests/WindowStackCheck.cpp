@@ -293,6 +293,41 @@ void checkResizeKeepsTitleVisible() {
             "Resizing an offscreen panel allowed its draggable caption to disappear");
 }
 
+void checkDesktopResize() {
+    WindowStack stack({0, 17, 640, 480});
+    WindowSpec local{1, {20, 20, 420, 380}, "Local"};
+    local.resizable = true;
+    local.growWithDesktop = true;
+    require(stack.add(local) && stack.add({2, {410, 230, 610, 430}, "Auxiliary"}),
+            "Could not prepare responsive window stack");
+
+    stack.resizeDesktop({0, 17, 1240, 560});
+    require(stack.window(1)->bounds == WindowRect{20, 20, 1020, 460} &&
+                stack.window(2)->bounds == WindowRect{410, 230, 610, 430},
+            "Wider desktop did not grow stock Local View or repositioned a fitting auxiliary");
+    require(stack.toggleMaximize(1), "Could not maximize Local View");
+    stack.resizeDesktop({0, 17, 320, 240});
+    require(stack.window(1)->bounds == WindowRect{0, 17, 320, 240} &&
+                stack.hitTest(319, 239) == WindowHit{1, WindowPart::Client} &&
+                stack.hitTest(320, 239).part == WindowPart::None &&
+                stack.window(2)->bounds == WindowRect{120, 40, 320, 240},
+            "Narrow desktop and maximized window did not share clipping and hit geometry");
+    require(stack.toggleMaximize(1) && stack.window(1)->bounds == WindowRect{0, 17, 320, 240},
+            "Restoring in a smaller desktop exposed offscreen chrome");
+    stack.resizeDesktop({0, 17, 640, 900});
+    require(stack.window(1)->bounds == WindowRect{20, 20, 420, 800} &&
+                stack.window(2)->bounds == WindowRect{410, 230, 610, 430},
+            "Tall desktop did not restore preferred auxiliary placement and extend Local View");
+    const auto grip = stack.chrome(1)->resizeGrip;
+    require(stack.pointerDown(grip.left, grip.top) == WindowHit{1, WindowPart::ResizeGrip} &&
+                stack.pointerMove(grip.left, grip.top - 100),
+            "Local View could not be manually sized on a taller desktop");
+    const auto preferred = stack.window(1)->bounds;
+    stack.resizeDesktop({0, 17, 1560, 950});
+    require(stack.window(1)->bounds == preferred && !stack.pointerMove(1000, 940),
+            "Desktop resize changed explicit Local View dimensions or kept stale capture");
+}
+
 } // namespace
 
 void checkWindowStack() {
@@ -304,4 +339,5 @@ void checkWindowStack() {
     checkCustomBounds();
     checkResizeGrip();
     checkResizeKeepsTitleVisible();
+    checkDesktopResize();
 }

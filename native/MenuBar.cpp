@@ -7,7 +7,6 @@
 namespace antcolonysim {
 namespace {
 
-constexpr MenuRect bar{0, 0, MenuBar::canvasWidth, MenuBar::barHeight};
 constexpr int border = 1;
 constexpr int rightPadding = 10;
 
@@ -17,19 +16,19 @@ int textWidth(std::string_view label) noexcept {
     return static_cast<int>(visibleCells) * MenuBar::cellWidth;
 }
 
-std::vector<MenuGroupLayout> buildLayout(const std::vector<MenuGroup> &groups) {
-    constexpr auto maxVisibleRows = static_cast<std::size_t>(
-        (MenuBar::canvasHeight - MenuBar::barHeight - 2 * border) / MenuBar::rowHeight);
+std::vector<MenuGroupLayout> buildLayout(const std::vector<MenuGroup> &groups, int width, int height) {
+    const auto maxVisibleRows = static_cast<std::size_t>(
+        std::max(0, height - MenuBar::barHeight - 2 * border) / MenuBar::rowHeight);
     std::vector<MenuGroupLayout> layouts;
     layouts.reserve(groups.size());
     int left = 0;
     for (const auto &group : groups) {
         auto &layout = layouts.emplace_back();
         layout.rows.resize(group.items.size());
-        if (group.label.empty() || left >= MenuBar::canvasWidth)
+        if (group.label.empty() || left >= width)
             continue;
 
-        const int titleWidth = std::min(MenuBar::canvasWidth - left,
+        const int titleWidth = std::min(width - left,
                                         textWidth(group.label) + 2 * MenuBar::titleTextOffset);
         layout.title = {left, 0, left + titleWidth, MenuBar::barHeight};
         left += titleWidth;
@@ -43,8 +42,8 @@ std::vector<MenuGroupLayout> buildLayout(const std::vector<MenuGroup> &groups) {
             popupWidth = std::max(popupWidth, textWidth(group.items[row].label) +
                                                   MenuBar::rowTextOffset + rightPadding);
         }
-        popupWidth = std::min(popupWidth, MenuBar::canvasWidth);
-        const int popupLeft = std::min(layout.title.left, MenuBar::canvasWidth - popupWidth);
+        popupWidth = std::min(popupWidth, width);
+        const int popupLeft = std::min(layout.title.left, width - popupWidth);
         int top = MenuBar::barHeight + border;
         for (std::size_t row = 0; row < visibleRows; ++row) {
             layout.rows[row] = {popupLeft + border, top, popupLeft + popupWidth - border,
@@ -69,9 +68,18 @@ MenuBar::MenuBar(std::vector<MenuGroup> groups) {
 }
 
 void MenuBar::setGroups(std::vector<MenuGroup> groups) {
-    auto layouts = buildLayout(groups);
+    auto layouts = buildLayout(groups, bar_.right, height_);
     groups_ = std::move(groups);
     layouts_ = std::move(layouts);
+    close();
+}
+
+void MenuBar::resize(int width, int height) {
+    if (width <= 0 || height <= 0 || (bar_.right == width && height_ == height))
+        return;
+    layouts_ = buildLayout(groups_, width, height);
+    bar_.right = width;
+    height_ = height;
     close();
 }
 
@@ -155,7 +163,7 @@ MenuInput MenuBar::pointerDown(int x, int y) noexcept {
         highlighted_.reset();
         return {true, {}};
     }
-    if (!opened_ && !bar.contains(x, y))
+    if (!opened_ && !bar_.contains(x, y))
         return {};
 
     pointerPressed_ = true;
@@ -168,7 +176,7 @@ MenuInput MenuBar::pointerDown(int x, int y) noexcept {
 
 MenuInput MenuBar::pointerMove(int x, int y) noexcept {
     if (!opened_)
-        return {pointerPressed_ || bar.contains(x, y), {}};
+        return {pointerPressed_ || bar_.contains(x, y), {}};
     if (const auto title = titleAt(x, y)) {
         if (opened_ != title)
             open(*title);
@@ -182,7 +190,7 @@ MenuInput MenuBar::pointerMove(int x, int y) noexcept {
 
 MenuInput MenuBar::pointerUp(int x, int y) noexcept {
     if (!std::exchange(pointerPressed_, false))
-        return {opened_.has_value() || bar.contains(x, y), {}};
+        return {opened_.has_value() || bar_.contains(x, y), {}};
     if (!opened_)
         return {true, {}};
 

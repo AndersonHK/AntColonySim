@@ -147,7 +147,7 @@ int scrollRange(std::int64_t textHeight, ui::Rect frame) {
 
 int drawCardText(ui::Canvas &canvas, const CardText &text, ui::Rect frame, ui::Rect clip,
                  const CardPaint &paint, int textOffset) {
-    clip = ui::intersect(frame, ui::intersect(clip, ui::screen));
+    clip = ui::intersect(frame, ui::intersect(clip, canvas.bounds()));
     if (empty(clip))
         return frame.top();
     const auto width = std::int64_t{frame.right()} - frame.left();
@@ -172,7 +172,7 @@ int cardTextHeight(const CardText &text, std::int64_t width, const CardPaint &pa
 int drawCardContent(ui::Canvas &canvas, std::span<const CardEntry> entries, CardViewport viewport,
                     const CardPaint &paint, const CardImageResolver &image,
                     const CardTextResolver &text) {
-    const auto clip = ui::intersect(viewport.clip, ui::screen);
+    const auto clip = ui::intersect(viewport.clip, canvas.bounds());
     if (empty(clip))
         return 0;
     int maxScroll = 0;
@@ -224,7 +224,7 @@ int drawCardContent(ui::Canvas &canvas, std::span<const CardEntry> entries, Card
 
 std::optional<std::int16_t> cardLinkAt(std::span<const CardEntry> entries, CardViewport viewport,
                                        int x, int y) noexcept {
-    if (!ui::intersect(viewport.clip, ui::screen).contains(x, y))
+    if (!viewport.clip.contains(x, y))
         return std::nullopt;
     for (auto entry = entries.rbegin(); entry != entries.rend(); ++entry) {
         if (const auto *picture = std::get_if<CardImage>(&*entry)) {

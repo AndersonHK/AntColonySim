@@ -10,6 +10,10 @@ The save codec exposes the named fields its callers use and preserves the rest o
 
 Source review also checked the candidate for assembly listings and long duplicate fragments against the pinned reference. The token comparison included a pass with identifiers normalized, followed by file-level review of behavior, data and development history. A restructured translation can escape a text match, so each component needs its own provenance decision.
 
+## Documentation screenshot
+
+The README's Full Game screenshot is a player-supplied documentation image. It depicts original game artwork and is outside the MIT grant and the Windows package inventory. Its public redistribution needs separate review. EA's fan-content policy distinguishes fan sites from game revivals and fan games. [EA content policy](https://help.ea.com/en/articles/security-and-rules/ea-content-policy/)
+
 ## Application icon
 
 The AntColonySim icon shows an ant carrying food under the project's own title. It is an AI-assisted illustration developed with visual references that included DOS game artwork. The maintainer licenses the rights he controls in the new project artwork under MIT. References to SimAnt identify the compatible game. Rights in original artwork and third-party trademarks remain with their holders. The public verifier compares all seven executable icon frames against the approved public icon. [Project icon](../branding/engine.ico) · [Package checker](../tools/package_windows.py)
@@ -18,4 +22,4 @@ The AntColonySim icon shows an ant carrying food under the project's own title. 
 
 Each source review records a file, its SHA-256 digest, the proposed disposition, and evidence. A pending provenance hold blocks publication of the complete engine. The package checks verify the allowed files, Windows resources, private-data exclusions and path metadata. A local test package is a separate milestone from a cleared public release. [Source exporter](../tools/source_distribution.py) · [Package checks](../tools/verify_windows_package.py)
 
-The public repository is prepared in an empty directory from the approved file contents. Its initial commit has no parent, remote, tags, object alternates or development history. It carries a fresh verification manifest. The private repository retains the original commits and evidence. Before any public push, build and test the curated tree and verify the commit, manifest and archive hashes. [History preparation](../tools/prepare_public_repo.py) · [Reviewed-source verification](../tools/verify_reviewed_source.py)
+The public repository began with a root commit containing the approved source and a verification manifest. The maintainer archived the earlier development history and review evidence separately. Ongoing work uses the AntColonySim repository. Before publishing a release, build and test the reviewed tree and verify its commit, manifest and archive hashes. [Reviewed-source verification](../tools/verify_reviewed_source.py)

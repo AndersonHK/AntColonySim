@@ -60,7 +60,8 @@ void verifyFight(const Resources &resources) {
         const auto &after = game.simulation().encounters();
         if (!fightTurn && after.fights > before.fights && fightingOccupants(game))
             fightTurn = turn;
-        if (!defeatTurn && after.deaths > before.deaths && after.lastVictimId >= 4) {
+        if (!defeatTurn && after.deaths > before.deaths &&
+            after.mobileAntStarvations == before.mobileAntStarvations && after.lastVictimId >= 4) {
             const auto victim = after.lastVictim;
             show(game, victim.plane);
             if (game.lifeAt(victim.x, victim.y) == 0) {
@@ -101,7 +102,8 @@ void verifyRaidBalance(const Resources &resources, const std::optional<RaidPolic
         defensive.step();
         defensiveYard.advanceSowBugs();
     }
-    require(!defensive.census(Side::Red).raids && !defensive.encounters().raidEntries,
+    require(!defensive.census(Side::Red).raids &&
+                defensive.encounters().raidEntries == defensive.encounters().blackRaidEntries,
             "The outnumbered red colony opened with a tunnel invasion");
 
     SurfaceWorld establishedYard(1);
@@ -113,7 +115,8 @@ void verifyRaidBalance(const Resources &resources, const std::optional<RaidPolic
             established.step();
             establishedYard.advanceSowBugs();
         }
-        require(!established.census(Side::Red).raids && !established.encounters().raidEntries,
+        require(!established.census(Side::Red).raids &&
+                    established.encounters().raidEntries == established.encounters().blackRaidEntries,
                 "An installation without a raid profile initiated a raid");
         std::cout << "Unprofiled established colony kept its forces home for 160 turns.\n";
         return;
@@ -135,18 +138,22 @@ void verifyRaidBalance(const Resources &resources, const std::optional<RaidPolic
         const auto &encounter = established.encounters();
         require(black.food == beforeBlack.food +
                                   static_cast<int>(black.delivered - beforeBlack.delivered) -
-                                  static_cast<int>(black.eaten - beforeBlack.eaten) -
+                                  static_cast<int>(black.eaten - beforeBlack.eaten) +
+                                  static_cast<int>(black.queenMeals - beforeBlack.queenMeals) -
+                                  static_cast<int>(black.queenRationsFetched - beforeBlack.queenRationsFetched) -
                                   static_cast<int>(encounter.raidThefts - previous.raidThefts) &&
                     red.food == beforeRed.food +
                                     static_cast<int>(red.delivered - beforeRed.delivered) -
-                                    static_cast<int>(red.eaten - beforeRed.eaten),
+                                    static_cast<int>(red.eaten - beforeRed.eaten) +
+                                    static_cast<int>(red.queenMeals - beforeRed.queenMeals) -
+                                    static_cast<int>(red.queenRationsFetched - beforeRed.queenRationsFetched),
                 "Raid transfer did not balance both physical nest inventories");
         if (!dispatchTurn && established.census(Side::Red).raids) {
             require(beforeRed.adults() > beforeBlack.adults(),
                     "The established raid started without a population advantage");
             dispatchTurn = turn;
         }
-        if (!entryTurn && encounter.raidEntries) {
+        if (!entryTurn && encounter.raidEntries > encounter.blackRaidEntries) {
             const auto hole = encounter.raidHole;
             const auto landing = encounter.raidLanding;
             require(dispatchTurn && turn >= dispatchTurn && hole.x > 0 &&
@@ -237,6 +244,124 @@ void verifyRaidCargoLoss(const Resources &resources, const RaidPolicy &policy) {
     throw std::runtime_error("Raid cargo loss fixture had no loaded withdrawal");
 }
 
+struct SoldierRaidFixture {
+    DosSimSave save;
+    GridPoint mouth;
+};
+
+SoldierRaidFixture soldierRaidFixture(const Resources &resources, GameMode mode, bool sold) {
+    QuickGame initial(resources, 1);
+    auto save = initial.toDos();
+    if (mode == GameMode::Full) {
+        save.set("CurGameType", 2);
+        save.set("MeNestStarted", 1);
+        save.set("ForSaleState", sold);
+    }
+
+    const auto entrances = save.record("HoleMapR");
+    const auto mouth = std::ranges::find_if(entrances, [](int x) { return x >= 8; });
+    require(mouth != entrances.end(), "Black raid fixture lacked a linked red entrance");
+    const GridPoint gate{*mouth, static_cast<int>(mouth - entrances.begin())};
+    auto yard = save.record("MapA");
+    const bool hasQueen = mode == GameMode::Quick;
+    const int soldiers = hasQueen ? 24 : 3;
+    const auto addSoldier = [&](int i, GridPoint at) {
+        yard[static_cast<std::size_t>(at.x * SurfaceWorld::height + at.y)] = 0;
+        save.set("AlistX", at.x, i);
+        save.set("AlistY", at.y, i);
+        save.set("AlistT", 0x32, i);
+        save.set("AlistM", 0, i);
+        save.set("AlistS", 0, i);
+        const auto cell = SurfaceScentField::cellOf(at);
+        const auto distance = std::max(std::abs(gate.x - at.x), std::abs(gate.y - at.y));
+        save.set("PherMapRN", 255 - distance * 20,
+                 static_cast<std::size_t>(cell.x * SurfaceScentField::height + cell.y));
+    };
+    save.set("ListIndexA", soldiers);
+    addSoldier(0, {gate.x - 1, gate.y});
+    const int top = std::clamp(gate.y - 2, 0, SurfaceWorld::height - 5);
+    int added = 1;
+    for (int dx = 1; dx <= 5 && added < soldiers; ++dx) {
+        for (int y = top; y < top + 5 && added < soldiers; ++y) {
+            if (dx != 1 || y != gate.y)
+                addSoldier(added++, {gate.x - dx, y});
+        }
+    }
+    const auto scent = SurfaceScentField::cellOf(gate);
+    save.set("PherMapRN", 255, static_cast<std::size_t>(scent.x * SurfaceScentField::height + scent.y));
+
+    auto tunnels = save.record("MapR");
+    std::ranges::fill(tunnels, std::uint8_t{0x20});
+    const auto shaft = static_cast<std::size_t>(gate.y * Nest::height);
+    tunnels[shaft] = 0x18;
+    for (std::size_t y = 1; y <= 7; ++y)
+        tunnels[shaft + y] = 0;
+    save.set("ListIndexR", hasQueen ? 2 : 1);
+    for (int i = 0; i < (hasQueen ? 2 : 1); ++i) {
+        save.set("RlistX", gate.y, i);
+        save.set("RlistY", hasQueen ? 6 + i : 5, i);
+        save.set("RlistT", hasQueen ? 0xe4 + i * 8 : 0x94, i);
+        save.set("RlistM", 0, i);
+        save.set("RlistS", 0, i);
+    }
+    return {std::move(save), gate};
+}
+
+void verifyBlackSoldierRaids(const Resources &resources) {
+    for (const auto &[mode, sold] : {std::pair{GameMode::Quick, false},
+                                   std::pair{GameMode::Full, false},
+                                   std::pair{GameMode::Full, true}}) {
+        const auto fixture = soldierRaidFixture(resources, mode, sold);
+        auto game = QuickGame::fromDos(resources, fixture.save);
+        require(game->outcome() == CampaignOutcome::InProgress &&
+                    game->simulation().census(Side::Red).adults() > 0,
+                "Black raid fixture did not begin with a live enemy");
+        (void)game->update(125ms);
+        require(game->simulation().census(Side::Black).raids > 0 &&
+                    game->simulation().encounters().blackRaidEntries == 0,
+                "A soldier did not detect and approach the red scent at an adjacent mouth");
+        game = QuickGame::fromDos(resources, game->toDos());
+
+        bool crossed = false;
+        for (int turn = 0; turn < 1024; ++turn) {
+            (void)game->update(125ms);
+            if (!crossed && game->simulation().encounters().blackRaidEntries) {
+                const auto &arrival = game->simulation().encounters().lastBlackRaidEntry;
+                game->showPlane(true, Side::Red);
+                require(arrival.mouth == fixture.mouth && arrival.landing == GridPoint{fixture.mouth.y, 1} &&
+                            arrival.ant >= 4 && (game->lifeAt(arrival.landing.x, 1) & 0xf0) == 0x30,
+                        "A saved black raider did not arrive as an actual soldier below the red mouth");
+                crossed = true;
+            }
+            const auto active = game->yard().current();
+            if (game->outcome() != CampaignOutcome::InProgress ||
+                (mode == GameMode::Full && !game->yard().patch(active.x, active.y).red))
+                break;
+        }
+        const auto &encounter = game->simulation().encounters();
+        std::cout << "Black raid mode " << static_cast<int>(mode) << ", sold " << sold
+                  << ": " << encounter.blackRaidEntries << " crossings, " << encounter.fights
+                  << " fights, " << game->simulation().census(Side::Red).adults()
+                  << " surviving red ants, outcome " << static_cast<int>(game->outcome()) << ".\n";
+        const auto &red = game->simulation().census(Side::Red);
+        const bool defeated = mode == GameMode::Quick ? !red.queenAlive : !red.adults();
+        require(crossed && defeated &&
+                    encounter.fights > 0 && encounter.lastVictim.plane == CombatPlane::RedNest,
+                "A black raid entered without fighting and removing the final red defender");
+        const bool won = mode == GameMode::Quick || sold;
+        require(game->outcome() == (won ? CampaignOutcome::Won : CampaignOutcome::InProgress),
+                "A real raid bypassed or failed to satisfy the campaign victory conditions");
+    }
+
+    auto decoy = soldierRaidFixture(resources, GameMode::Quick, false);
+    std::ranges::fill(decoy.save.record("HoleMapR"), std::uint8_t{0});
+    auto game = QuickGame::fromDos(resources, decoy.save);
+    (void)game->update(125ms);
+    require(!game->simulation().census(Side::Black).raids &&
+                !game->simulation().encounters().blackRaidEntries,
+            "A scent or entrance tile without a linked shaft triggered an invasion");
+}
+
 bool requestFromAdjacentCarrier(QuickGame &game) {
     const auto player = game.yellow();
     if (!player.underground)
@@ -276,8 +401,8 @@ void verifySharing(const Resources &resources) {
                 "Food sharing failed to debit and credit the same amount in two bodies");
         if (!requested || after.gave)
             continue;
-        std::cout << "Encounter seed 2 received " << after.amount << " conserved food units at "
-                  << turn << ".\n";
+        std::cout << "Encounter seed 2 received " << after.amount << '/' << Nourishment::rawPerUnit
+                  << " conserved food points at " << turn << ".\n";
         return;
     }
     throw std::runtime_error("Seeded play did not honor a food request to a friendly carrier");
@@ -527,6 +652,7 @@ void checkEncounter(const antcolonysim::Resources &resources) {
     verifyRaidBalance(resources, policy);
     if (policy)
         verifyRaidCargoLoss(resources, *policy);
+    verifyBlackSoldierRaids(resources);
     verifySharing(resources);
     verifyCaptureAndRebirth(resources);
 }

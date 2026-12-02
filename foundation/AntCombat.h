@@ -78,9 +78,11 @@ class AntCombat {
   public:
     explicit AntCombat(AntCombatRules rules = {});
     void setRaidOrder(CombatSide side, std::optional<CombatPosition> target);
+    // A unit lost outside combat leaves its opponent free without a defeat event.
+    void discard(CombatantId id) noexcept;
 
     // Supply all live units each turn using nonzero IDs. A unit's state follows it across planes.
-    // Output spans and state pointers remain valid until the next successful step.
+    // Output spans and state pointers remain valid until the next successful step or discard.
     [[nodiscard]] std::span<const CombatState> step(std::span<const Combatant> units,
                                                     GameRandom &random);
     [[nodiscard]] const CombatState *state(CombatantId id) const noexcept;

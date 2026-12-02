@@ -1,7 +1,40 @@
-AntColonySim 0.1.3 — Windows x64 playtest
+AntColonySim 0.1.5 — Windows x64 playtest
 
-AntColonySim 0.1.3 keeps the original .ANT save format. The importer prepares
-the 38 house scenes from your English DOS VGA installation.
+Resident queens can eat food within reach, and workers bring rations from
+elsewhere in the nest. Hungry ants can receive food from nestmates on
+contact. Workers, soldiers, and breeders can starve after their reserves
+stay empty. They can still eat on their last grace turn, including from
+their own carried ration.
+
+Idle red breeders can yield when they block foragers queued at the exit.
+Nurses can redistribute crowded brood into nearby dry chambers.
+
+Ants' food reserves last about 12.5% longer. With Auto Track enabled, the
+Edit view scrolls as the yellow ant approaches an edge.
+
+Food reserves use fractional points during play. DOS saves keep whole
+reserve points for the yellow ant and resident queens. A positive reserve
+saves as at least one point.
+
+Features introduced in 0.1.4
+
+The game desktop now follows the window's aspect ratio. Enlarge Edit to
+see more map tiles. Options > Display Scale follows your monitor by
+default and offers a manual override below Master Volume. A new window
+starts at 640 x 480 multiplied by the display scale.
+
+In Full Game, AUTO MATE beneath the Queens counter enables automatic
+recruitment for mating flights. The adjacent Automatic and Manual buttons
+control placement. Automatic placement can settle several distinct patches
+and keeps surplus queens when there are no more eligible sites.
+
+Red can expand from a small colony once a male and a new queen reach the
+surface. Black soldiers patrolling near a scented enemy entrance can enter
+the nest and fight defenders, including survivors of a queenless colony.
+Hungry adults in either home nest can eat from a nearby stockpile. The
+colony's meal count includes food the yellow ant eats in that nest.
+Workers can detour around a blocked passage, and a returning food carrier
+can turn back out of a dead end when it cannot unload there.
 
 Complete prepared data is required to start the game. Reimport from your
 original DOS directory to add NATIVE-PROFILE.BIN for event frames, Yard

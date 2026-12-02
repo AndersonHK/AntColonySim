@@ -1,0 +1,181 @@
+#include "ColonySimulation.h"
+#include "DosSimSave.h"
+
+#include <algorithm>
+#include <stdexcept>
+#include <string>
+
+namespace {
+using namespace antcolonysim;
+using Side = Nest::Colony;
+
+enum class QueenCare { Home, Outside, Blocked, NoWorker, NoFood, Carrying, Lost, CarryingBrood, LocalFood, LocalAndCargo };
+
+void require(bool ok, const char *reason) {
+    if (!ok)
+        throw std::runtime_error(reason);
+}
+
+void putActor(DosSimSave &save, const std::string &list, unsigned index, GridPoint at,
+              int type, int mode) {
+    save.set(list + "X", at.x, index);
+    save.set(list + "Y", at.y, index);
+    save.set(list + "T", type, index);
+    save.set(list + "M", mode, index);
+}
+
+void verifyQueenCare(Side side, QueenCare situation) {
+    SurfaceWorld world(42);
+    Nest nest(world, Nest::Start{0, 0, false});
+    DosSimSave save;
+    save.set("MeMode", 2);
+    const bool red = side == Side::Red;
+    const int color = red ? 0x80 : 0;
+    const bool outside = situation == QueenCare::Outside;
+    const bool local = situation == QueenCare::LocalFood || situation == QueenCare::LocalAndCargo;
+    const bool loaded = situation == QueenCare::Carrying || situation == QueenCare::LocalAndCargo;
+    const bool worker = situation != QueenCare::NoWorker && situation != QueenCare::LocalFood;
+    const bool stock = situation != QueenCare::NoFood;
+    if (outside) {
+        world.readDos(save);
+        require(world.placeStartingEntrance(red, 32), "Could not construct the outside courier entrance");
+    }
+    const auto map = save.record(red ? "MapR" : "MapB");
+    std::ranges::fill(map, std::uint8_t{0x2e});
+    const auto at = [&](int x, int y) -> std::uint8_t & { return map[static_cast<std::size_t>(x * 64 + y)]; };
+    for (int x = 30; x <= 35; ++x)
+        at(x, 9) = 0;
+    if (stock)
+        at(local ? 36 : 30, 9) = 0x11;
+    if (situation == QueenCare::Blocked)
+        at(32, 9) = 0x2e;
+    if (situation == QueenCare::Lost)
+        at(32, 10) = 0;
+    if (outside) {
+        for (int y = 1; y < 9; ++y)
+            at(32, y) = 0;
+        at(32, 0) = 0x18;
+    }
+    const std::string list = red ? "Rlist" : "Blist";
+    save.set(red ? "ListIndexR" : "ListIndexB", situation == QueenCare::Lost ? 4 : worker && !outside ? 3 : 2);
+    save.set(red ? "HealthR" : "HealthB", 2);
+    putActor(save, list, 0, {35, 9}, color + 0x62, 9);
+    putActor(save, list, 1, {34, 9}, color + 0x6a, 9);
+    if (situation == QueenCare::CarryingBrood) {
+        putActor(save, list, 2, {30, 9}, color + 0x0a, 1);
+        save.set(list + "S", 4, 2);
+    } else if (worker && !outside) {
+        putActor(save, list, 2, {loaded ? 33 : 31, 9}, color + (loaded ? 0x1a : 0x12), loaded ? 3 : 0);
+    }
+    if (situation == QueenCare::Lost)
+        putActor(save, list, 3, {32, 10}, color + 0x12, 0);
+    if (outside) {
+        const GridPoint start{world.entranceX(red, 32), 32};
+        const auto beside = gridNeighbor(start, red ? GridDirection::West : GridDirection::East);
+        require(world.antWalkable(beside.x, beside.y), "Outside courier fixture has no adjacent spawn");
+        save.set("ListIndexA", 1);
+        putActor(save, "Alist", 0, beside, color + 0x12, 0);
+    }
+    nest.readDos(save);
+    ColonySimulation colony(world, nest, {}, GameMode::Experimental);
+    colony.readDos(save);
+    require(colony.census(side).queenAlive && colony.census(side).health == 2,
+            "Queen care fixture lost the queen before the test");
+    world.random() = GameRandom(0);
+    if (situation == QueenCare::CarryingBrood) {
+        require(colony.census(side).carriedBrood == 1, "Queen fixture lost its nurse's carried brood");
+        colony.step();
+        const auto &outcome = colony.census(side);
+        require(outcome.food == 2 && !outcome.queenRationsFetched && !outcome.queenMeals,
+                "A nurse carrying brood also took a queen's ration");
+        return;
+    }
+    bool visibleLoad = false, entered = false, lostCarrier = false;
+    unsigned rescueTurn = 0;
+    for (unsigned turn = 1; turn <= 64 && colony.census(side).queenAlive; ++turn) {
+        colony.step();
+        for (int y = 1; y <= 9; ++y)
+            for (int x = 29; x <= 33; ++x) {
+                const auto marker = nest.adultAt(x, y, side) & 0xf8;
+                visibleLoad |= marker == color + 0x18;
+                entered |= marker == color + 0x10 || marker == color + 0x18;
+            }
+        if (situation == QueenCare::Lost && !lostCarrier &&
+            (nest.adultAt(30, 9, side) & 0xf8) == color + 0x18) {
+            require(colony.removeAnt({30, 9}, true, side), "Could not remove the first loaded courier");
+            lostCarrier = true;
+        }
+        if (colony.census(side).health >= 90) {
+            rescueTurn = turn;
+            break;
+        }
+    }
+    const auto &outcome = colony.census(side);
+    const bool supplied = situation == QueenCare::Home || situation == QueenCare::Outside ||
+                          situation == QueenCare::Carrying || situation == QueenCare::Lost || local;
+    if (supplied) {
+        const unsigned fetched = situation == QueenCare::Carrying ? 0u : (situation == QueenCare::Lost ? 2u : 1u);
+        require(rescueTurn && outcome.queenAlive && outcome.queenMeals == 1 && outcome.eaten == 1 &&
+                    outcome.queenRationsFetched == fetched &&
+                    outcome.food == 2 - static_cast<int>(fetched) + static_cast<int>(outcome.delivered),
+                "Queen delivery did not preserve physical ration custody and credit a single meal");
+        require(local || loaded || visibleLoad, "Queen provision never occupied a worker's carry slot");
+        require(!outside || entered, "A surface courier fed without entering its nest");
+        require(situation != QueenCare::Lost || lostCarrier,
+                "The replacement courier fixture did not lose its first loaded worker");
+    } else {
+        require(!outcome.queenAlive && !outcome.queenMeals && !outcome.queenRationsFetched &&
+                    outcome.food == (stock ? 2 : 0),
+                "An unfed queen survived or a blocked pile was debited");
+    }
+}
+void checkFractionalSurplus() {
+    SurfaceWorld world(42);
+    Nest nest(world, Nest::Start{0, 0, false});
+    DosSimSave save;
+    save.set("MeMode", 0);
+    save.set("MePlane", 2);
+    save.set("MeLocX", 30);
+    save.set("MeLocY", 9);
+    save.set("MeHealth", 20);
+    save.set("HealthB", 0);
+    // The last published population is 100, so a 20-unit surplus contributes
+    // less than a whole point to the queen before the next census.
+    save.set("BpopT", 100);
+    save.set("ListIndexB", 2);
+    putActor(save, "Blist", 0, {35, 9}, 0x62, 9);
+    putActor(save, "Blist", 1, {34, 9}, 0x6a, 9);
+    const auto map = save.record("MapB");
+    std::ranges::fill(map, std::uint8_t{0x2e});
+    for (int x = 30; x <= 35; ++x)
+        map[static_cast<std::size_t>(x * 64 + 9)] = x == 30 ? 0x10 : 0;
+    nest.readDos(save);
+    ColonySimulation colony(world, nest, {}, GameMode::Experimental);
+    colony.readDos(save);
+    nest.restoreDosPlayerMarker();
+    require(nest.command(30, 9, true) && nest.step() == Nest::StepResult::FoodHandled,
+            "Fractional test's yellow meal failed");
+    world.random() = GameRandom(0);
+    colony.step();
+    const auto &live = colony.census(Side::Black);
+    require(live.queenAlive && live.health == 1 && !live.queenMeals,
+            "A fractional food surplus was discarded or confused with a whole meal");
+    DosSimSave roundtrip;
+    colony.writeDos(roundtrip);
+    require(roundtrip.get("HealthB") == 1, "DOS health should store the rounded whole-unit projection");
+    for (unsigned i = 1; i < 17; ++i)
+        colony.step();
+    require(!live.queenAlive && live.health == 0, "A fractional reserve prevented genuine starvation");
+}
+
+} // namespace
+
+void checkQueenCare() {
+    checkFractionalSurplus();
+    for (const auto side : {Side::Black, Side::Red})
+        for (const auto situation : {QueenCare::Home, QueenCare::Outside, QueenCare::Blocked,
+                                     QueenCare::NoWorker, QueenCare::NoFood, QueenCare::Carrying,
+                                     QueenCare::Lost, QueenCare::CarryingBrood, QueenCare::LocalFood,
+                                     QueenCare::LocalAndCargo})
+            verifyQueenCare(side, situation);
+}

@@ -30,7 +30,7 @@ constexpr int buttonCount(const WindowState &window) noexcept {
 } // namespace
 
 WindowStack::WindowStack(WindowRect desktop, int titleHeight, int buttonWidth, int minTitleVisible)
-    : desktop_(desktop), titleHeight_(titleHeight), buttonWidth_(buttonWidth),
+    : desktop_(desktop), originalDesktop_(desktop), titleHeight_(titleHeight), buttonWidth_(buttonWidth),
       minTitleVisible_(minTitleVisible) {
     constexpr auto largest = std::numeric_limits<int>::max();
     if (width(desktop_) <= 0 || width(desktop_) > largest || height(desktop_) <= 0 ||
@@ -50,6 +50,7 @@ bool WindowStack::add(WindowSpec spec) {
     WindowState state;
     static_cast<WindowSpec &>(state) = std::move(spec);
     state.bounds = constrain(state, state.bounds.left, state.bounds.top);
+    state.preferredBounds_ = state.normalBounds_ = state.bounds;
     windows_.push_back(std::move(state));
     raiseInGroup(windows_.end() - 1);
     cancelBlockedCapture();
@@ -122,8 +123,14 @@ bool WindowStack::setModal(WindowId id, bool modal) noexcept {
     }
     if (window->modal != modal) {
         window->modal = modal;
-        if (window->lowerable && !window->maximized)
-            window->bounds = constrain(*window, window->bounds.left, window->bounds.top);
+        if (desktop_ != originalDesktop_ && !window->manuallyPlaced_) {
+            window->normalBounds_ = fit(*window);
+        } else if (window->lowerable && !window->maximized) {
+            window->normalBounds_ = constrain(*window, window->normalBounds_.left,
+                                               window->normalBounds_.top);
+        }
+        if (!window->maximized)
+            window->bounds = window->normalBounds_;
         raiseInGroup(window);
         cancelBlockedCapture();
     }
@@ -152,15 +159,47 @@ bool WindowStack::toggleMaximize(WindowId id) noexcept {
         capture_.reset();
     }
     if (window->maximized) {
-        window->bounds = window->restoreBounds_;
+        window->bounds = window->normalBounds_;
     } else {
-        window->restoreBounds_ = window->bounds;
         window->bounds = desktop_;
     }
     window->maximized = !window->maximized;
     raiseInGroup(window);
     cancelBlockedCapture();
     return true;
+}
+
+void WindowStack::resizeDesktop(WindowRect desktop) noexcept {
+    constexpr auto largest = std::numeric_limits<int>::max();
+    if (desktop == desktop_ || width(desktop) <= 0 || width(desktop) > largest ||
+        height(desktop) <= 0 || height(desktop) > largest)
+        return;
+    desktop_ = desktop;
+    cancelPointer();
+    for (auto &window : windows_) {
+        window.normalBounds_ = fit(window);
+        window.bounds = window.maximized ? desktop_ : window.normalBounds_;
+    }
+}
+
+WindowRect WindowStack::fit(const WindowState &window) const noexcept {
+    const auto desired = window.preferredBounds_;
+    const auto widthChange = width(desktop_) - width(originalDesktop_);
+    const auto heightChange = height(desktop_) - height(originalDesktop_);
+    // Keep the stock Local View's margins when a larger desktop becomes available.
+    const auto extraWidth = window.growWithDesktop ? std::max<std::int64_t>(0, widthChange) : 0;
+    const auto extraHeight = window.growWithDesktop ? std::max<std::int64_t>(0, heightChange) : 0;
+    const auto fittedWidth = std::min(width(desired) + extraWidth, width(desktop_));
+    const auto fittedHeight = std::min(height(desired) + extraHeight, height(desktop_));
+    const bool center = window.modal && !window.manuallyPlaced_;
+    const auto x = std::int64_t{desired.left} + (center ? widthChange / 2 : 0);
+    const auto y = std::int64_t{desired.top} + (center ? heightChange / 2 : 0);
+    const auto left = std::clamp(x, std::int64_t{desktop_.left},
+                                 desktop_.right - fittedWidth);
+    const auto top = std::clamp(y, std::int64_t{desktop_.top},
+                                desktop_.bottom - fittedHeight);
+    return {static_cast<int>(left), static_cast<int>(top), static_cast<int>(left + fittedWidth),
+            static_cast<int>(top + fittedHeight)};
 }
 
 int WindowStack::chromeButtonWidth(const WindowState &window,
@@ -178,6 +217,12 @@ WindowRect WindowStack::constrain(const WindowState &window, std::int64_t x,
                                   std::int64_t y) const noexcept {
     const auto windowWidth = std::min(width(window.bounds), width(desktop_));
     const auto windowHeight = std::min(height(window.bounds), height(desktop_));
+    if (window.keepInsideDesktop) {
+        const auto left = std::clamp(x, std::int64_t{desktop_.left}, desktop_.right - windowWidth);
+        const auto top = std::clamp(y, std::int64_t{desktop_.top}, desktop_.bottom - windowHeight);
+        return {static_cast<int>(left), static_cast<int>(top), static_cast<int>(left + windowWidth),
+                static_cast<int>(top + windowHeight)};
+    }
     const auto titleSize = std::min<std::int64_t>(titleHeight_, windowHeight);
     const auto button = chromeButtonWidth(window, windowWidth);
     const auto draggableLeft = window.closable && window.closeOnLeft ? button : 0;
@@ -364,6 +409,9 @@ bool WindowStack::pointerMove(int x, int y) noexcept {
         return false;
     }
     window->bounds = bounds;
+    window->preferredBounds_ = window->normalBounds_ = bounds;
+    window->growWithDesktop = false;
+    window->manuallyPlaced_ = true;
     return true;
 }
 

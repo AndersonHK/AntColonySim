@@ -28,8 +28,9 @@ struct ColonyCensus {
     int workers{}, soldiers{}, breeders{}, eggs{}, food{}, health{100};
     bool queenAlive{true};
     unsigned depositDepthSum{}, deepestDeposit{}, dugTiles{}, madeEntrances{};
-    unsigned pickedUp{}, delivered{}, eaten{}, laid{}, hatched{}, fightsWon{}, casualties{},
+    unsigned pickedUp{}, delivered{}, eaten{}, surfaceMeals{}, laid{}, hatched{}, fightsWon{}, casualties{},
         raids{}, shared{};
+    unsigned queenRationsFetched{}, queenMeals{};
     int maleBreeders{}, newQueens{};
     int carriedBrood{};
     unsigned broodRelocations{}, broodLost{};
@@ -56,6 +57,7 @@ class ColonySimulation {
     bool addAnt(GridPoint at, bool inside, Nest::Colony physical, Nest::Colony side);
     bool removeAnt(GridPoint at, bool inside, Nest::Colony physical);
     bool editScent(GridPoint at, unsigned channel, bool erase);
+    [[nodiscard]] bool breederFlightReady(Nest::Colony side, unsigned swarm) const;
     unsigned flyBreeders(Nest::Colony side, unsigned recruitmentTurns, unsigned &swarm);
     unsigned flyBreeders(unsigned recruitmentTurns, unsigned &swarm) {
         return flyBreeders(Nest::Colony::Black, recruitmentTurns, swarm);
@@ -83,8 +85,11 @@ class ColonySimulation {
         unsigned fights{}, yellowFights{}, deaths{}, rebirths{}, shared{}, amount{}, refused{};
         unsigned caught{}, yellowPitCaptures{}, playerBattleDeaths{}, playerStarvations{},
             yellowSpiderCaptures{}, spiderMoves{}, spiderPursuits{}, spiderEating{};
+        unsigned mobileAntStarvations{}, mobileCargoMeals{};
         bool gave{};
         unsigned donorBefore{}, donorAfter{}, receiverBefore{}, receiverAfter{}, raidEntries{};
+        unsigned blackRaidEntries{};
+        RaidCrossing lastBlackRaidEntry{};
         GridPoint raidHole{}, raidLanding{};
         unsigned raidWithdrawals{}, raidReturns{}, raidThefts{}, raidDeposits{}, raidCargoLost{};
         RaidCrossing lastRaidWithdrawal{}, lastRaidReturn{};
@@ -132,8 +137,10 @@ class ColonySimulation {
     }
     [[nodiscard]] std::optional<int> carriedBroodStage(Nest::Colony side, GridPoint at) const;
     [[nodiscard]] unsigned groundBroodAt(Nest::Colony side, GridPoint at) const;
-    void synchronizeNestFood(Nest::Colony side) {
-        colonies_[index(side)].census.food = nest_.foodUnits(side);
+    void synchronizeNestFood(Nest::Colony side, bool playerAte = false) {
+        auto &census = colonies_[index(side)].census;
+        census.food = nest_.foodUnits(side);
+        census.eaten += playerAte ? 1u : 0u;
     }
     [[nodiscard]] GridPoint queen(Nest::Colony c) const {
         return colonies_[index(c)].head;
@@ -174,14 +181,20 @@ class ColonySimulation {
         unsigned raidWindow{};
         bool migrating{};
         Nourishment body{};
+        unsigned emptyHealthTurns{};
+        std::optional<int> exitBypassDepth;
     };
     struct Egg {
         GridPoint at;
         int stage;
         std::optional<CombatantId> carrier{};
     };
+    static constexpr int queenUnit = static_cast<int>(Nourishment::rawPerUnit);
+    static constexpr int queenMaximum = static_cast<int>(Nourishment::maximumHealth) * queenUnit;
     struct Colony {
         ColonyCensus census;
+        // Reproductive reserve. The census health is its whole-unit projection.
+        std::uint16_t queenReserveRaw = queenMaximum;
         GridPoint head{}, tail{};
         std::vector<Worker> ants;
         std::vector<Egg> brood;
@@ -189,6 +202,8 @@ class ColonySimulation {
         DistanceField exits{64, 64};
         DistanceField digExits{64, 64};
         int eatCount{}, populationSnapshot{1};
+        std::optional<CombatantId> queenCourier;
+        std::size_t nextQueenCourier{};
         int queenDirection = 2;
         std::array<SurfaceScentField, 2> scent{};
     };
@@ -198,6 +213,8 @@ class ColonySimulation {
     std::array<Colony, 2> colonies_;
     std::vector<std::uint8_t> passable_;
     std::vector<GridPoint> targets_;
+    DistanceField blackRaidRoute_{Nest::width, Nest::height};
+    unsigned refreshBlackRaidRoute_{};
     unsigned revision_{}, turns_{}, cycle_{}, samples_{};
     CombatantId nextId_ = 4, playerId_ = 1;
     unsigned playerFoodScent_{};
@@ -207,6 +224,7 @@ class ColonySimulation {
     void selectRedStrategy();
     AntCombat battles_;
     std::vector<Combatant> observers_;
+    std::vector<std::uint16_t> sharingDonors_;
     struct Interaction {
         CombatantId id;
         bool offer;
@@ -235,16 +253,25 @@ class ColonySimulation {
     }
     void rebuildSurfaceRoutes();
     void rebuildNestRoutes(Colony &group, Nest::Colony c);
-    void work(Colony &group, Nest::Colony c, Worker &ant);
-    bool nurseBrood(Colony &group, Nest::Colony side, Worker &ant);
+    void work(Colony &group, Nest::Colony c, Worker &ant, bool &vacantNursery);
+    [[nodiscard]] bool nurseryVacancy(const Colony &group, Nest::Colony side,
+                                      std::optional<CombatantId> courier) const;
+    bool nurseBrood(Colony &group, Nest::Colony side, Worker &ant, bool backlogOnly = false);
     unsigned loseCarriedBrood(Colony &group, CombatantId carrier);
+    void clearWorker(Colony &group, const Worker &ant);
+    void removeStarvedWorkers(Colony &group, Nest::Colony side);
     void reproduce(Colony &group, Nest::Colony c);
     void matureBrood(Colony &group, Nest::Colony side);
     [[nodiscard]] std::optional<GridPoint> hatchSite(GridPoint layingSite, Nest::Colony side) const;
+    [[nodiscard]] std::optional<CombatantId> advanceQueenCare(Colony &group, Nest::Colony side);
+    [[nodiscard]] bool provisionQueen(Colony &group, Nest::Colony side, Worker &ant);
+    [[nodiscard]] bool eatQueenLocalFood(Colony &group, Nest::Colony side);
+    static void recordQueenMeal(Colony &group) noexcept;
+    static void setQueenReserve(Colony &group, int raw) noexcept;
     bool renewQueen(Colony &group, Nest::Colony side);
     void layBrood(Colony &group, Nest::Colony side);
     void count(Colony &group, Nest::Colony c);
-    bool feed(Colony &group, Nest::Colony c, GridPoint position);
+    bool feed(Colony &group, Nest::Colony c, Worker &ant, GridPoint position);
     void move(Worker &ant, Nest::Colony c, GridPoint to, bool inside, int direction,
               std::optional<Nest::Colony> destinationNest = {});
     static AntCombatRules fightRules();
@@ -276,7 +303,8 @@ class ColonySimulation {
     OrganismRegistry wildlife_;
     SpiderOrganism *spiderActor_{};
     CaterpillarOrganism *caterpillarActor_{};
-    GameRandom redFlightRandom_{1};
+    unsigned redDepartureGrace_ = YardCampaign::matingTurns;
+    unsigned flyRedBreeders(unsigned recruitmentTurns, unsigned &swarm);
     std::vector<PredatorPrey> prey_;
     struct LionState {
         int frame{}, remaining{};
@@ -298,15 +326,23 @@ class ColonySimulation {
     void advanceEncounters();
     [[nodiscard]] std::optional<std::pair<GridPoint, GridDirection>> exitTile(Nest::Colony,
                                                                               int column) const;
+    [[nodiscard]] std::optional<GridDirection> workerExitStep(
+        const Colony &, Nest::Colony, Worker &, std::span<const GridDirection>) const;
     void yieldEntrance(Colony &, Nest::Colony, Worker &inbound);
+    void exchangeTunnelCells(Worker &first, Worker &second, Nest::Colony, GridDirection);
+    [[nodiscard]] bool passIdleBreeder(Colony &, Nest::Colony, Worker &outbound);
     void surfaceForage(Colony &, Nest::Colony, Worker &,
                        std::optional<Nest::Colony> entranceSide = {});
     void growNest(Colony &, Nest::Colony, Worker &);
     void moveQueen(Colony &, Nest::Colony);
     void approachActors();
+    [[nodiscard]] bool linkedRaidEntrance(GridPoint at, Nest::Colony target) const;
+    bool patrolForRaid(Colony &, Worker &);
+    void rebuildBlackRaidRoute();
     void advanceRaider(Worker &, Nest::Colony);
     void loseRaidCargo(const Worker &ant);
     bool exchange(Worker &, bool offer);
+    void shareWithHungryNestmates(Colony &, Nest::Colony);
     void newWorker(Colony &, Nest::Colony, GridPoint, int caste, int direction, bool inside);
     Worker *findWorker(CombatantId id, Nest::Colony &owner);
     std::uint8_t occupant(GridPoint p, bool inside, Nest::Colony c) const;

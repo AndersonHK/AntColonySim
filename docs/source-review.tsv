@@ -1,8 +1,6 @@
 path	disposition	sha256	evidence
 .clang-format	include	cbd4e121d1e29ea422108672004c2b9b477eb430f880483b8f27903f2f065303	Approved source bytes from the release review.
 .gitattributes	include	35802ba3d8183444af172910554cc5847a18f47d3e059f4204e140090478a9d4	Approved source bytes from the release review.
-.github/workflows/portable-core.yml	include	063b3180952af87193ffc6d43b68bed7b0c11d9f3b5483f3cff038d3f3820482	Approved source bytes from the release review.
-.github/workflows/reviewed-source.yml	include	21fecbb377fa4183addfd909ea7136862dc6534de18e6193d97512867ada80f8	Approved source bytes from the release review.
 .gitignore	include	7c755f36d7e93474732dace12b8262de0ab37647509918c80bde6562314f5002	Approved source bytes from the release review.
 AntColonySim.props	include	3e147c20a47b8cae568520218b8b802e26e1969edadd6759e35b0abe763aa4de	Approved source bytes from the release review.
 AntColonySim.sln	include	5ba441b74397ccb86888d169d2769f979b7dc3af983fb5c2428304e022c040cb	Approved source bytes from the release review.

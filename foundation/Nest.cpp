@@ -144,7 +144,7 @@ bool Nest::rebirth() {
 }
 
 bool Nest::digFoundingHole() {
-    if (!playerActive_ || !body_.health() || controlledCaste_ != Caste::NewQueen ||
+    if (!playerActive_ || !body_.alive() || controlledCaste_ != Caste::NewQueen ||
         yellow_.underground || flooded(1) || black_.life[yellow_.y][1])
         return false;
     const Position at{yellow_.x, yellow_.y};
@@ -159,7 +159,7 @@ bool Nest::digFoundingHole() {
 }
 
 bool Nest::commandFoundingHole(int x, int y) noexcept {
-    if (!playerActive_ || !body_.health() || controlledCaste_ != Caste::NewQueen ||
+    if (!playerActive_ || !body_.alive() || controlledCaste_ != Caste::NewQueen ||
         yellow_.underground || !surface_.foundingSiteClear(false, x, y) || !command(x, y))
         return false;
     command_ = Command{{x, y}, Action::Dig, {yellow_.x, yellow_.y}};
@@ -167,7 +167,7 @@ bool Nest::commandFoundingHole(int x, int y) noexcept {
 }
 
 bool Nest::startBrood() {
-    if (!playerActive_ || !body_.health() || controlledCaste_ != Caste::NewQueen ||
+    if (!playerActive_ || !body_.alive() || controlledCaste_ != Caste::NewQueen ||
         !yellow_.underground || yellow_.colony != Colony::Black || yellow_.y < 3 ||
         flooded(yellow_.y))
         return false;
@@ -650,7 +650,8 @@ bool Nest::handleFood(Position from, Position target)
             return false;
         }
         if (hungry) {
-            yellowMealSurplus_ += body_.health();
+            playerNestMeal_ = yellow_.underground;
+            yellowMealSurplus_ += body_.healthRaw();
             body_.eatMeal();
         } else {
             body_.takeRation();
@@ -675,6 +676,7 @@ bool Nest::handleFood(Position from, Position target)
 
 Nest::StepResult Nest::step()
 {
+    playerNestMeal_ = false;
     if (!command_) {
         return StepResult::Idle;
     }

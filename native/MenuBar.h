@@ -57,6 +57,7 @@ class MenuBar final {
     explicit MenuBar(std::vector<MenuGroup> groups = {});
 
     void setGroups(std::vector<MenuGroup> groups);
+    void resize(int width, int height);
     void setItemState(int command, bool enabled, bool checked) noexcept;
     [[nodiscard]] const std::vector<MenuGroup> &groups() const noexcept {
         return groups_;
@@ -93,6 +94,8 @@ class MenuBar final {
 
     std::vector<MenuGroup> groups_;
     std::vector<MenuGroupLayout> layouts_;
+    MenuRect bar_{0, 0, canvasWidth, barHeight};
+    int height_ = canvasHeight;
     std::optional<std::size_t> opened_;
     std::optional<std::size_t> highlighted_;
     std::optional<std::size_t> closingTitle_;

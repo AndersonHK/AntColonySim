@@ -48,9 +48,12 @@ void drawCaption(ui::Canvas &canvas, ui::Rect picture, int captionBottom, std::s
     }
     constexpr int glyphWidth = 7;
     constexpr int padding = 2;
-    const int leftEdge = ui::screen.left() + padding;
-    const int rightEdge = ui::screen.right() - padding;
-    const int topEdge = ui::screen.top() + padding;
+    const auto desktop = canvas.bounds();
+    const int leftEdge = desktop.left() + padding;
+    const int rightEdge = desktop.right() - padding;
+    const int topEdge = desktop.top() + padding;
+    if (rightEdge - leftEdge < glyphWidth || desktop.bottom() - padding - font.height() < topEdge)
+        return;
     text = text.substr(0, (rightEdge - leftEdge) / glyphWidth);
     const int textWidth = static_cast<int>(text.size()) * glyphWidth;
     const auto imageWidth = std::int64_t{picture.right()} - picture.left();
@@ -58,7 +61,7 @@ void drawCaption(ui::Canvas &canvas, ui::Rect picture, int captionBottom, std::s
     const auto nominalX = picture.left() + (imageWidth - textWidth) / 2;
     const int x =
         static_cast<int>(std::clamp<std::int64_t>(nominalX, leftEdge, rightEdge - textWidth));
-    const int bottomEdge = ui::screen.bottom() - padding - font.height();
+    const int bottomEdge = desktop.bottom() - padding - font.height();
     auto nominalY = (std::int64_t{picture.top()} + captionBottom - font.height()) / 2;
     if (wider) {
         nominalY = std::int64_t{picture.bottom()} + border + padding;
@@ -127,16 +130,25 @@ void EventPictures::draw(ui::Canvas &canvas, const Resources &resources, int lef
     }
     const auto &entry = queue_.front();
     const auto &base = image(entry.picture.base);
-    if (entry.picture.pictureText && !entry.layout) {
-        entry.layout =
-            std::make_unique<PictureTextLayout>(resources, base, *entry.picture.pictureText, font);
+    if (entry.picture.pictureText &&
+        (!entry.layout || entry.layout->width != canvas.width() || entry.layout->height != canvas.height())) {
+        entry.layout = std::make_unique<PictureTextLayout>(
+            resources, base, *entry.picture.pictureText, font, canvas.width(), canvas.height());
     }
-    auto windowClip = ui::screen;
+    auto windowClip = canvas.bounds();
     if (entry.layout) {
         entry.layout->draw(canvas, resources, font, buttonFont);
         left = entry.layout->pictureOrigin.x;
         top = entry.layout->pictureOrigin.y;
         windowClip = entry.layout->clip;
+    } else if (canvas.width() != Opening::width || canvas.height() != Opening::height) {
+        const int offset = (canvas.height() - Opening::height) / 2;
+        const int adjustedTop = std::clamp(top + offset, border,
+                                           std::max(border, canvas.height() - base.height - border));
+        captionBottom += adjustedTop - top;
+        top = adjustedTop;
+        left = std::clamp(left + (canvas.width() - Opening::width) / 2, border,
+                          std::max(border, canvas.width() - base.width - border));
     }
     const auto bounds = visibleBounds(base, left, top, windowClip);
     if (!bounds) {

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 namespace antcolonysim {
@@ -69,10 +70,11 @@ std::size_t YardCampaign::index(int x, int y) noexcept {
 }
 
 namespace {
+constexpr int flightRadius = 4;
+
 GridPoint landingSite(GridPoint source, GameRandom &random) {
-    constexpr int radius = 4;
     const auto axis = [&](int coordinate, int extent) {
-        return std::clamp(coordinate + random.draw(2 * radius + 1) - radius, 0, extent - 1);
+        return std::clamp(coordinate + random.draw(2 * flightRadius + 1) - flightRadius, 0, extent - 1);
     };
     return {axis(source.x, YardCampaign::width), axis(source.y, YardCampaign::height)};
 }
@@ -170,9 +172,9 @@ bool YardCampaign::mate(int breeders, bool queenAlive) noexcept {
     return startFlight(blackFlight_, breeders, queenAlive);
 }
 
-bool YardCampaign::mateRed(int breeders, bool queenAlive) noexcept {
-    // GstrR opens a red flight only once the combined male/new-queen count exceeds 20.
-    return breeders > 20 && startFlight(redFlight_, breeders, queenAlive);
+bool YardCampaign::mateRed(int males, int newQueens, bool queenAlive) noexcept {
+    return males > 0 && newQueens > 0 && queenAlive && !redFlight_.turns && !redFlight_.queens &&
+           redLandingSite(current_, current_).has_value() && startFlight(redFlight_, 2, queenAlive);
 }
 
 bool YardCampaign::startFlight(Flight &flight, int breeders, bool queenAlive) noexcept {
@@ -196,16 +198,41 @@ void YardCampaign::birdTakesQueens() noexcept {
     }
 }
 
-bool YardCampaign::placeQueen(int x, int y) {
-    if (!contains(x, y) || !blackFlight_.queens || outcome_ != CampaignOutcome::InProgress ||
-        std::max(std::abs(x - current_.x), std::abs(y - current_.y)) > 3)
+bool YardCampaign::canPlaceQueenAt(GridPoint at) const noexcept {
+    return contains(at.x, at.y) &&
+           std::max(std::abs(at.x - current_.x), std::abs(at.y - current_.y)) <= queenPlacementRadius &&
+           patches_[index(at.x, at.y)].black == 0;
+}
+
+bool YardCampaign::placeQueen(int x, int y) noexcept {
+    if (!blackFlight_.queens || outcome_ != CampaignOutcome::InProgress || !canPlaceQueenAt({x, y}))
         return false;
-    auto &site = patches_[index(x, y)];
-    if (site.black)
-        return false;
-    changePopulation(site, false, 1);
+    changePopulation(patches_[index(x, y)], false, 1);
     --blackFlight_.queens;
     return true;
+}
+
+void YardCampaign::placeAutomaticQueens() noexcept {
+    if (!automatic_ || outcome_ != CampaignOutcome::InProgress)
+        return;
+
+    const auto priority = [this](GridPoint at) {
+        const auto &site = patches_[index(at.x, at.y)];
+        const auto distance = std::max(std::abs(at.x - current_.x), std::abs(at.y - current_.y));
+        return std::tuple{site.red != 0, !site.house, distance, at.x, at.y};
+    };
+    while (blackFlight_.queens) {
+        std::optional<GridPoint> best;
+        for (int x = current_.x - queenPlacementRadius; x <= current_.x + queenPlacementRadius; ++x) {
+            for (int y = current_.y - queenPlacementRadius; y <= current_.y + queenPlacementRadius; ++y) {
+                const GridPoint at{x, y};
+                if (at != current_ && canPlaceQueenAt(at) && (!best || priority(at) < priority(*best)))
+                    best = at;
+            }
+        }
+        if (!best || !placeQueen(best->x, best->y))
+            return;
+    }
 }
 
 bool YardCampaign::canTransfer(int x, int y) const noexcept {
@@ -235,6 +262,9 @@ void YardCampaign::advance(int black, int red, bool founderAlive) {
         changePopulation(active, true, std::min(red & 0x3ff, maxPopulation));
         evolve();
     }
+    if (redFlight_.queens)
+        evolveRedFlight();
+    placeAutomaticQueens();
     const bool checkLoss = !founderAlive && !blackFlight_.queens;
     if (!refresh && !houseForSale_ && !checkLoss)
         return;
@@ -248,27 +278,50 @@ void YardCampaign::advance(int black, int red, bool founderAlive) {
         outcome_ = CampaignOutcome::Lost;
 }
 
-void YardCampaign::evolveFlight(Flight &flight, bool red, bool automatic, GameRandom &random) {
+void YardCampaign::maintainFlight(Flight &flight) noexcept {
     const unsigned loss = std::min(flight.swarm, std::max(1u, flight.swarm / 4));
     flight.swarm = std::min(50u, std::max(flight.queens, flight.swarm - loss));
-    if (!automatic || ++flight.delay <= static_cast<unsigned>(random.draw(8) + 10))
+}
+
+std::optional<GridPoint> YardCampaign::redLandingSite(GridPoint origin, GridPoint preferred) const noexcept {
+    const auto available = [&](GridPoint at) {
+        return at != origin && at != current_ && contains(at.x, at.y) && !patches_[index(at.x, at.y)].red;
+    };
+    if (available(preferred))
+        return preferred;
+
+    std::optional<GridPoint> best;
+    int bestDistance = 4 * flightRadius + 1;
+    for (int y = origin.y - flightRadius; y <= origin.y + flightRadius; ++y) {
+        for (int x = origin.x - flightRadius; x <= origin.x + flightRadius; ++x) {
+            const GridPoint at{x, y};
+            const int distance = std::abs(x - preferred.x) + std::abs(y - preferred.y);
+            if (distance < bestDistance && available(at)) {
+                best = at;
+                bestDistance = distance;
+            }
+        }
+    }
+    return best;
+}
+
+void YardCampaign::evolveRedFlight() {
+    auto &flight = redFlight_;
+    if (++flight.delay <= static_cast<unsigned>(redPlacementRandom_.draw(8) + 10))
         return;
     flight.delay = 0;
-    const unsigned arrivals = std::exchange(flight.queens, 0u);
-    for (unsigned arrival = 0; arrival < arrivals; ++arrival) {
-        const auto at = landingSite(current_, random);
-        if (current_ != at) {
-            auto &target = patches_[index(at.x, at.y)];
-            const int colony = red ? target.red : target.black;
-            changePopulation(target, red, colony + 1);
-        }
+    while (flight.queens) {
+        const auto at = redLandingSite(current_, landingSite(current_, redPlacementRandom_));
+        if (!at)
+            break;
+        changePopulation(patches_[index(at->x, at->y)], true, 1);
+        --flight.queens;
     }
 }
 
 void YardCampaign::evolve() {
-    evolveFlight(blackFlight_, false, automatic_, random_);
-    if (redFlight_.swarm || redFlight_.queens)
-        evolveFlight(redFlight_, true, true, redPlacementRandom_);
+    maintainFlight(blackFlight_);
+    maintainFlight(redFlight_);
     ColonyInfluence influence(*this);
     const auto update = [&](int x, int y, bool red, int value) {
         auto &site = patches_[index(x, y)];
@@ -293,11 +346,16 @@ void YardCampaign::evolve() {
                 update(x, y, red, next);
                 if (next != maxPopulation || random_.draw(10) != 0)
                     continue;
-                const auto [nx, ny] = landingSite({x, y}, random_);
+                const auto preferred = landingSite({x, y}, random_);
+                if (red) {
+                    if (const auto at = redLandingSite({x, y}, preferred))
+                        update(at->x, at->y, true, 1);
+                    continue;
+                }
+                const auto [nx, ny] = preferred;
                 if (nx != x || ny != y) {
                     auto &target = patches_[index(nx, ny)];
-                    const int count = red ? target.red : target.black;
-                    update(nx, ny, red, std::min(maxPopulation, count + 1));
+                    update(nx, ny, false, std::min(maxPopulation, target.black + 1));
                 }
             }
         }

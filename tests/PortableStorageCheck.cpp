@@ -1,13 +1,16 @@
 #include "foundation/Autosave.h"
 #include "foundation/DosSimSave.h"
+#include "native/DisplayScaleSettings.h"
 #include "platform/SaveFiles.h"
 #include "platform/UserDirectories.h"
 
 #include <chrono>
 #include <array>
 #include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace {
 namespace fs = std::filesystem;
@@ -71,11 +74,63 @@ void checkProfileDiscovery() {
                 (environment.empty() ? fs::absolute(chosen) : environment),
             "Startup data did not use the remembered folder or explicit environment precedence");
 }
+
+void checkDisplayScaleSettings() {
+    using antcolonysim::DisplayScaleSettings;
+    const Fixture fixture;
+    const DisplayScaleSettings settings(fixture.directory);
+    require(settings.load() == 0 && !settings.loadWindowedSize() && fs::is_empty(fixture.directory),
+            "Missing display settings did not use System and the default window size");
+
+    for (const int choice : DisplayScaleSettings::choices) {
+        require(settings.save(choice) && DisplayScaleSettings(fixture.directory).load() == choice,
+                "A display scale choice did not persist across settings instances");
+    }
+    require(!settings.save(110) && !settings.save(-1) && settings.load() == 400,
+            "An unsupported scale changed the saved display preference");
+
+    const auto write = [&](const char *name, std::string_view contents) {
+        std::ofstream out(fixture.directory / name, std::ios::binary | std::ios::trunc);
+        out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+        out.close();
+        require(static_cast<bool>(out), "Could not prepare a display settings file");
+    };
+    for (const std::string_view invalid : {"", "110", "-1", "125 junk", "2147483648"}) {
+        write("display-scale.txt", invalid);
+        require(settings.load() == 0, "An invalid scale file did not fall back to System");
+    }
+    write("display-scale.txt", std::string(65, '0'));
+    require(settings.load() == 0, "The scale reader accepted an oversized record");
+    write("display-scale.txt", " \t150\r\n");
+    require(settings.load() == 150, "The scale reader rejected a supported value and CRLF");
+
+    constexpr std::array sizes{std::pair{3840, 2160}, std::pair{1, 65535}, std::pair{65535, 1}};
+    for (const auto &[width, height] : sizes) {
+        require(settings.saveWindowedSize(width, height) &&
+                    DisplayScaleSettings(fixture.directory).loadWindowedSize() == std::pair{width, height},
+                "A supported SDL window size did not persist");
+    }
+    for (const auto &[width, height] : {std::pair{0, 1200}, std::pair{1200, -1},
+                                       std::pair{65536, 1200}, std::pair{1200, 65536}}) {
+        require(!settings.saveWindowedSize(width, height) &&
+                    settings.loadWindowedSize() == sizes.back(),
+                "An invalid SDL window size changed the saved dimensions");
+    }
+    for (const std::string_view invalid : {"1200", "0 1200", "1200 -1", "65536 1200", "1200 65536",
+                                           "2147483648 1200", "1200 800 junk"}) {
+        write("window-size.txt", invalid);
+        require(!settings.loadWindowedSize(), "A corrupted SDL window size was accepted");
+    }
+    write("window-size.txt", "640 480" + std::string(60, ' '));
+    require(!settings.loadWindowedSize() && settings.load() == 150,
+            "An oversized SDL window record was accepted or changed the scale preference");
+}
 } // namespace
 
 void checkPortableStorage() {
     using namespace antcolonysim;
     checkProfileDiscovery();
+    checkDisplayScaleSettings();
     const Fixture fixture;
     AutosaveStore store(fixture.directory);
     DosSimSave snapshot;

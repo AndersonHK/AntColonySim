@@ -2,13 +2,16 @@
 #include "GameAudio.h"
 #include "FoundingSiteFixture.h"
 #include "GuiResources.h"
+#include "MenuBar.h"
 #include "Opening.h"
 #include "QuickGame.h"
 #include "Resources.h"
 #include "DosSimSave.h"
 #include "Tiles.h"
+#include "YardPanel.h"
 #include "YardView.h"
 
+#include "../foundation/MapProjection.h"
 #include "../platform/SaveFiles.h"
 
 #include <algorithm>
@@ -527,10 +530,10 @@ void requireSeededRocks(QuickGame &game, std::uint16_t worldSeed) {
 
 void requireYardPrompt(const Resources &resources, GameDesktop &desktop, QuickGame &game,
                        ui::Rect box, std::string_view message) {
-    Frame frame(QuickGame::width * QuickGame::height);
+    Frame frame(static_cast<std::size_t>(desktop.width()) * desktop.height());
     desktop.render(game, frame);
     const ui::BitmapFont font(resources.fontFile(3));
-    ui::Canvas textMask(0);
+    ui::Canvas textMask(0, desktop.width(), desktop.height());
     const int x =
         std::max(box.left(), (box.left() + box.right() - static_cast<int>(message.size()) * 7) / 2);
     const int y = (box.top() + box.bottom() - font.height()) / 2;
@@ -540,13 +543,113 @@ void requireYardPrompt(const Resources &resources, GameDesktop &desktop, QuickGa
     // Compare the entire text band, including blanks between glyphs, inside the window border.
     for (int row = y; row < y + font.height(); ++row)
         for (int col = box.left() + 3; col < box.right() - 3; ++col) {
-            const auto pixel = ui::pixelOffset(col, row);
+            const auto pixel = static_cast<std::size_t>(row) * desktop.width() + col;
             const bool glyph = textMask.data()[pixel] != 0;
             require(frame[pixel] == palette[glyph ? 15 : 12],
                     "The Yard status line contains missing or overlapping text");
             tested += glyph;
         }
     require(tested > 0, "Yard feedback did not fit its message area");
+}
+
+void checkYardMatingControls(const Resources &resources) {
+    QuickGame game(resources, seed, GameMode::Full);
+    GameDesktop desktop(resources, 30);
+    desktop.begin(game);
+    openYard(desktop, game);
+
+    const auto objects = ui::readWindow(resources, 25);
+    const auto frame = objects.front().rect;
+    const YardPanel::Layout layout{objects, {frame.left(), frame.top()}, ui::screen};
+    const auto mating = layout.automaticMating();
+    require(mating.left() >= layout.object(11).right() && mating.right() <= layout.object(13).left() &&
+                mating.bottom() <= frame.bottom() && !game.automaticMating(),
+            "AUTO MATE overlapped the Yard controls or started enabled");
+    const auto palette = resources.palette();
+    const auto requireBevel = [&](QuickGame &session, ui::Rect button, bool pressed) {
+        Frame picture(static_cast<std::size_t>(desktop.width()) * desktop.height());
+        desktop.render(session, picture);
+        const int x = center(button).x;
+        const auto pixel = [&](int row) { return picture[static_cast<std::size_t>(row) * desktop.width() + x]; };
+        require(pixel(button.top()) == palette[pressed ? 15 : 0] &&
+                    pixel(button.bottom() - 1) == palette[pressed ? 0 : 15],
+                "The AUTO MATE bevel did not show its selected state");
+    };
+    requireBevel(game, mating, false);
+
+    const bool priorPlacement = game.yard().automatic();
+    const auto toggle = center(mating);
+    click(desktop, game, toggle.x, toggle.y);
+    require(game.automaticMating() && game.yard().automatic() == priorPlacement &&
+                !game.yard().swarmTurns(),
+            "Enabling Auto-mate changed placement or started a flight before founding");
+    requireBevel(game, mating, true);
+
+    const auto placement = center(layout.object(priorPlacement ? 14 : 13));
+    click(desktop, game, placement.x, placement.y);
+    require(game.yard().automatic() != priorPlacement && game.automaticMating(),
+            "Changing placement switched off Auto-mate");
+
+    const auto title = center(layout.object(1));
+    desktop.down(game, title.x, title.y, false);
+    desktop.move(game, ui::screen.right() - 1, ui::screen.bottom() - 1);
+    desktop.up(game, ui::screen.right() - 1, ui::screen.bottom() - 1);
+    const GridPoint lastOrigin{ui::screen.right() - (frame.right() - frame.left()),
+                               ui::screen.bottom() - (frame.bottom() - frame.top())};
+    const YardPanel::Layout moved{objects, lastOrigin, ui::screen};
+    const auto movedMating = moved.automaticMating();
+    requireBevel(game, movedMating, true);
+    const auto movedToggle = center(movedMating);
+    click(desktop, game, movedToggle.x, movedToggle.y);
+    require(!game.automaticMating() && game.yard().automatic() != priorPlacement,
+            "Auto-mate became unreachable when the Yard reached the desktop edge");
+    requireBevel(game, movedMating, false);
+
+    constexpr GridPoint destination{0, 15};
+    auto saved = game.toDos();
+    saved.set("MeNestStarted", 1);
+    saved.set("YMapPopB", 1, destination.x * YardCampaign::height + destination.y);
+    auto established = QuickGame::fromDos(resources, saved);
+    desktop.begin(*established);
+    click(desktop, *established, 112, 8);
+    click(desktop, *established, 112, 55);
+    require(desktop.visibleYardMode() == 2, "The compact fixture did not open Strategic View");
+    desktop.resize(320, 240);
+    desktop.observe(*established);
+    const YardPanel::Layout compact{objects, {0, MenuBar::barHeight},
+                                   {{0, MenuBar::barHeight + 18, 320, 240}}};
+    const auto display = compact.archiveDisplay();
+    const auto archive = compact.archiveLayout();
+    require(display.bottom() == 238 && archive.client.bottom() == archive.object(4).bottom(),
+            "The compact Yard left a gap below the toolbar");
+    const auto viewport = archive.object(2);
+    const MapProjection projection(display.edges, archive.client.right(),
+                                   archive.client.bottom() - archive.client.top());
+    const auto rawButton = archive.automaticMating();
+    const ui::Rect smallButton{projection.regionBounds({rawButton.left(), rawButton.top() - archive.client.top(),
+                                                       rawButton.right(), rawButton.bottom() - archive.client.top()})};
+    require(rawButton.top() >= viewport.bottom() && display.contains(center(smallButton).x, center(smallButton).y),
+            "The compact Yard hid the AUTO MATE control or put it over the map");
+    requireBevel(*established, smallButton, false);
+    const auto compactToggle = center(smallButton);
+    click(desktop, *established, compactToggle.x, compactToggle.y);
+    require(established->automaticMating(), "The Auto-mate control was inaccessible at 320 x 240");
+    requireBevel(*established, smallButton, true);
+    std::array<std::optional<GridPoint>, YardCampaign::width * YardCampaign::height> hits;
+    for (int y = display.top(); y < display.bottom(); ++y) {
+        for (int x = display.left(); x < display.right(); ++x) {
+            const auto source = *projection.cellAt({x, y});
+            if (const auto patch = yardPatchAt({viewport.left(), viewport.top()},
+                                               {source.x, source.y + archive.client.top()}))
+                hits[patch->x * YardCampaign::height + patch->y] = GridPoint{x, y};
+        }
+    }
+    require(std::ranges::all_of(hits, [](const auto &hit) { return hit.has_value(); }),
+            "The compact Yard lost access to a strategic patch");
+    const auto farPatch = *hits[destination.x * YardCampaign::height + destination.y];
+    click(desktop, *established, farPatch.x, farPatch.y);
+    require(established->yard().current() == destination && !desktop.yardInFront(),
+            "Selecting a far patch on the compact Yard did not transfer");
 }
 
 void checkFinishedYardPrompt(const Resources &resources) {
@@ -670,7 +773,7 @@ void checkDesktopYardFlight(const Resources &resources, const std::filesystem::p
     require(!game.yard().swarmTurns(), "Viewing Status affected reproduction");
     openYard(desktop, game);
     control(desktop, game, 11, {0, 0});
-    require(game.yard().swarmTurns() == YardCampaign::matingTurns,
+    require(!game.automaticMating() && game.yard().swarmTurns() == YardCampaign::matingTurns,
             "The default-position Yard Mate button did not start a flight");
     requireYardPrompt(resources, desktop, game, messageArea,
                       "Mating flight started. Watch the Queens counter.");
@@ -1195,6 +1298,7 @@ void checkScenarioDesktop(const antcolonysim::Resources &resources) {
     checkDesktopFounderHandoff(resources, fixture.path());
     checkDesktopFull(resources, desktop, opening, fixture.path());
     checkYardViews(resources);
+    checkYardMatingControls(resources);
     checkFinishedYardPrompt(resources);
     checkRestoredFullResult(resources);
     checkDesktopYardFlight(resources, fixture.path());

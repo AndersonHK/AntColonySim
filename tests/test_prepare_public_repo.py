@@ -34,7 +34,6 @@ class PreparePublicRepositoryTest(unittest.TestCase):
             "headless/Check.cpp": b"int main() { return 0; }\n",
             "tools/source_distribution.py": b"# Synthetic inventory-tool path.\n",
             "tools/verify_reviewed_source.py": b"# Synthetic verifier path.\n",
-            ".github/workflows/reviewed-source.yml": b"name: Synthetic verifier workflow\n",
         }
         self.identity = ("Synthetic Maintainer", "maintainer@example.invalid")
         self.enterContext(preparation.isolated_git())

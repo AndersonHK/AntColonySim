@@ -1,9 +1,11 @@
 #include "Tiles.h"
 #include "ColonySimulation.h"
+#include "DosSimSave.h"
 #include "EditionProfile.h"
 #include "QuickGame.h"
 #include "Resources.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -125,7 +127,8 @@ struct Progress {
 };
 
 bool hasNewEvent(const ColonyCensus &now, const ColonyCensus &before) {
-    return now.pickedUp != before.pickedUp || now.delivered != before.delivered ||
+    return now.pickedUp != before.pickedUp || now.surfaceMeals != before.surfaceMeals ||
+           now.delivered != before.delivered ||
            now.eaten != before.eaten || now.laid != before.laid || now.hatched != before.hatched;
 }
 
@@ -198,8 +201,10 @@ ColonyRun runColony(std::uint16_t seed, const std::vector<std::uint8_t> &sine,
 
         const unsigned removed =
             current[0].pickedUp - previous[0].pickedUp + current[1].pickedUp - previous[1].pickedUp;
+        const unsigned surfaceMeals = current[0].surfaceMeals - previous[0].surfaceMeals +
+                                      current[1].surfaceMeals - previous[1].surfaceMeals;
         const int surfaceDecrease = previousSurfaceFood - surface.foodUnits();
-        if (removed > 0 && surfaceDecrease == static_cast<int>(removed)) {
+        if (removed > 0 && surfaceDecrease == static_cast<int>(removed + surfaceMeals)) {
             for (std::size_t side = 0; side < sides.size(); ++side) {
                 witness[side].surfaceStockTaken |= current[side].pickedUp > previous[side].pickedUp;
             }
@@ -277,6 +282,69 @@ ColonyRun runColony(std::uint16_t seed, const std::vector<std::uint8_t> &sine,
     std::cout << "; casualties " << previous[0].casualties << '/' << previous[1].casualties
               << "; first queen move " << firstQueenMove << '\n';
     return {witness, firstQueenMove};
+}
+
+void verifyAdultMeals(Side side, int adults, bool adjacent) {
+    SurfaceWorld world(42);
+    Nest nest(world, Nest::Start{0, 0, false});
+    DosSimSave save;
+    save.set("MeMode", 2);
+    const auto terrain = save.record(side == Side::Red ? "MapR" : "MapB");
+    std::ranges::fill(terrain, std::uint8_t{0x2e});
+    const auto cell = [](int x) { return static_cast<std::size_t>(x * Nest::height + 8); };
+    for (int i = 0; i < adults; ++i) {
+        const int x = 5 + i * 3;
+        terrain[cell(x)] = adjacent ? 0 : 0x12;
+        if (adjacent)
+            terrain[cell(x + 1)] = 0x12;
+    }
+    nest.readDos(save);
+    ColonySimulation colony(world, nest, {}, GameMode::Experimental);
+    for (int i = 0; i < adults; ++i)
+        require(colony.addAnt({5 + i * 3, 8}, true, side, side), "Could not place an isolated adult");
+
+    // At exactly 30 points the adult is still satiated; the next fractional debit triggers a meal.
+    constexpr unsigned turnsToMeal = (Nourishment::maximumHealth - Nourishment::hungerThreshold) *
+                                     Nourishment::turnsPerUnit + 1;
+    const auto checkStock = [&](int mealsPerAdult) {
+        const auto &census = colony.census(side);
+        const auto eaten = mealsPerAdult * adults;
+        require(census.adults() == adults && census.eaten == static_cast<unsigned>(eaten) &&
+                    census.food == 3 * adults - eaten && nest.foodUnits(side) == census.food,
+                "Adult meals did not conserve physical stock and report one ration per hungry adult");
+    };
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        for (unsigned turn = 1; turn < turnsToMeal; ++turn)
+            colony.step();
+        checkStock(cycle);
+        colony.step();
+        checkStock(cycle + 1);
+    }
+}
+
+void verifyNestmateSharing(Side side) {
+    SurfaceWorld world(42);
+    Nest nest(world, Nest::Start{0, 0, false});
+    DosSimSave save;
+    save.set("MeMode", 2);
+    auto terrain = save.record(side == Side::Red ? "MapR" : "MapB");
+    std::ranges::fill(terrain, std::uint8_t{0x2e});
+    terrain[5 * Nest::height + 8] = 0;
+    nest.readDos(save);
+    ColonySimulation colony(world, nest, {}, GameMode::Experimental);
+    require(colony.addAnt({5, 8}, true, side, side), "Could not place hungry adult");
+    // An isolated adult reaches nine reserve units after 91 idle metabolic periods.
+    for (unsigned turn = 0; turn < 91 * Nourishment::turnsPerUnit; ++turn)
+        colony.step();
+    nest.excavate(6, 9, side);
+    require(colony.addAnt({6, 9}, true, side, side), "Could not place a diagonal donor");
+    colony.step();
+    const auto &census = colony.census(side);
+    require(census.shared == 1 && census.eaten == 0 && census.food == 0 &&
+                colony.encounters().shared == 0,
+            "Nestmate contact did not feed the hungry adult independently of stock and player events");
+    colony.step();
+    require(census.shared == 1, "A fed adult solicited another emergency donation immediately");
 }
 
 void verifyQueenMovement(const std::vector<std::uint8_t> &sine, const std::optional<RaidPolicy> &policy) {
@@ -484,12 +552,17 @@ void verifyBreederCensus(const std::vector<std::uint8_t> &sine,
 } // namespace
 
 void checkColony(const antcolonysim::Resources &resources) {
+    verifyAdultMeals(Side::Black, 1, false);
+    verifyAdultMeals(Side::Red, 5, false);
+    verifyAdultMeals(Side::Red, 1, true);
+    verifyNestmateSharing(Side::Black);
+    verifyNestmateSharing(Side::Red);
     const auto sine = resources.record(antcolonysim::ResourceKind::TileSet, 1000);
     require(sine.has_value(), "Starting food resource missing from colony test");
     const auto policy = readEditionProfile(resources.dataDirectory() / editionProfileFilename).raidPolicy;
     std::array<bool, 2> completed{};
     bool queenMoved = false;
-    for (const auto seed : std::array<std::uint16_t, 5>{1, 2, 32, 57, 0x3751}) {
+    for (const auto seed : std::array<std::uint16_t, 6>{1, 2, 13, 32, 57, 0x3751}) {
         try {
             const auto run = runColony(seed, *sine, policy);
             for (std::size_t i = 0; i < sides.size(); ++i)

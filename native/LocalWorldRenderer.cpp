@@ -1,4 +1,5 @@
 #include "LocalWorldRenderer.h"
+#include "IndexedCompositeFrame.h"
 
 #include "LocalWorldScene.h"
 #include "QuickGame.h"
@@ -39,18 +40,19 @@ void LocalWorldRenderer::cacheGroundTiles() {
 }
 
 void LocalWorldRenderer::render(const QuickGame &game, std::span<std::uint32_t> frame,
-                                int columns, int rows, int yellowEggStage, int scentLayer,
+                                int width, int height, int columns, int rows, int yellowEggStage, int scentLayer,
                                 const YellowPose *pose, bool firstBrood) const {
-    constexpr int width = QuickGame::width, height = QuickGame::height, side = Tiles::side;
-    constexpr int maxColumns = width / side, maxRows = height / side;
-    if (frame.size() != width * height || columns < 0 || columns > maxColumns || rows < 0 ||
-        rows > maxRows)
+    constexpr int side = Tiles::side;
+    if (!IndexedCompositeFrame::validExtent(width, height) ||
+        frame.size() != IndexedCompositeFrame::pixelsFor(width, height))
         throw std::invalid_argument("Invalid Quick Game framebuffer or viewport size.");
+    columns = std::min(columns, width / side);
+    rows = std::min(rows, height / side);
 
     const auto [left, top] = game.viewOrigin();
-    std::array<LocalWorldCell, maxColumns * maxRows> cells;
     const auto cellCount = static_cast<std::size_t>(columns * rows);
-    LocalWorldScene scene{{left, top}, columns, rows, std::span(cells).first(cellCount), {}};
+    std::vector<LocalWorldCell> cells(cellCount);
+    LocalWorldScene scene{{left, top}, columns, rows, cells, {}};
     describeLocalWorld(game, scene, yellowEggStage, scentLayer, pose, firstBrood);
 
     const auto &bank = activeTiles();

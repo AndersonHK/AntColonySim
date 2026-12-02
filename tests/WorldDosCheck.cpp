@@ -87,6 +87,32 @@ DosSimSave worldFixture() {
     return save;
 }
 
+void checkNourishmentDosRoundTrip(SurfaceWorld &surface) {
+    Nest nest(surface, Nest::Start{0, 0, false});
+    const auto check = [&](unsigned initial, unsigned turns, int savedPoints, int savedMode) {
+        auto save = worldFixture();
+        nest.readDos(save);
+        nest.nourishment() = Nourishment(initial);
+        for (unsigned turn = 0; turn < turns; ++turn)
+            nest.nourishment().advanceTurn();
+        nest.writeDos(save);
+        require(save.get("MeMode") == savedMode && save.get("MeHealth") == savedPoints,
+                "DOS vitality quantization rounded incorrectly or changed alive state");
+        nest.readDos(save);
+        nest.restoreDosPlayerMarker();
+        require(nest.nourishment().healthRaw() == static_cast<unsigned>(savedPoints) * Nourishment::rawPerUnit &&
+                    nest.nourishment().alive() == (savedMode == 0) &&
+                    nest.adultAt(12, 3, Side::Black) == (savedMode == 0 ? 0xff : 0),
+                "Reloaded DOS health or player occupancy differs from its encoded state");
+    };
+    check(100, 0, 100, 0);
+    check(42, Nourishment::turnsPerUnit / 2, 42, 0);
+    check(42, Nourishment::turnsPerUnit / 2 + 1, 41, 0);
+    check(1, Nourishment::turnsPerUnit - 1, 1, 0);
+    check(1, Nourishment::turnsPerUnit, 0, 1);
+    check(0, 0, 0, 1);
+}
+
 } // namespace
 
 void checkWorldDos() {
@@ -95,6 +121,7 @@ void checkWorldDos() {
     require(std::ranges::equal(save.record("CurYardPnt"), pointBytes),
             "DOS points did not use x/y little-endian word order");
     SurfaceWorld surface(13);
+    checkNourishmentDosRoundTrip(surface);
     Nest nest(surface);
     YardCampaign campaign(13);
     YardLife weather(13);

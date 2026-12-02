@@ -115,7 +115,7 @@ class YardCampaign {
     }
     void founded() noexcept;
     bool mate(int breeders, bool queenAlive) noexcept;
-    bool mateRed(int breeders, bool queenAlive) noexcept;
+    bool mateRed(int males, int newQueens, bool queenAlive) noexcept;
     void advanceSwarm() noexcept;
     bool houseSold() const noexcept {
         return houseForSale_;
@@ -146,7 +146,8 @@ class YardCampaign {
     void storeQueens(unsigned count) noexcept {
         blackFlight_.queens += count;
     }
-    bool placeQueen(int x, int y);
+    bool placeQueen(int x, int y) noexcept;
+    void placeAutomaticQueens() noexcept;
     [[nodiscard]] bool canTransfer(int x, int y) const noexcept;
     void transfer(int x, int y) noexcept;
     void advance(int black, int red, bool founderAlive);
@@ -156,6 +157,7 @@ class YardCampaign {
         unsigned queens{}, swarm{}, turns{}, delay{};
     };
     static constexpr int maxPopulation = 250;
+    static constexpr int queenPlacementRadius = 3;
     std::array<YardPatch, width * height> patches_{};
     YardHistory history_;
     SeedTable seeds_{};
@@ -167,9 +169,12 @@ class YardCampaign {
     CampaignOutcome outcome_ = CampaignOutcome::InProgress;
     bool foundingQueen_ = true;
     [[nodiscard]] static std::size_t index(int x, int y) noexcept;
+    [[nodiscard]] bool canPlaceQueenAt(GridPoint at) const noexcept;
+    [[nodiscard]] std::optional<GridPoint> redLandingSite(GridPoint origin, GridPoint preferred) const noexcept;
     void changePopulation(YardPatch &patch, bool red, int population) noexcept;
     bool startFlight(Flight &flight, int breeders, bool queenAlive) noexcept;
-    void evolveFlight(Flight &flight, bool red, bool automatic, GameRandom &random);
+    static void maintainFlight(Flight &flight) noexcept;
+    void evolveRedFlight();
     void evolve();
 };
 

@@ -171,6 +171,7 @@ void Nest::readDos(const DosSimSave &save) {
     if (mode == 0 && (kind == 0x18 || kind == 0x38))
         body_.takeRation();
     yellowMealSurplus_ = 0;
+    playerNestMeal_ = false;
     const Position reborn{save.get("RebornX"), save.get("RebornY")};
     if (valid(reborn) && reborn.y > 0) {
         birthplace_ = {reborn.x, reborn.y, 2, Colony::Black};
@@ -179,7 +180,7 @@ void Nest::readDos(const DosSimSave &save) {
 }
 
 void Nest::restoreDosPlayerMarker() {
-    if (!playerActive_ || body_.health() == 0)
+    if (!playerActive_ || !body_.alive())
         return;
     if (yellow_.underground) {
         setAnt(yellow_.x, yellow_.y, yellow_.colony, 0xff);
@@ -189,7 +190,7 @@ void Nest::restoreDosPlayerMarker() {
 }
 
 void Nest::restoreDosPlayerOrder(const DosSimSave &save) {
-    if (!playerActive_ || body_.health() == 0 || save.get("MeMoveMe") == 0)
+    if (!playerActive_ || !body_.alive() || save.get("MeMoveMe") == 0)
         return;
     // DOS uses a list index, not a position order, for attack and social commands.
     const int kind = ranged(save, "MeCmd", 0, 4);

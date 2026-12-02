@@ -230,6 +230,72 @@ void checkHatch(const Resources &resources, std::uint16_t seed, int nurse) {
                 replayed.hatched == black.hatched && replayed.broodLost == black.broodLost,
             "Automatic nursery admission changed across journal replay");
 }
+
+void checkBacklog(const Resources &resources, bool allowNursing, bool spareForager, bool assigned) {
+    auto save = QuickGame(resources, 14161, GameMode::Experimental).toDos();
+    save.set("GameTime", 2);
+    save.set("Cycle", 2);
+    save.set("MeMode", 2);
+    save.set("SpidOn", 0);
+    save.set("RainOn", 0);
+    save.set("WaterTable", 64);
+    save.set("ModeAuto", 0);
+    save.set("modeLevels", allowNursing ? 32768 : 65535, 0);
+    save.set("modeLevels", 0, 1);
+    save.set("modeLevels", allowNursing ? 32767 : 0, 2);
+    save.set("ListIndexA", spareForager ? 1 : 0);
+    save.set("ListIndexB", 6);
+    save.set("ListIndexR", 0);
+    std::ranges::fill(save.record("AlistT"), std::uint8_t{0});
+    std::ranges::fill(save.record("BlistT"), std::uint8_t{0});
+    std::ranges::fill(save.record("RlistT"), std::uint8_t{0});
+    std::ranges::fill(save.record("MapA"), std::uint8_t{0});
+    std::ranges::fill(save.record("MapB"), std::uint8_t{0x2e});
+    std::ranges::fill(save.record("HoleMapB"), std::uint8_t{0});
+    for (int x = 25; x <= 35; ++x)
+        for (int y = 7; y <= 11; ++y)
+            save.set("MapB", 0, x * Nest::height + y);
+    constexpr GridPoint disconnected{28, 21};
+    save.set("MapB", 0, disconnected.x * Nest::height + disconnected.y);
+    const auto append = [&](std::size_t i, GridPoint p, int type, int mode) {
+        save.set("BlistX", p.x, i);
+        save.set("BlistY", p.y, i);
+        save.set("BlistT", type, i);
+        save.set("BlistM", mode, i);
+        save.set("BlistS", 0, i);
+    };
+    constexpr GridPoint former{28, 8}, fresh{32, 8};
+    append(0, {34, 8}, 0x62, 9);
+    append(1, {33, 8}, 0x6a, 9);
+    append(2, {29, 8}, 0x12, assigned ? 1 : 2);
+    append(3, former, 3, 8);
+    append(4, former, 6, 8);
+    append(5, fresh, 1, 8);
+    if (spareForager) {
+        save.set("AlistX", 60, 0);
+        save.set("AlistY", 20, 0);
+        save.set("AlistT", 0x12, 0);
+        save.set("AlistM", 2, 0);
+    }
+    auto loaded = QuickGame::fromDos(resources, save);
+    const bool shouldMove = allowNursing && (assigned || spareForager);
+    const auto &sim = loaded->simulation();
+    bool carriedOlder = false;
+    for (int i = 0; i < 8 && sim.census(Side::Black).broodRelocations == 0; ++i) {
+        loaded->update(125ms);
+        for (int x = 25; x <= 35; ++x)
+            for (int y = 7; y <= 11; ++y)
+                carriedOlder |= sim.carriedBroodStage(Side::Black, {x, y}) == 6;
+    }
+    require(sim.census(Side::Black).delivered == 0 && sim.census(Side::Black).eggs == 3 &&
+                sim.groundBroodAt(Side::Black, fresh) == 1 &&
+                sim.groundBroodAt(Side::Black, disconnected) == 0,
+            "Backlog clearing disturbed fresh brood, lost brood or used an unreachable chamber");
+    require(sim.census(Side::Black).broodRelocations == (shouldMove ? 1u : 0u) &&
+                sim.groundBroodAt(Side::Black, former) == (shouldMove ? 1u : 2u) &&
+                carriedOlder == shouldMove,
+            "A loaded nursery backlog ignored reachable brood, allocation or the last forager");
+}
 } // namespace
 
 void checkNursing(const antcolonysim::Resources &resources) {
@@ -238,6 +304,10 @@ void checkNursing(const antcolonysim::Resources &resources) {
     checkTransport(*sine);
     checkLosses(*sine);
     checkCoveredBrood(*sine);
+    checkBacklog(resources, true, true, false);
+    checkBacklog(resources, true, false, true);
+    checkBacklog(resources, true, false, false);
+    checkBacklog(resources, false, true, true);
     checkHatch(resources, 2, 0);
     checkHatch(resources, 7, 1);
 }

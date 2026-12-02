@@ -4,6 +4,22 @@ AntColonySim is an unofficial native C++20 fan remake of **SimAnt**, the 1991 ga
 
 The original game provides a playable baseline. Our aim is to keep the engine native, modernize it, and expand the simulation over time. The current build supports Quick Game, Full Game, Experimental, and Tutorial. New species and expanded game modes are future work. [Gameplay roadmap](docs/roadmap.md)
 
+![Widescreen Full Game showing black and red ants foraging around nest entrances, rocks and caterpillars](docs/screenshots/full-game-yard.png)
+
+*Full Game on a 3840 × 2160 display, using artwork from the player's DOS installation. This project is not endorsed by or affiliated with EA or its licensors.*
+
+## Native features
+
+- **High-resolution and widescreen play.** Expand the Edit window to see more of the yard or nest. The original pixel art keeps its proportions. Alt+Enter switches between windowed and fullscreen play. [Display and rendering](docs/graphics.md)
+- **Display scaling.** The interface follows the monitor's scale by default. Choose **Options → Display Scale** to set it manually from 75% to 400%. On a fresh install the window opens at the DOS resolution of 640 × 480 multiplied by that scale.
+- **Volume control.** Open **Options → Master Volume** or press **F8** to adjust the saved volume. Music and sound effects also have independent on/off switches. [Controls](docs/opening.md)
+- **Colony management.** In the Full Game Yard, press **AUTO MATE** beneath **Queens** to recruit black breeders automatically. **Automatic** and **Manual** control queen placement separately, so you can automate flights and still choose each new colony's site. [Mating and settlement](docs/breeding-and-spawning.md)
+- **Food and brood care.** Foragers bring food home, workers carry rations to a hungry queen, and well-fed nestmates can share with a starving ant on contact. Nurses move crowded brood into reachable dry nursery space. [Colony simulation](docs/colony.md)
+- **Raids and expansion.** Black soldiers that discover a scented red entrance can take the fight underground. Red can send a male and new queen out to establish a neighboring colony. [Campaign and breeding](docs/breeding-and-spawning.md)
+- **DOS saves and autosave.** Load a DOS `.ANT` file to resume its game state directly. Three rotating automatic checkpoints give you recent turns to return to. [Save compatibility](docs/opening.md#recover-a-session)
+
+## Related project
+
 If close reproduction of the DOS game is your priority, **OpenSimAnt** is another fan project. Its C# simulation and Godot frontend explicitly target a faithful 1:1 remake, and its developers compare recorded simulation runs against the original. [OpenSimAnt project and verification approach](https://github.com/Jrbesse/OpenSimAnt#readme)
 
 AntColonySim is independent of OpenSimAnt, Maxis and Electronic Arts. The MIT license covers the original project contributions under the maintainer's control. Original game material stays with the player. [License](LICENSE) · [Notices](NOTICE.md) · [Source and distribution review](docs/source-release-review.md)
@@ -15,7 +31,7 @@ AntColonySim is independent of OpenSimAnt, Maxis and Electronic Arts. The MIT li
 | Windows x64 MSI | Read the release notes in Setup, select the directory containing the original DOS `SIMANT.EXE`, and install for your Windows account. Run **AntColonySim** from the Start menu. |
 | Portable Windows ZIP | Extract the ZIP into a writable folder and open **AntColonySim.exe**. If setup is needed, choose your DOS installation when prompted. You can also double-click **antcolonysim-import.exe** to prepare the data yourself. |
 
-The importer validates the supported DOS installation read-only, builds private data and omits registration trailers. The 0.1.3 MSI and ZIP carry the same engine and importer. The Windows executable and installed application entries use the AntColonySim icon depicting an ant carrying food. If you already have prepared data, rerun the current importer with the original installation and that destination to add the edition profile. Interactive startup checks the prepared files before showing the title screen. The game offers setup when the directory is missing, incomplete or out of date. Your original files and saves stay in place during import. Keep prepared game data outside source control. [Release notes](packaging/windows/RELEASE-NOTES.txt) · [Installation instructions](packaging/windows/README.txt) · [Edition profile](docs/resources.md#local-edition-profile) · [Icon and distribution scope](docs/source-release-review.md#application-icon)
+The importer validates the supported DOS installation read-only, builds private data and omits registration trailers. The MSI and ZIP carry the same engine and importer. The Windows executable and installed application entries use the AntColonySim icon depicting an ant carrying food. If you already have prepared data, rerun the current importer with the original installation and that destination to add the edition profile. Interactive startup checks the prepared files before showing the title screen. The game offers setup when the directory is missing, incomplete or out of date. Your original files and saves stay in place during import. Keep prepared game data outside source control. [Release notes](packaging/windows/RELEASE-NOTES.txt) · [Installation instructions](packaging/windows/README.txt) · [Edition profile](docs/resources.md#local-edition-profile) · [Icon and distribution scope](docs/source-release-review.md#application-icon)
 
 Saves and options live in the user's settings directory. On Windows this is `%LOCALAPPDATA%\AntColonySim`. Earlier `Sim Ant` profiles remain accessible. **File → Load** opens manual saves and the three rotating automatic checkpoints. For an isolated test, set `--settings-dir <directory>`. For a custom prepared data folder, use `--data <directory>` or `ANTCOLONYSIM_DATA`. The packaged default is `data` beside the executable. [Save compatibility](docs/opening.md#recover-a-session)
 

@@ -1,4 +1,5 @@
 #include "GameDesktop.h"
+#include "DisplayScaleSettings.h"
 #include "../foundation/EditionProfile.h"
 #include "../foundation/LocalTables.h"
 #include "../foundation/MapProjection.h"
@@ -38,7 +39,8 @@ enum Panel : unsigned {
     MiniMap,
     Tools,
     Population,
-    Experiment
+    Experiment,
+    DisplayScale
 };
 constexpr Byte viewPixels = 254;
 constexpr Byte paper = 0, ink = 15, grey = 12, blue = 6, red = 3;
@@ -50,7 +52,7 @@ constexpr int volumeTrackWidth = 250;
 
 bool openingAction(int command) noexcept {
     return command == 1 || command == 3 || command == 4 || command == 8 || command == 9 ||
-           (command >= 0x31 && command <= 0x37) || (command >= 0x43 && command <= 0x46);
+           (command >= 0x31 && command <= 0x38) || (command >= 0x43 && command <= 0x46);
 }
 Rect rect(WindowRect r) {
     return {{r.left, r.top, r.right, r.bottom}};
@@ -95,6 +97,7 @@ std::vector<MenuGroup> menus(const Resources &res) {
     groups[0].items.push_back({9, "Prepare Game Data..."});
     groups[3].items.push_back({0, ""});
     groups[3].items.push_back({0x37, "Master Volume..."});
+    groups[3].items.push_back({0x38, "Display Scale..."});
     return groups;
 }
 void line(Canvas &c, int x, int y, int xx, int yy, Byte color) {
@@ -157,7 +160,7 @@ struct GameDesktop::State {
     void brushMove(QuickGame &g, int x, int y) {
         if (!brushCell)
             return;
-        const auto v = brushOnMap ? object(Map, 2) : viewport();
+        const auto v = brushOnMap ? object(Map, 2) : viewport(g);
         if (!v.contains(x, y)) {
             brushCell.reset();
             return;
@@ -196,6 +199,7 @@ struct GameDesktop::State {
         {{{{100, 0, 0}, {0, 100, 0}, {0, 0, 100}}}, {{{50, 25, 25}, {0, 100, 0}, {0, 0, 100}}}}};
     int speed = 1, scent = 0, editScent = -1;
     unsigned volume;
+    int scalePercent{}, systemScalePercent{100}, scaleCursor{};
     unsigned previousRebirths{}, previousSpiderCaptures{}, previousHazards{}, previousShares{},
         previousPlayerFights{};
     // Presentation poses never move the actor in the simulation or consume world RNG.
@@ -377,6 +381,8 @@ struct GameDesktop::State {
                              (flags & 0x100) != 0,
                              false,
                              true};
+            if (fullGame && id == Yard)
+                panel.keepInsideDesktop = true;
             if (fullGame && id == Map) {
                 const auto &yard = layouts.at(Yard)[0].rect;
                 auto &r = panel.bounds;
@@ -391,6 +397,7 @@ struct GameDesktop::State {
             panel.controlSize = {image(100).width, image(100).height};
             panel.resizeGripSize = {image(112).width, image(112).height};
             panel.minimumResizeSize = {180, 180};
+            panel.growWithDesktop = id == Edit;
             stack.add(std::move(panel));
         };
         add(Caste, "Caste", false);
@@ -405,6 +412,7 @@ struct GameDesktop::State {
         stack.add({Result, {artwork.left(), artwork.top(), artwork.right(), artwork.bottom() + 56},
                    "Full Game result", false, true, false, true});
         stack.add({Volume, {174, 178, 466, 272}, "Master Volume", false, true, false, true});
+        stack.add({DisplayScale, {207, 151, 433, 291}, "Display Scale", false, true, false, true});
         stack.add({Help, {53, 72, 587, 418}, "Help", false, true, false, true});
         stack.add({About, {140, 175, 500, 278}, "About AntColonySim", false, true, false, true});
         stack.add({Scent, {193, 150, 450, 330}, "Scent display", false, true, false, true});
@@ -413,6 +421,7 @@ struct GameDesktop::State {
             {Population, {205, 130, 451, 311}, "Colony population", false, true, false, true});
         stack.add({Experiment, {74, 62, 292, 359}, "Experimental tools", false, true, false, true});
         stack.add({Tools, {74, 62, 292, 271}, "Tools", false, true, false, true});
+        stack.resizeDesktop({0, MenuBar::barHeight, canvas.width(), canvas.height()});
     }
     const IndexedPicture &image(int id) {
         auto found = art.find(id);
@@ -505,9 +514,20 @@ struct GameDesktop::State {
     }
     Rect viewport() const {
         auto r = object(Edit, 4);
-        r.edges[2] = r.left() + (r.right() - r.left()) / 16 * 16;
-        r.edges[3] = r.top() + (r.bottom() - r.top()) / 16 * 16;
+        r.edges[2] = r.left() + std::max(0, r.right() - r.left()) / 16 * 16;
+        r.edges[3] = r.top() + std::max(0, r.bottom() - r.top()) / 16 * 16;
         return r;
+    }
+    Rect viewport(const QuickGame &g) const {
+        auto r = viewport();
+        r.edges[2] = std::min(r.right(), r.left() + g.viewColumns() * 16);
+        r.edges[3] = std::min(r.bottom(), r.top() + g.viewRows() * 16);
+        return r;
+    }
+    static int experimentRowHeight(Rect client) {
+        return std::clamp((client.bottom() - client.top() - 10) /
+                              static_cast<int>(experimentNames.size()),
+                          1, 20);
     }
     void label(int x, int y, std::string_view value, Byte color = ink) {
         font.drawMenu(canvas, x, y, value, color);
@@ -570,6 +590,40 @@ struct GameDesktop::State {
         canvas.outline(track, 1, ink);
         const int knob = track.left() + static_cast<int>(volume) * volumeTrackWidth / 100;
         canvas.fill({{knob - 3, track.top() - 5, knob + 4, track.bottom() + 5}}, blue);
+    }
+    static Rect scaleButton(Rect client, int index) {
+        const int left = client.left() + 8, right = client.right() - 8;
+        const int top = client.top() + 6;
+        if (index == 0) return {{left, top, right, top + 22}};
+        const int row = (index - 1) / 3, column = (index - 1) % 3;
+        const int y = top + 27 + row * 26;
+        return {{left + (right-left)*column/3 + 1, y,
+                 left + (right-left)*(column+1)/3 - 1, y + 22}};
+    }
+    void drawScale(Rect client) {
+        for (int i = 0; i < static_cast<int>(DisplayScaleSettings::choices.size()); ++i) {
+            const int value = DisplayScaleSettings::choices[i];
+            const auto button = scaleButton(client, i);
+            const bool selected = scalePercent == value;
+            canvas.fill(button, selected ? ink : paper);
+            canvas.outline(button, 1, ink);
+            if (i == scaleCursor && !selected) canvas.outline(button, 2, blue);
+            centered(button, value ? std::to_string(value) + "%" :
+                     "System (" + std::to_string(systemScalePercent) + "%)", selected ? paper : ink);
+        }
+    }
+    void applyScale(int index) {
+        scalePercent = DisplayScaleSettings::choices[index];
+        stack.hide(DisplayScale);
+        event = DesktopEvent{DesktopAction::DisplayScale, static_cast<unsigned>(scalePercent)};
+    }
+    void chooseScale(int x,int y) {
+        const auto client = rect(stack.chrome(DisplayScale)->client);
+        for (int i = 0; i < static_cast<int>(DisplayScaleSettings::choices.size()); ++i) {
+            if (!scaleButton(client,i).contains(x,y)) continue;
+            applyScale(i);
+            return;
+        }
     }
     static Rect aboutCreditBounds(Rect client) {
         return {{client.left() + 15, client.top() + 27, client.right() - 15, client.bottom() - 23}};
@@ -695,9 +749,7 @@ struct GameDesktop::State {
             canvas.outline({{at[0] - 1, at[1] - 1, at[2] + 1, at[3] + 1}}, 1, ink);
         }
         auto o = g.viewOrigin();
-        auto v = viewport();
-        canvas.outline({map.regionBounds({o[0], o[1], o[0] + (v.right() - v.left()) / 16,
-                                          o[1] + (v.bottom() - v.top()) / 16})},
+        canvas.outline({map.regionBounds({o[0], o[1], o[0] + g.viewColumns(), o[1] + g.viewRows()})},
                        1, 0);
     }
     void renderMap(const QuickGame &g) {
@@ -806,7 +858,7 @@ void GameDesktop::State::renderPanel(const QuickGame &g, const WindowState &w) {
     }
     drawChrome(w, title);
     const auto client = rect(stack.chrome(w.id)->client);
-    if (layouts.contains(w.id))
+    if (layouts.contains(w.id) && w.id != Yard)
         drawBase(w.id);
     if (w.id == Edit || w.id == Map) {
         constexpr std::array<int, 13> iconGroups{1, 2, 3, 3, 4, 5, 5, 5, 5, 5, 6, 1, 4};
@@ -821,7 +873,7 @@ void GameDesktop::State::renderPanel(const QuickGame &g, const WindowState &w) {
     switch (w.id) {
     case Edit: {
         const auto v = viewport();
-        canvas.fill(v, viewPixels);
+        canvas.fill(viewport(g), viewPixels);
         const std::array levels{static_cast<int>(g.yellowHealth()), black.health, reds.health};
         for (int i = 0; i < 3; ++i) {
             auto meter = object(Edit, 17 + i);
@@ -889,6 +941,9 @@ void GameDesktop::State::renderPanel(const QuickGame &g, const WindowState &w) {
         drawVolume(client);
         break;
     }
+    case DisplayScale:
+        drawScale(client);
+        break;
     case Help: {
         if (helpPicture) {
             const auto &p = image(helpPicture);
@@ -910,8 +965,9 @@ void GameDesktop::State::renderPanel(const QuickGame &g, const WindowState &w) {
         break;
     }
     case Experiment: {
+        const int rowHeight = experimentRowHeight(client);
         for (std::size_t i = 0; i < experimentNames.size(); ++i)
-            label(client.left() + 8, client.top() + 5 + static_cast<int>(i) * 20,
+            label(client.left() + 8, client.top() + 5 + static_cast<int>(i) * rowHeight,
                   std::string(i == static_cast<unsigned>(g.experimentalTool()) ? "* " : "  ") +
                       experimentNames[i]);
         break;
@@ -1063,8 +1119,9 @@ IndexedCompositeFrame GameDesktop::State::layers(const QuickGame &g) {
         actionFrames.empty()
             ? nullptr
             : &actionFrames[static_cast<std::size_t>(actionElapsed / actionInterval)];
-    g.render(worldFrame, egg, editScent, pose, firstWorker && egg > 0);
-    canvas.fill(screen, desktopBackground);
+    g.renderViewport(worldFrame, canvas.width(), canvas.height(), egg, editScent, pose,
+                     firstWorker && egg > 0);
+    canvas.fill(canvas.bounds(), desktopBackground);
     for (const auto &w : stack.windows())
         if (w.visible)
             renderPanel(g, w);
@@ -1084,11 +1141,12 @@ IndexedCompositeFrame GameDesktop::State::layers(const QuickGame &g) {
         centered({{x, y, x + artwork.width, eventLayout[2].rect.bottom()}},
                  windowPrompts.at(firstWorker ? 25 : 24), 1);
     }
-    return {canvas.data(), worldFrame, palette, v.left(), v.top(), viewPixels};
+    return {canvas.data(), worldFrame, palette, v.left(), v.top(), viewPixels,
+            canvas.width(), canvas.height()};
 }
 
 void GameDesktop::State::drawMenuBar() {
-    canvas.fill({{0, 0, 640, MenuBar::barHeight}}, menuBackground);
+    canvas.fill({{0, 0, canvas.width(), MenuBar::barHeight}}, menuBackground);
     bar.setItemState(0x41, inGame, paused);
     bar.setItemState(0x31, true, autoTrack);
     bar.setItemState(0x32, true, music);
@@ -1216,6 +1274,11 @@ void GameDesktop::State::menuCommand(QuickGame *game, int cmd) {
     case 0x37:
         openVolume();
         break;
+    case 0x38:
+        scaleCursor = static_cast<int>(std::ranges::find(DisplayScaleSettings::choices, scalePercent)
+                                       - DisplayScaleSettings::choices.begin());
+        stack.show(DisplayScale);
+        break;
     case 0x41:
         paused = !paused;
         break;
@@ -1271,7 +1334,18 @@ bool GameDesktop::State::modalKey(int key) {
     const auto front = stack.front();
     if (!front || !stack.window(*front)->modal)
         return false;
-    if (key == 27 || key == 13) {
+    if (*front == DisplayScale && key != 27) {
+        const int last = static_cast<int>(DisplayScaleSettings::choices.size() - 1);
+        switch (key) {
+        case 13: applyScale(scaleCursor); break;
+        case 36: scaleCursor = 0; break;
+        case 35: scaleCursor = last; break;
+        case 37: scaleCursor = std::max(0, scaleCursor - 1); break;
+        case 39: scaleCursor = std::min(last, scaleCursor + 1); break;
+        case 38: scaleCursor = std::max(0, scaleCursor - 3); break;
+        case 40: scaleCursor = std::min(last, scaleCursor + (scaleCursor ? 3 : 1)); break;
+        }
+    } else if (key == 27 || key == 13) {
         volumeDrag = false;
         stack.hide(*front);
     } else if (*front == Volume) {
@@ -1299,6 +1373,10 @@ void GameDesktop::State::drag(QuickGame &g, int x, int y) {
     }
 }
 void GameDesktop::State::click(QuickGame &g, unsigned id, int x, int y, bool alt) {
+    if (id == DisplayScale) {
+        if (!alt) chooseScale(x, y);
+        return;
+    }
     if (id == Volume) {
         startVolumeDrag(x, y);
         return;
@@ -1310,9 +1388,11 @@ void GameDesktop::State::click(QuickGame &g, unsigned id, int x, int y, bool alt
         return;
     }
     if (id == Experiment) {
-        const int row = y - stack.chrome(Experiment)->client.top - 5;
-        if (row >= 0 && row / 20 < static_cast<int>(experimentNames.size())) {
-            g.setExperimentalTool(static_cast<ExperimentalTool>(row / 20));
+        const auto client = rect(stack.chrome(Experiment)->client);
+        const int row = y - client.top() - 5;
+        const int rowHeight = experimentRowHeight(client);
+        if (row >= 0 && row / rowHeight < static_cast<int>(experimentNames.size())) {
+            g.setExperimentalTool(static_cast<ExperimentalTool>(row / rowHeight));
             stack.hide(Experiment);
         }
         return;
@@ -1381,8 +1461,8 @@ void GameDesktop::State::click(QuickGame &g, unsigned id, int x, int y, bool alt
     if (id == Edit && g.mode() == GameMode::Tutorial && object(Edit, 21).contains(x, y) &&
         g.tutorialAction(TutorialAction::Acknowledge))
         return;
-    if (id == Edit && viewport().contains(x, y)) {
-        const auto v = viewport();
+    if (id == Edit && viewport(g).contains(x, y)) {
+        const auto v = viewport(g);
         if (g.mode() == GameMode::Experimental) {
             const auto origin = g.viewOrigin();
             beginBrush(g, {origin[0] + (x - v.left()) / 16, origin[1] + (y - v.top()) / 16}, alt,
@@ -1571,7 +1651,25 @@ void GameDesktop::begin(QuickGame &g) {
 void GameDesktop::observe(QuickGame &g) {
     state_->observe(g);
 }
+void GameDesktop::resize(int logicalWidth, int logicalHeight) {
+    auto &s = *state_;
+    if (logicalWidth < 320 || logicalHeight < 240 ||
+        !IndexedCompositeFrame::validExtent(logicalWidth, logicalHeight) ||
+        (width() == logicalWidth && height() == logicalHeight))
+        return;
+    Canvas canvas{desktopBackground, logicalWidth, logicalHeight};
+    std::vector<std::uint32_t> world(IndexedCompositeFrame::pixelsFor(logicalWidth, logicalHeight));
+    s.bar.resize(logicalWidth, logicalHeight);
+    s.canvas = std::move(canvas);
+    s.worldFrame = std::move(world);
+    s.stack.resizeDesktop({0, MenuBar::barHeight, logicalWidth, logicalHeight});
+    s.localPrimary.reset();
+    cancelPointer();
+}
+int GameDesktop::width() const noexcept { return state_->canvas.width(); }
+int GameDesktop::height() const noexcept { return state_->canvas.height(); }
 void GameDesktop::beginOpening() {
+    resize(Opening::width, Opening::height);
     state_->enterOpening();
     state_->cues.clear();
     state_->cueClock = {};
@@ -1641,14 +1739,17 @@ void GameDesktop::renderOpening(std::span<std::uint32_t> out) {
     if (out.size() != pixelCount)
         throw std::invalid_argument("Invalid opening desktop frame size");
     auto &s = *state_;
+    resize(Opening::width, Opening::height);
     s.canvas.fill(screen, viewPixels);
     for (const auto &window : s.stack.windows()) {
-        if (!window.visible || (window.id != Volume && window.id != About))
+        if (!window.visible || (window.id != Volume && window.id != About && window.id != DisplayScale))
             continue;
         s.drawChrome(window, window.title);
         const auto client = rect(s.stack.chrome(window.id)->client);
         if (window.id == Volume)
             s.drawVolume(client);
+        else if (window.id == DisplayScale)
+            s.drawScale(client);
         else
             s.drawAbout(client);
     }
@@ -1680,6 +1781,8 @@ bool GameDesktop::openingPointer(DesktopPointerPhase phase, int x, int y) {
         const auto hit = s.stack.pointerDown(x, y);
         if (hit.id == Volume && hit.part == WindowPart::Client)
             s.startVolumeDrag(x, y);
+        else if (hit.id == DisplayScale && hit.part == WindowPart::Client)
+            s.chooseScale(x, y);
     } else if (phase == DesktopPointerPhase::Move) {
         s.stack.pointerMove(x, y);
     } else {
@@ -1719,7 +1822,7 @@ void GameDesktop::down(QuickGame &g, int x, int y, DesktopClick click, bool modi
     const bool experimental = g.mode() == GameMode::Experimental;
     const bool alt = alternateWorldAction(click, experimental) || (experimental && modifier);
     if (hit.id == Edit && !experimental) {
-        const auto view = s.viewport();
+        const auto view = s.viewport(g);
         if (view.contains(x, y)) {
             // Movement may have changed the viewport between the two button presses.
             if (click == DesktopClick::DoublePrimary && previousPrimary) {
@@ -1735,7 +1838,7 @@ void GameDesktop::down(QuickGame &g, int x, int y, DesktopClick click, bool modi
                                        g.viewedColony()};
                 const auto &p = s.localPrimary->point;
                 if (g.foundingQueen() && g.lifeAt(p.x, p.y) == 0xff) {
-                    s.founderMenu.press(x, y);
+                    s.founderMenu.press(x, y, s.canvas.bounds());
                     return;
                 }
             }
@@ -1877,6 +1980,14 @@ bool GameDesktop::key(QuickGame &g, int key) {
 }
 std::optional<DesktopEvent> GameDesktop::takeEvent() {
     return std::exchange(state_->event, std::nullopt);
+}
+void GameDesktop::setDisplayScalePercent(int percent) {
+    const auto &choices = DisplayScaleSettings::choices;
+    state_->scalePercent = std::ranges::find(choices, percent) == choices.end() ? 0 : percent;
+}
+int GameDesktop::displayScalePercent() const { return state_->scalePercent; }
+void GameDesktop::setSystemDisplayScale(int percent) {
+    state_->systemScalePercent = std::max(1, percent);
 }
 int GameDesktop::speedFactor() const {
     constexpr int mult[]{1, 2, 4, 12};

@@ -1,6 +1,7 @@
 #include "ColonySimulation.h"
 #include "DosSimSave.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -32,6 +33,96 @@ struct World {
             nest.excavate(x, 8, Side::Black);
     }
 };
+
+void checkWorkerStarvation() {
+    constexpr GridPoint fedWorker{10, 20}, nursingWorker{18, 30}, breeder{25, 24},
+                        emptySoldier{70, 20}, loadedSoldier{70, 50}, foreignCarrier{40, 38};
+    World world;
+    DosSimSave save;
+    world.surface.writeDos(save);
+    world.nest.writeDos(save);
+    world.colony.writeDos(save);
+    save.set("SpidOn", 0);
+    for (const auto map : {"MapB", "MapR"})
+        std::ranges::fill(save.record(map), std::uint8_t{0x4e});
+    std::ranges::fill(save.record("MapA"), std::uint8_t{0x54});
+    const auto floor = [&](const char *map, GridPoint at) {
+        save.set(map, 0, at.x * SurfaceWorld::height + at.y);
+    };
+    for (const auto at : {fedWorker, nursingWorker, foreignCarrier})
+        floor("MapB", at);
+    floor("MapR", breeder);
+    for (const auto at : {emptySoldier, loadedSoldier})
+        floor("MapA", at);
+    save.set("ListIndexA", 2);
+    save.set("ListIndexB", 3);
+    save.set("ListIndexR", 1);
+    slot(save, "Blist", 0, fedWorker, 0x12, 2);
+    slot(save, "Blist", 1, nursingWorker, 0x0a, 1, 4);
+    slot(save, "Blist", 2, foreignCarrier, 0x9a, 3);
+    slot(save, "Rlist", 0, breeder, 0xa2, 2);
+    slot(save, "Alist", 0, emptySoldier, 0xb2, 2);
+    slot(save, "Alist", 1, loadedSoldier, 0xba, 3);
+
+    const auto load = [](World &target, const DosSimSave &source) {
+        target.surface.readDos(source);
+        target.nest.readDos(source);
+        target.colony.readDos(source);
+        target.colony.rebuildDosRoutes();
+    };
+    load(world, save);
+    auto &colony = world.colony;
+    require(colony.census(Side::Black).adults() == 2 && colony.census(Side::Red).adults() == 4 &&
+                colony.census(Side::Black).carriedBrood == 1,
+            "The starvation fixture did not restore the intended mobile ant roster");
+
+    // The first empty tick counts toward the 100-tick grace period.
+    constexpr unsigned deadline = Nourishment::maximumHealth * Nourishment::turnsPerUnit + 99;
+    for (unsigned tick = 1; tick < deadline; ++tick)
+        colony.step();
+    require(colony.encounters().deaths == 0 && colony.encounters().mobileCargoMeals == 0 &&
+                world.nest.adultAt(fedWorker.x, fedWorker.y, Side::Black) != 0 &&
+                world.nest.adultAt(breeder.x, breeder.y, Side::Red) == 0xa2 &&
+                world.surface.life(emptySoldier.x, emptySoldier.y) == 0xb2 &&
+                world.surface.life(loadedSoldier.x, loadedSoldier.y) == 0xba,
+            "An isolated worker died, moved, or spent physical cargo before its starvation deadline");
+
+    DosSimSave savedAtDeadline;
+    world.surface.writeDos(savedAtDeadline);
+    world.nest.writeDos(savedAtDeadline);
+    colony.writeDos(savedAtDeadline);
+    World restored;
+    load(restored, savedAtDeadline);
+    restored.colony.step();
+    require(restored.colony.census(Side::Black).adults() == 2 &&
+                restored.colony.census(Side::Red).adults() == 4 &&
+                restored.colony.encounters().mobileAntStarvations == 0,
+            "Restoring an ordinary DOS ant carried over a native starvation deadline");
+
+    require(world.nest.storeFood(fedWorker.x, fedWorker.y, Side::Black),
+            "Could not supply a real meal on the worker's final grace turn");
+    colony.step();
+    const auto &black = colony.census(Side::Black);
+    const auto &red = colony.census(Side::Red);
+    const auto &events = colony.encounters();
+    require(black.adults() == 1 && black.eaten == 1 && !black.food &&
+                world.nest.adultAt(fedWorker.x, fedWorker.y, Side::Black) != 0 &&
+                !world.nest.adultAt(nursingWorker.x, nursingWorker.y, Side::Black) &&
+                black.broodLost == 1 && !black.carriedBrood && !black.eggs,
+            "Starvation lost the rescue meal or retained a dead nurse or its brood");
+    require(red.adults() == 2 && !red.eaten && !world.nest.adultAt(breeder.x, breeder.y, Side::Red) &&
+                !world.surface.life(emptySoldier.x, emptySoldier.y) &&
+                world.surface.life(loadedSoldier.x, loadedSoldier.y) == 0xb2 &&
+                world.nest.adultAt(foreignCarrier.x, foreignCarrier.y, Side::Black) == 0x92 &&
+                events.mobileCargoMeals == 2 && events.raidCargoLost == 1 && !events.raidDeposits,
+            "Off-plane starvation or cargo rescue failed to update its actual occupancy and stock");
+    require(black.casualties == 1 && red.casualties == 2 && events.mobileAntStarvations == 3 &&
+                events.deaths == 3 && !black.fightsWon && !red.fightsWon,
+            "Mobile starvation was wrongly scored as combat or counted more than once");
+    colony.step();
+    require(black.adults() == 1 && red.adults() == 2 && events.mobileAntStarvations == 3,
+            "Rescued ants failed to reset their starvation grace");
+}
 
 void verifyLife(const World &world) {
     const auto &black = world.colony.census(Side::Black);
@@ -248,4 +339,5 @@ void checkDosColony() {
     checkDepartureAndRaiderModes();
     checkContextualActorModes();
     checkPartialCaterpillar();
+    checkWorkerStarvation();
 }

@@ -50,6 +50,102 @@ std::optional<std::pair<GridPoint, GridDirection>> ColonySimulation::exitTile(Si
     return std::nullopt;
 }
 
+std::optional<GridDirection> ColonySimulation::workerExitStep(
+    const Colony &group, Side side, Worker &ant, std::span<const GridDirection> preferred) const {
+    const auto direct = group.exits.step(ant.at, preferred);
+    const int depth = group.exits.distance(ant.at);
+    if (ant.caste != static_cast<int>(Nest::Caste::Worker) || ant.migrating ||
+        ant.raid != RaidPhase::Idle || depth <= 1) {
+        ant.exitBypassDepth.reset();
+        return direct;
+    }
+    if (ant.exitBypassDepth && depth < *ant.exitBypassDepth)
+        ant.exitBypassDepth.reset();
+    if (direct && !ant.exitBypassDepth)
+        return direct;
+
+    // Keep the original depth goal until the worker has passed the obstruction.
+    const int goalDepth = ant.exitBypassDepth.value_or(depth);
+    constexpr int radius = 4;
+    constexpr int width = 2 * radius + 1;
+    struct Step { GridPoint cell; GridDirection first; };
+    std::array<Step, width * width> queue{};
+    std::array<bool, width * width> seen{};
+    queue[0].cell = ant.at;
+    seen[radius * width + radius] = true;
+    std::size_t end = 1;
+    for (std::size_t read = 0; read < end; ++read) {
+        for (const auto direction : clockwiseDirections) {
+            const auto cell = gridNeighbor(queue[read].cell, direction);
+            const int dx = cell.x - ant.at.x;
+            const int dy = cell.y - ant.at.y;
+            if (std::abs(dx) > radius || std::abs(dy) > radius || cell.x < 0 ||
+                cell.x >= Nest::width || cell.y < 1 || cell.y >= Nest::height ||
+                occupant(cell, true, side) || nest_.tile(cell.x, cell.y, side) >= 0x20)
+                continue;
+            const auto index = static_cast<std::size_t>((dy + radius) * width + dx + radius);
+            if (seen[index])
+                continue;
+            seen[index] = true;
+            const auto first = read == 0 ? direction : queue[read].first;
+            const int nextDepth = group.exits.distance(cell);
+            if (nextDepth >= 0 && nextDepth < goalDepth) {
+                ant.exitBypassDepth = goalDepth;
+                return first;
+            }
+            queue[end++] = {cell, first};
+        }
+    }
+    ant.exitBypassDepth.reset();
+    return direct;
+}
+
+void ColonySimulation::exchangeTunnelCells(Worker &first, Worker &second, Side side,
+                                            GridDirection direction) {
+    const auto firstType = occupant(first.at, true, side) & 0xf8;
+    const auto secondType = occupant(second.at, true, side) & 0xf8;
+    std::swap(first.at, second.at);
+    first.direction = static_cast<int>(direction);
+    second.direction = (first.direction + 4) % 8;
+    first.body.successfulStep();
+    second.body.successfulStep();
+    mark(first.at, true, side, static_cast<std::uint8_t>(firstType | first.direction));
+    mark(second.at, true, side, static_cast<std::uint8_t>(secondType | second.direction));
+}
+
+bool ColonySimulation::passIdleBreeder(Colony &group, Side side, Worker &outbound) {
+    const int depth = group.exits.distance(outbound.at);
+    if (depth <= 1 || depth > 4)
+        return false;
+
+    const int tint = side == Side::Red ? 0x80 : 0;
+    // A blocked worker can pass one idle breeder in the shallow shaft.
+    for (const auto direction : clockwiseDirections) {
+        const auto next = gridNeighbor(outbound.at, direction);
+        if (group.exits.distance(next) != depth - 1 || nest_.flooded(next.y) ||
+            nest_.tile(next.x, next.y, side) >= 0x20)
+            continue;
+        const int marker = occupant(next, true, side) & 0xf8;
+        if (marker != tint + static_cast<int>(Nest::Caste::Male) &&
+            marker != tint + static_cast<int>(Nest::Caste::NewQueen))
+            continue;
+        auto resident = std::ranges::find_if(group.ants, [&](const Worker &worker) {
+            return worker.inside && worker.nestSide == side && worker.at == next && !worker.migrating &&
+                   !worker.carrying && !worker.carryingDirt && worker.raid == RaidPhase::Idle;
+        });
+        if (resident == group.ants.end())
+            continue;
+        const auto *combat = battles_.state(resident->id);
+        if (combat && (combat->phase == CombatPhase::Fighting || combat->phase == CombatPhase::Recovering))
+            continue;
+
+        exchangeTunnelCells(outbound, *resident, side, direction);
+        outbound.exitBypassDepth.reset();
+        return true;
+    }
+    return false;
+}
+
 void ColonySimulation::yieldEntrance(Colony &g, Side side, Worker &inbound) {
     if (g.exits.distance(inbound.at) != 1)
         return;
@@ -75,15 +171,7 @@ void ColonySimulation::yieldEntrance(Colony &g, Side side, Worker &inbound) {
             continue;
 
         // Both ants already occupy this single-file passage. Update its two cells together.
-        const auto inboundType = occupant(inbound.at, true, side) & 0xf8;
-        std::swap(inbound.at, outbound->at);
-        inbound.direction = static_cast<int>(direction);
-        outbound->direction = (inbound.direction + 4) % 8;
-        inbound.body.successfulStep();
-        outbound->body.successfulStep();
-        mark(inbound.at, true, side, static_cast<std::uint8_t>(inboundType | inbound.direction));
-        mark(outbound->at, true, side,
-             static_cast<std::uint8_t>((marker & 0xf8) | outbound->direction));
+        exchangeTunnelCells(inbound, *outbound, side, direction);
         return;
     }
 }
@@ -107,9 +195,14 @@ void ColonySimulation::surfaceForage(Colony &g, Side side, Worker &ant,
             surface_.life(next.x, next.y))
             continue;
         if (outbound && surface_.takeFood(next.x, next.y)) {
-            ant.carrying = true;
-            ant.scentStrength = 200;
-            ++g.census.pickedUp;
+            if (ant.body.wantsFood(Nourishment::urgentHungerThreshold)) {
+                ant.body.eatMeal();
+                ++g.census.surfaceMeals;
+            } else {
+                ant.carrying = true;
+                ant.scentStrength = 200;
+                ++g.census.pickedUp;
+            }
             move(ant, side, ant.at, false, static_cast<int>(direction));
             return;
         }

@@ -71,13 +71,17 @@ class Nest {
         hungerSetpoint_ = std::min(value, 100u);
     }
     bool wantsFood() const {
-        return body_.wantsFood(std::max(10u, hungerSetpoint_ + 1));
+        return !body_.aboveHealth(hungerSetpoint_) ||
+               body_.wantsFood(Nourishment::urgentHungerThreshold);
     }
     unsigned hungerSetpoint() const {
         return hungerSetpoint_;
     }
-    unsigned takeMealSurplus() noexcept {
+    unsigned takeMealSurplusRaw() noexcept {
         return std::exchange(yellowMealSurplus_, 0u);
+    }
+    bool takePlayerNestMeal() noexcept {
+        return std::exchange(playerNestMeal_, false);
     }
     Nourishment &nourishment() {
         return body_;
@@ -171,6 +175,7 @@ class Nest {
     int controlledEggStage_{};
     Nourishment body_{};
     unsigned yellowMealSurplus_{}, hungerSetpoint_{30};
+    bool playerNestMeal_{};
     bool playerActive_ = true;
     int waterTable_ = height;
     std::optional<Command> command_;

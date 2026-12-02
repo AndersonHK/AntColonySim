@@ -102,7 +102,7 @@ HazardOutcome ColonySimulation::setFloodDepth(int leastFloodedRow) {
             mark(group.head, true, side, 0);
             mark(group.tail, true, side, 0);
             group.census.queenAlive = false;
-            group.census.health = 0;
+            setQueenReserve(group, 0);
             ++group.census.casualties;
             ++result.adults;
             recordHazardDeath(2 + index(side), position(group.head, true, side));

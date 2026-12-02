@@ -8,6 +8,14 @@ namespace {
 constexpr int searchRadius = 8;
 constexpr int searchWidth = 2 * searchRadius + 1;
 
+constexpr bool nestCell(GridPoint at) {
+    return at.x >= 0 && at.x < Nest::width && at.y >= 0 && at.y < Nest::height;
+}
+
+constexpr int tileIndex(GridPoint at) {
+    return at.y * Nest::width + at.x;
+}
+
 int distance(GridPoint a, GridPoint b) {
     return std::max(std::abs(a.x - b.x), std::abs(a.y - b.y));
 }
@@ -67,12 +75,44 @@ unsigned ColonySimulation::loseCarriedBrood(Colony &group, CombatantId carrier) 
     return lost;
 }
 
-bool ColonySimulation::nurseBrood(Colony &group, Nest::Colony side, Worker &ant) {
+bool ColonySimulation::nurseryVacancy(const Colony &group, Nest::Colony side,
+                                      std::optional<CombatantId> courier) const {
+    if (!group.census.queenAlive || group.brood.size() < 2 ||
+        (side == Nest::Colony::Black && !taskWeights_[2]))
+        return false;
+    int foragers = 0;
+    for (const auto &ant : group.ants) {
+        if (ant.inside && ant.nestSide == side && ant.nestTask == 2 && ant.dutyTurns)
+            return false;
+        if (courier == ant.id || (ant.caste != 0x10 && ant.caste != 0x30) || ant.migrating ||
+            (ant.inside && ant.nestSide != side) || ant.carryingDirt || ant.dutyTurns ||
+            ant.raid != RaidPhase::Idle) continue;
+        const auto *combat = battles_.state(ant.id);
+        if (!combat || (combat->phase != CombatPhase::Fighting && combat->phase != CombatPhase::Recovering))
+            ++foragers;
+    }
+    if (foragers < 2)
+        return false;
+
+    // An old stack can justify one nursery appointment even without a recent delivery.
+    std::array<std::uint8_t, Nest::width * Nest::height> seen{};
+    for (const auto &egg : group.brood) {
+        if (egg.carrier) continue;
+        auto &cell = seen[tileIndex(egg.at)];
+        if (cell && (cell == 2 || egg.stage > 1))
+            return true;
+        cell = egg.stage > 1 ? 2 : 1;
+    }
+    return false;
+}
+
+bool ColonySimulation::nurseBrood(Colony &group, Nest::Colony side, Worker &ant, bool backlogOnly) {
     const auto laying =
         gridNeighbor(group.tail, clockwiseDirections[(group.queenDirection + 4) % 8]);
     auto cargo = std::ranges::find(group.brood, std::optional{ant.id}, &Egg::carrier);
     const bool carrying = cargo != group.brood.end();
-    if (!carrying && !group.census.queenAlive)
+    if (!carrying && (!group.census.queenAlive ||
+        (side == Nest::Colony::Black && !automaticNursing_ && !taskWeights_[2])))
         return false;
     const auto open = [&](GridPoint at) {
         return at.x >= 0 && at.x < Nest::width && at.y >= 2 && at.y < Nest::height &&
@@ -81,41 +121,70 @@ bool ColonySimulation::nurseBrood(Colony &group, Nest::Colony side, Worker &ant)
     const auto walk = [&](GridDirection heading) {
         move(ant, side, gridNeighbor(ant.at, heading), true, static_cast<int>(heading));
     };
+    std::array<std::uint16_t, Nest::width * Nest::height> restingBrood{};
+    for (const auto &egg : group.brood)
+        if (!egg.carrier)
+            ++restingBrood[tileIndex(egg.at)];
+    const auto bare = [&](GridPoint at) {
+        return open(at) && nest_.tile(at.x, at.y, side) < 0x10 && !restingBrood[tileIndex(at)];
+    };
+    GridPoint nursery{};
+    const auto findDrop = [&](GridPoint from, GridPoint source) {
+        return findPath(from, open, [&](GridPoint at) {
+            if (!carrying && at == from) return false;
+            int bestRoom = -1;
+            for (const auto heading : clockwiseDirections) {
+                const auto point = gridNeighbor(at, heading);
+                if (point == laying || distance(point, source) < 2 || !bare(point)) continue;
+                const int room = static_cast<int>(std::ranges::count_if(clockwiseDirections,
+                    [&](GridDirection next) { return bare(gridNeighbor(point, next)); }));
+                if (room > bestRoom) {
+                    bestRoom = room;
+                    nursery = point;
+                }
+            }
+            return bestRoom >= 0;
+        });
+    };
     if (!carrying) {
-        cargo = std::ranges::find_if(
-            group.brood, [&](const Egg &egg) { return !egg.carrier && egg.at == laying; });
-        if (cargo == group.brood.end())
-            return false;
-        if (distance(ant.at, laying) > 1) {
-            const auto path =
-                findPath(ant.at, open, [&](GridPoint at) { return distance(at, laying) <= 1; });
-            if (!path || !path->firstStep)
-                return false;
-            walk(*path->firstStep);
+        std::array<std::uint16_t, Nest::width * Nest::height> pickup{};
+        bool needsPickup = false;
+        for (std::size_t i = 0; i < group.brood.size(); ++i) {
+            const auto &egg = group.brood[i];
+            if (egg.carrier) continue;
+            const auto index = tileIndex(egg.at);
+            const bool stacked = restingBrood[index] > 1;
+            if (backlogOnly ? (!stacked || egg.stage == 1)
+                            : (!stacked && (egg.at != laying || egg.stage == 1)))
+                continue;
+            auto &best = pickup[index];
+            if (!best || egg.stage > group.brood[best - 1u].stage)
+                best = static_cast<std::uint16_t>(i + 1);
+            needsPickup = true;
+        }
+        if (!needsPickup) return false;
+        Egg *selected = nullptr;
+        const auto approach = findPath(ant.at, open, [&](GridPoint at) {
+            const auto consider = [&](GridPoint cell) {
+                if (!nestCell(cell)) return;
+                const auto record = pickup[tileIndex(cell)];
+                if (record && (!selected || group.brood[record - 1u].stage > selected->stage))
+                    selected = &group.brood[record - 1u];
+            };
+            consider(at);
+            for (const auto heading : clockwiseDirections)
+                consider(gridNeighbor(at, heading));
+            return selected != nullptr;
+        });
+        if (!approach) return false;
+        cargo = group.brood.begin() + (selected - group.brood.data());
+        if (approach->firstStep) {
+            if (backlogOnly && !findDrop(approach->position, cargo->at)) return false;
+            walk(*approach->firstStep);
             return true;
         }
     }
-
-    std::array<bool, Nest::width * Nest::height> restingBrood{};
-    const auto tileIndex = [](GridPoint at) { return at.y * Nest::width + at.x; };
-    for (const auto &egg : group.brood)
-        if (!egg.carrier)
-            restingBrood[tileIndex(egg.at)] = true;
-    GridPoint nursery{};
-    const auto path = findPath(ant.at, open, [&](GridPoint at) {
-        // Leave the laying site and the nurse's starting position clear before depositing.
-        if (!carrying && at == ant.at)
-            return false;
-        for (const auto heading : clockwiseDirections) {
-            const auto point = gridNeighbor(at, heading);
-            if (!open(point) || point == laying || distance(point, cargo->at) < 2 ||
-                nest_.tile(point.x, point.y, side) >= 8 || restingBrood[tileIndex(point)])
-                continue;
-            nursery = point;
-            return true;
-        }
-        return false;
-    });
+    const auto path = findDrop(ant.at, cargo->at);
     if (!path)
         return carrying;
     if (!carrying)

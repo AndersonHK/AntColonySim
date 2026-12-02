@@ -277,11 +277,6 @@ void QuickGame::centerOnAnt() {
     centerAt(ant.x, ant.y);
 }
 
-void QuickGame::keepAntVisible() {
-    const auto ant = yellow();
-    view_.keepVisible({ant.x, ant.y});
-}
-
 bool QuickGame::command(int x, int y, bool alternate) {
     const auto at = view_.tileAt(x, y);
     if (!at)
@@ -442,8 +437,17 @@ void QuickGame::setAutomaticPlacement(bool enabled) {
         enabled == yard_.automatic())
         return;
     yard_.setAutomatic(enabled);
+    yard_.placeAutomaticQueens();
     ++actions_;
 }
+
+void QuickGame::setAutomaticMating(bool enabled) {
+    if (mode_ != GameMode::Full || outcome() != CampaignOutcome::InProgress || enabled == automaticMating_)
+        return;
+    automaticMating_ = enabled;
+    ++actions_;
+}
+
 bool QuickGame::placeQueen(int x, int y) {
     if (mode_ != GameMode::Full || !yard_.placeQueen(x, y))
         return false;
@@ -595,11 +599,14 @@ void QuickGame::updateTutorial(Nest::StepResult step, Nest::Ant previous) {
 void QuickGame::advanceYard() {
     auto &colony = patch_->colony;
     auto swarm = yard_.flightSize();
+    if (automaticMating_ && !yard_.swarmTurns() && colony.breederFlightReady(Nest::Colony::Black, swarm))
+        static_cast<void>(applyMate());
     const auto newQueens = colony.flyBreeders(yard_.swarmTurns(), swarm);
     yard_.addFlight(swarm, newQueens);
     const auto &red = colony.census(Nest::Colony::Red);
-    yard_.mateRed(red.breeders, red.queenAlive);
     auto redSwarm = yard_.redFlightSize();
+    if (!yard_.redSwarmTurns() && colony.breederFlightReady(Nest::Colony::Red, redSwarm))
+        static_cast<void>(yard_.mateRed(red.maleBreeders, red.newQueens, red.queenAlive));
     const auto newRedQueens =
         colony.flyBreeders(Nest::Colony::Red, yard_.redSwarmTurns(), redSwarm);
     yard_.addRedFlight(redSwarm, newRedQueens);
@@ -623,17 +630,17 @@ void QuickGame::reconcilePlayerStep(Nest::Ant previous, Nest::StepResult step) {
     if (step == Nest::StepResult::FoodHandled && !previous.carryingFood && ant.carryingFood)
         patch_->colony.playerFoodStep(true);
     if (previous.underground != ant.underground || previous.colony != ant.colony) {
-        const bool alreadyViewingDestination = viewingAnt(ant);
-        view_.select(ant.underground, ant.colony);
-        if (view_.tracking() || !alreadyViewingDestination)
+        if (viewingAnt(previous) && view_.contains({previous.x, previous.y}) && !viewingAnt(ant)) {
+            view_.select(ant.underground, ant.colony);
             centerOnAnt();
+        }
     } else if (view_.tracking() &&
                (step == Nest::StepResult::Moved || step == Nest::StepResult::Dug) &&
                viewingAnt(ant)) {
-        keepAntVisible();
+        view_.followStep({previous.x, previous.y}, {ant.x, ant.y});
     }
     if (step == Nest::StepResult::FoodHandled && ant.underground)
-        patch_->colony.synchronizeNestFood(ant.colony);
+        patch_->colony.synchronizeNestFood(ant.colony, patch_->nest.takePlayerNestMeal());
 }
 
 Nest::StepResult QuickGame::advanceTurn() {
@@ -641,6 +648,8 @@ Nest::StepResult QuickGame::advanceTurn() {
     const bool blackQueen = simulation().census(Nest::Colony::Black).queenAlive;
     const bool redQueen = simulation().census(Nest::Colony::Red).queenAlive;
 
+    if (mode_ == GameMode::Full)
+        yard_.placeAutomaticQueens();
     // Yard effects and colony actors can change what the player can do this turn.
     yardLife_.step(yard_.current(), mode_, yard_.houseSold(), houseTerrain(), patch_->world,
                    patch_->colony, yard_);
@@ -699,7 +708,13 @@ Nest::StepResult QuickGame::update(std::chrono::milliseconds delta, bool stopAtP
 
 void QuickGame::render(std::span<std::uint32_t> frame, int yellowEggStage, int scentLayer,
                        const YellowPose *pose, bool firstBrood) const {
-    worldRenderer_->render(*this, frame, view_.columns(), view_.rows(), yellowEggStage, scentLayer, pose,
-                           firstBrood);
+    renderViewport(frame, width, height, yellowEggStage, scentLayer, pose, firstBrood);
+}
+
+void QuickGame::renderViewport(std::span<std::uint32_t> frame, int frameWidth, int frameHeight,
+                               int yellowEggStage, int scentLayer, const YellowPose *pose,
+                               bool firstBrood) const {
+    worldRenderer_->render(*this, frame, frameWidth, frameHeight, view_.columns(), view_.rows(),
+                           yellowEggStage, scentLayer, pose, firstBrood);
 }
 } // namespace antcolonysim

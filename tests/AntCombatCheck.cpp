@@ -141,6 +141,12 @@ void checkAntCombat() {
     tick(contactTie, contactAnts, random);
     require(contactTie.state(1)->opponent == 2 && contactTie.events().size() == 1,
             "An equally near contact across a cell boundary overrode stable ID order");
+    contactTie.discard(2);
+    const auto *survivor = contactTie.state(1);
+    require(!contactTie.state(2) && survivor && survivor->phase == CombatPhase::Idle &&
+                !survivor->opponent && survivor->health == 100 &&
+                !event(contactTie, CombatEventKind::Defeated, 1, 2),
+            "Removing an ant outside combat left a fight or credited a defeat");
 
     AntCombat raidTie;
     constexpr int edge = std::numeric_limits<int>::min();

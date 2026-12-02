@@ -22,6 +22,7 @@
     <ClCompile Include="foundation\ColonyEncounters.cpp" />
     <ClCompile Include="foundation\ColonyMovement.cpp" />
     <ClCompile Include="foundation\ColonyNursing.cpp" />
+    <ClCompile Include="foundation\ColonyFeeding.cpp" />
     <ClCompile Include="foundation\ColonyOrganisms.cpp" />
     <ClCompile Include="foundation\Organisms.cpp" />
     <ClCompile Include="foundation\PatchScheduler.cpp" />
@@ -93,6 +94,8 @@
     <ClInclude Include="native\GameAudio.h" />
     <ClInclude Include="native\Audio.h" />
     <ClCompile Include="native\AudioSettings.cpp" />
+    <ClCompile Include="native\DisplayScaleSettings.cpp" />
+    <ClInclude Include="native\DisplayScaleSettings.h" />
     <ClInclude Include="native\AudioSettings.h" />
     <ClCompile Include="native\CardViewer.cpp" />
     <ClInclude Include="native\CardViewer.h" />

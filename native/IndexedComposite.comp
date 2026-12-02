@@ -1,19 +1,13 @@
 #version 450
 
-const uint width = 640;
-const uint height = 480;
-const uint pixels = width * height;
-
 layout(local_size_x = 128) in;
 
 layout(set = 0, binding = 0, std430) readonly buffer CompositeInput {
-    uint ui[pixels / 4];
-    uint world[pixels];
-    uint palette[256];
+    uint words[];
 } layers;
 
 layout(set = 0, binding = 1, std430) writeonly buffer CompositeOutput {
-    uint colors[pixels];
+    uint colors[];
 } result;
 
 layout(push_constant) uniform Placement {
@@ -21,21 +15,43 @@ layout(push_constant) uniform Placement {
     int worldTop;
     uint worldIndex;
     uint alpha;
+    uint width;
+    uint height;
+    uint targetWidth;
+    uint targetHeight;
+    uint firstRow;
+    uint rows;
+    uint flags;
 } placement;
 
 void main() {
-    uint pixel = gl_GlobalInvocationID.x;
-    if (pixel >= pixels) {
+    uint width = placement.width;
+    uint height = placement.height;
+    uvec2 point = gl_GlobalInvocationID.xy;
+    if (point.x >= placement.targetWidth || point.y >= placement.rows) {
         return;
     }
-    uint index = (layers.ui[pixel / 4] >> (8 * (pixel % 4))) & 255;
-    uint color = layers.palette[index];
-    if (index == placement.worldIndex) {
-        int x = int(pixel % width) - placement.worldLeft;
-        int y = int(pixel / width) - placement.worldTop;
-        if (x >= 0 && x < int(width) && y >= 0 && y < int(height)) {
-            color = layers.world[uint(y) * width + uint(x)];
+    uint sourceX = (2 * point.x + 1) * width / (2 * placement.targetWidth);
+    uint sourceY = (2 * (point.y + placement.firstRow) + 1) * height / (2 * placement.targetHeight);
+    uint pixel = sourceY * width + sourceX;
+    uint color;
+    if ((placement.flags & 1) != 0) {
+        color = layers.words[pixel];
+    } else {
+        uint pixels = width * height;
+        uint worldStart = (pixels + 3) / 4;
+        uint index = (layers.words[pixel / 4] >> (8 * (pixel % 4))) & 255;
+        color = layers.words[worldStart + pixels + index];
+        if (index == placement.worldIndex) {
+            int x = int(sourceX) - placement.worldLeft;
+            int y = int(sourceY) - placement.worldTop;
+            if (x >= 0 && x < int(width) && y >= 0 && y < int(height)) {
+                color = layers.words[worldStart + uint(y) * width + uint(x)];
+            }
         }
     }
-    result.colors[pixel] = color | placement.alpha;
+    if ((placement.flags & 2) != 0) {
+        color = (color & 0xff00ff00u) | ((color & 0xffu) << 16) | ((color >> 16) & 0xffu);
+    }
+    result.colors[point.y * placement.targetWidth + point.x] = color | placement.alpha;
 }

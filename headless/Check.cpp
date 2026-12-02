@@ -79,6 +79,7 @@ void checkEnvironmentalEffects();
 void checkEventPictures(const antcolonysim::Resources &);
 void checkYardLife(const antcolonysim::Resources &);
 void checkColonyTraffic(const antcolonysim::Resources&);
+void checkQueenCare();
 namespace {
 using namespace antcolonysim;
 using namespace std::chrono_literals;
@@ -130,6 +131,7 @@ void check(const std::filesystem::path& data, const std::filesystem::path& outpu
     checkYardLife(resources);
     checkEncounter(resources);
     checkColonyTraffic(resources);
+    checkQueenCare();
 
     checkResources(data,resources);
     checkTiles(resources);

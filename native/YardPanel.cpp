@@ -1,5 +1,6 @@
 #include "YardPanel.h"
 #include "QuickGame.h"
+#include "../foundation/MapProjection.h"
 
 #include <algorithm>
 
@@ -9,13 +10,34 @@ using namespace ui;
 using Side = Nest::Colony;
 
 enum Control : int {
-    Viewport = 2, Background = 3, Prompt = 5, Map = 7, AlternatePicture = 8,
+    Viewport = 2, Background = 3, Footer = 4, Prompt = 5, Map = 7, AlternatePicture = 8,
     ColonyMap = 9, PopulationMap = 10, Mate = 11, QueenCount = 12, Automatic = 13,
     Manual = 14, Place = 16, Help = 17, BlackCount = 18, RedCount = 19, DiagramTop = 20
 };
 
 constexpr std::string_view siteInstructions =
     "Choose a patch without black ants within three rows and columns.";
+constexpr int queenLift = 6;
+
+void drawAutoMateLabel(Canvas &canvas, Rect button, Byte color, bool pressed) {
+    using Glyph = std::array<unsigned, 7>;
+    constexpr Glyph a{2, 5, 5, 7, 5, 5, 5}, u{5, 5, 5, 5, 5, 5, 7},
+                    t{7, 2, 2, 2, 2, 2, 2}, o{7, 5, 5, 5, 5, 5, 7},
+                    m{5, 7, 7, 5, 5, 5, 5}, e{7, 4, 4, 6, 4, 4, 7};
+    constexpr std::array letters{a, u, t, o, m, a, t, e};
+    constexpr int width = 33;
+    int x = (button.left() + button.right() - width) / 2 + static_cast<int>(pressed);
+    const int y = (button.top() + button.bottom() - static_cast<int>(a.size())) / 2 +
+                  static_cast<int>(pressed);
+    for (std::size_t i = 0; i < letters.size(); ++i) {
+        if (i == 4) x += 2;
+        for (std::size_t row = 0; row < letters[i].size(); ++row)
+            for (int col = 0; col < 3; ++col)
+                if (letters[i][row] & (4u >> col))
+                    canvas.pixel(x + col, y + static_cast<int>(row), color);
+        x += 4;
+    }
+}
 
 constexpr YardArtLayout basicYardArt() {
     // The fallback functions on early prepared data. Size its marks from the hit grid.
@@ -48,6 +70,36 @@ ui::Rect YardPanel::Layout::object(std::size_t number) const {
     const auto &bounds = objects.at(number).rect;
     const int dx = windowOrigin.x - frame.left(), dy = windowOrigin.y - frame.top();
     return {{bounds.left() + dx, bounds.top() + dy, bounds.right() + dx, bounds.bottom() + dy}};
+}
+
+ui::Rect YardPanel::Layout::automaticMating() const {
+    const auto count = object(QueenCount);
+    const int top = count.bottom() - queenLift + 2;
+    return {{count.left() - 2, top, count.right() + 2, top + 15}};
+}
+
+bool YardPanel::Layout::compact() const {
+    const auto frame = object(0);
+    return frame.right() > client.right() || frame.bottom() > client.bottom();
+}
+
+YardPanel::Layout YardPanel::Layout::archiveLayout() const {
+    const auto frame = object(0);
+    return {objects, {0, 0}, {{0, client.top() - frame.top(), frame.right() - frame.left(),
+                               object(Footer).bottom() - frame.top()}}};
+}
+
+ui::Rect YardPanel::Layout::archiveDisplay() const {
+    const auto archive = archiveLayout().client;
+    constexpr int inset = 2;
+    const int width = archive.right() - archive.left(), height = archive.bottom() - archive.top();
+    const int availableWidth = client.right() - client.left() - 2 * inset;
+    const int availableHeight = client.bottom() - client.top() - inset;
+    const int projectedWidth = std::min(availableWidth, availableHeight * width / height);
+    const int projectedHeight = projectedWidth * height / width;
+    const int left = (client.left() + client.right() - projectedWidth) / 2;
+    const int bottom = client.bottom() - inset;
+    return {{left, bottom - projectedHeight, left + projectedWidth, bottom}};
 }
 
 void YardPanel::reset() noexcept {
@@ -118,6 +170,22 @@ YardPanel::Intent YardPanel::selectPatch(QuickGame &game, GridPoint at) {
 }
 
 YardPanel::Intent YardPanel::click(QuickGame &game, const Layout &layout, int x, int y) {
+    if (layout.compact()) {
+        const auto archive = layout.archiveLayout();
+        const MapProjection projection(layout.archiveDisplay().edges, archive.client.right(),
+                                       archive.client.bottom() - archive.client.top());
+        if (const auto at = projection.cellAt({x, y}))
+            return clickArchive(game, archive, at->x, at->y + archive.client.top());
+        return Intent::None;
+    }
+    return clickArchive(game, layout, x, y);
+}
+
+YardPanel::Intent YardPanel::clickArchive(QuickGame &game, const Layout &layout, int x, int y) {
+    if (game.mode() == GameMode::Full && layout.automaticMating().contains(x, y)) {
+        game.setAutomaticMating(!game.automaticMating());
+        return Intent::None;
+    }
     int hit = -1;
     for (std::size_t i = layout.objects.size(); i-- > 2;) {
         if (layout.objects[i].selectable() && layout.object(i).contains(x, y)) {
@@ -155,7 +223,66 @@ void YardPanel::centered(Canvas &canvas, Rect r, std::string_view text) const {
 
 void YardPanel::draw(Canvas &canvas, const QuickGame &game, const Layout &layout,
                      const Picture &image) const {
+    if (layout.compact()) {
+        const auto archive = layout.archiveLayout();
+        Canvas source(colors_.grey, archive.client.right(), archive.client.bottom());
+        drawArchive(source, game, archive, image);
+        const auto display = layout.archiveDisplay();
+        const MapProjection projection(display.edges, source.width(),
+                                       source.height() - archive.client.top());
+        for (int y = display.top(); y < display.bottom(); ++y) {
+            for (int x = display.left(); x < display.right(); ++x) {
+                const auto at = *projection.cellAt({x, y});
+                const auto offset = static_cast<std::size_t>(at.y + archive.client.top()) *
+                                    source.width() + at.x;
+                canvas.pixel(x, y, source.data()[offset]);
+            }
+        }
+    } else {
+        drawArchive(canvas, game, layout, image);
+    }
+}
+
+void YardPanel::drawMatingControls(Canvas &canvas, const QuickGame &game, const Layout &layout,
+                                   const IndexedPicture &footer) const {
+    constexpr Byte highlight = 0;
+    constexpr auto lift = [](Rect rect) {
+        rect.edges[1] -= queenLift;
+        rect.edges[3] -= queenLift;
+        return rect;
+    };
+    const auto count = layout.object(QueenCount);
+    const auto bar = layout.object(Footer);
+    const Rect heading{{count.left() - 2, count.top() - 13, count.right() + 2, count.top() - 5}};
+    const Rect frame{{count.left() - 2, count.top() - 2, count.right() + 2, count.bottom() + 2}};
+    for (const auto part : {heading, frame}) {
+        canvas.fill(part, colors_.grey);
+        canvas.picture(footer, bar.left(), bar.top() - queenLift, lift(part));
+    }
+    centered(canvas, lift(count), std::to_string(game.yard().queens()));
+
+    const auto button = layout.automaticMating();
+    const bool pressed = game.automaticMating();
+    const auto upper = pressed ? colors_.ink : highlight;
+    const auto lower = pressed ? highlight : colors_.ink;
+    canvas.fill(button, colors_.grey);
+    canvas.fill({{button.left(), button.top(), button.right(), button.top() + 2}}, upper);
+    canvas.fill({{button.left(), button.top(), button.left() + 2, button.bottom()}}, upper);
+    canvas.fill({{button.left(), button.bottom() - 2, button.right(), button.bottom()}}, lower);
+    canvas.fill({{button.right() - 2, button.top(), button.right(), button.bottom()}}, lower);
+    drawAutoMateLabel(canvas, button, colors_.ink, pressed);
+}
+
+void YardPanel::drawArchive(Canvas &canvas, const QuickGame &game, const Layout &layout,
+                            const Picture &image) const {
     const auto [grey, ink, red, blue] = colors_;
+    for (std::size_t i = 1; i < layout.objects.size(); ++i) {
+        const auto &item = layout.objects[i];
+        if (item.visible() && item.type == WindowObject::Type::Picture) {
+            const auto bounds = layout.object(i);
+            canvas.picture(image(item.pictureId), bounds.left(), bounds.top(), layout.client);
+        }
+    }
     const auto view = layout.object(Viewport);
     const YardProjection grid({view.left(), view.top()});
     const auto clip = intersect(view, layout.client);
@@ -263,13 +390,15 @@ void YardPanel::draw(Canvas &canvas, const QuickGame &game, const Layout &layout
         canvas.fill(box, grey);
         centered(canvas, box, feedback);
     }
-    centered(canvas, layout.object(QueenCount), std::to_string(yard.queens()));
     centered(canvas, layout.object(BlackCount), std::to_string(blackSites));
     centered(canvas, layout.object(RedCount), std::to_string(redSites));
     if (game.mode() == GameMode::Full) {
+        drawMatingControls(canvas, game, layout, image(layout.objects.at(Footer).pictureId));
         canvas.outline(layout.object(yard.automatic() ? Automatic : Manual), 1, ink);
         if (placingQueen_)
             canvas.outline(layout.object(Place), 2, blue);
+    } else {
+        centered(canvas, layout.object(QueenCount), std::to_string(yard.queens()));
     }
 }
 

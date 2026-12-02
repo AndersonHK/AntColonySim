@@ -20,7 +20,7 @@ import source_distribution as review
 LEDGER = "docs/source-review.tsv"
 BRANCH = "refs/heads/main"
 VERIFIER_FILES = {"CMakeLists.txt", "headless/Check.cpp", "tools/source_distribution.py",
-                  "tools/verify_reviewed_source.py", ".github/workflows/reviewed-source.yml"}
+                  "tools/verify_reviewed_source.py"}
 
 
 @dataclass(frozen=True)

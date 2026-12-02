@@ -24,6 +24,7 @@ struct Preferences {
     RECT normal;
     bool maximized;
     bool fullscreen;
+    WindowedExtent logicalSize;
 };
 
 bool validRect(const RECT &bounds) noexcept {
@@ -40,13 +41,15 @@ std::optional<Preferences> readPreferences(const std::filesystem::path &file) {
     if (!input.eof())
         return std::nullopt;
 
-    constexpr std::string_view version = "window-v1 ";
     std::string_view text(buffer.data(), static_cast<std::size_t>(input.gcount()));
-    if (!text.starts_with(version))
+    constexpr std::string_view oldVersion = "window-v1 ", version = "window-v2 ";
+    const bool legacy = text.starts_with(oldVersion);
+    if (!legacy && !text.starts_with(version))
         return std::nullopt;
     text.remove_prefix(version.size());
-    std::array<LONG, 6> values{};
-    for (auto &value : values) {
+    std::array<LONG, 9> values{};
+    for (std::size_t i = 0; i < (legacy ? 6u : values.size()); ++i) {
+        auto &value = values[i];
         const auto start = text.find_first_not_of(" \r\n\t");
         if (start == text.npos)
             return std::nullopt;
@@ -64,9 +67,10 @@ std::optional<Preferences> readPreferences(const std::filesystem::path &file) {
         return std::nullopt;
     }
     const RECT normal{values[2], values[3], values[4], values[5]};
-    if (!validRect(normal))
+    const WindowedExtent logical{values[6], values[7], values[8]};
+    if (!validRect(normal) || (!legacy && !logical.valid()))
         return std::nullopt;
-    return Preferences{normal, values[1] != 0, values[0] != 0};
+    return Preferences{normal, values[1] != 0, values[0] != 0, logical};
 }
 
 void writePreferences(const std::filesystem::path &file, const Preferences &data) {
@@ -75,11 +79,14 @@ void writePreferences(const std::filesystem::path &file, const Preferences &data
     if (error)
         return;
     const auto &rect = data.normal;
-    const std::string contents = "window-v1 " + std::to_string(static_cast<int>(data.fullscreen)) +
+    const std::string contents = std::string(data.logicalSize.valid() ? "window-v2 " : "window-v1 ") +
+                                 std::to_string(static_cast<int>(data.fullscreen)) +
                                  " " + std::to_string(static_cast<int>(data.maximized)) + " " +
                                  std::to_string(rect.left) + " " + std::to_string(rect.top) + " " +
                                  std::to_string(rect.right) + " " + std::to_string(rect.bottom) +
-                                 "\n";
+                                 (data.logicalSize.valid() ? " " + std::to_string(data.logicalSize.width) + " " +
+                                      std::to_string(data.logicalSize.height) + " " +
+                                      std::to_string(data.logicalSize.percent) : "") + "\n";
 
     static std::atomic<std::uint64_t> sequence{};
     for (int attempt = 0; attempt < 16; ++attempt) {
@@ -167,6 +174,19 @@ bool minimizedCommand(int show) noexcept {
            show == SW_FORCEMINIMIZE;
 }
 
+UINT windowDpi(HWND window) noexcept {
+    const auto dpi = GetDpiForWindow(window);
+    return dpi ? dpi : 96;
+}
+
+std::pair<int, int> frameMargins(HWND window, DWORD style) noexcept {
+    RECT margins{};
+    const auto exStyle = static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE));
+    if (!AdjustWindowRectExForDpi(&margins, style, GetMenu(window) != nullptr, exStyle, windowDpi(window)))
+        return {};
+    return {margins.right - margins.left, margins.bottom - margins.top};
+}
+
 } // namespace
 
 WindowPresentation::WindowPresentation(const std::filesystem::path &settingsDirectory) noexcept
@@ -185,12 +205,15 @@ WindowPresentation::WindowPresentation(const std::filesystem::path &settingsDire
     }
 }
 
-void WindowPresentation::show(HWND window, int command) noexcept {
+void WindowPresentation::show(HWND window, int command, int scale) noexcept {
     if (initialized_)
         return;
     initialized_ = true;
     persist_ = command != SW_HIDE || privateSettings_;
     windowedStyle_ = styleOf(window) & ~stateStyle;
+    scale_ = scale;
+    dpi_ = windowDpi(window);
+    rememberNormal(window, true);
     std::optional<Preferences> preferences;
     try {
         if (!settingsFile_.empty())
@@ -201,6 +224,16 @@ void WindowPresentation::show(HWND window, int command) noexcept {
 
     auto selected = placement(window);
     if (!preferences || !selected) {
+        if (selected && normalSize_.valid()) {
+            const auto outline = selected->rcNormalPosition;
+            sizeNormal(window, *selected);
+            if (!EqualRect(&outline, &selected->rcNormalPosition)) {
+                applying_ = true;
+                static_cast<void>(restore(window, *selected, false));
+                applying_ = false;
+                rememberNormal(window, false);
+            }
+        }
         ShowWindow(window, command);
         resized(window);
         return;
@@ -210,10 +243,25 @@ void WindowPresentation::show(HWND window, int command) noexcept {
     selected->flags = 0;
     selected->rcNormalPosition = preferences->normal;
     selected->showCmd = preferences->maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
-    if (!restore(window, *selected, false)) {
+    if (preferences->logicalSize.valid()) {
+        normalSize_ = preferences->logicalSize;
+        sizeNormal(window, *selected);
+    } else {
+        const auto [extraWidth, extraHeight] = frameMargins(window, windowedStyle_);
+        const auto &rect = preferences->normal;
+        // Old files contain physical geometry with no saved scale. Use monitor DPI as the baseline.
+        normalSize_ = {rect.right - rect.left - extraWidth, rect.bottom - rect.top - extraHeight,
+                       displayDpiPercent(dpi_)};
+        sizeNormal(window, *selected);
+    }
+    applying_ = true;
+    const bool restored = restore(window, *selected, false);
+    applying_ = false;
+    if (!restored) {
         ShowWindow(window, command);
         return;
     }
+    rememberNormal(window, false);
     if (const auto adjusted = placement(window))
         selected->rcNormalPosition = adjusted->rcNormalPosition;
 
@@ -265,8 +313,10 @@ bool WindowPresentation::leave(HWND window) noexcept {
     applying_ = true;
     const bool visible = IsWindowVisible(window) != FALSE;
     const auto decorated = windowedStyle_ | (visible ? WS_VISIBLE : 0);
+    auto next = previousWindow_;
+    sizeNormal(window, next);
     const bool restored = setStyle(window, decorated) && frameChanged(window) &&
-                          restore(window, previousWindow_, visible);
+                          restore(window, next, visible);
     if (restored) {
         fullscreen_ = false;
         lastMaximized_ = maximized(previousWindow_);
@@ -278,6 +328,7 @@ bool WindowPresentation::leave(HWND window) noexcept {
             coverMonitor(window, MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)));
     }
     applying_ = false;
+    if (restored) rememberNormal(window, false);
     return restored;
 }
 
@@ -288,6 +339,7 @@ bool WindowPresentation::toggleFullscreen(HWND window) noexcept {
     if (fullscreen_) {
         changed = leave(window);
     } else if (const auto previous = placement(window)) {
+        rememberNormal(window, true);
         changed = enter(window, *previous);
     }
     if (changed)
@@ -306,18 +358,91 @@ bool WindowPresentation::windowedMaximized(HWND window) const noexcept {
 void WindowPresentation::resized(HWND window) noexcept {
     if (initialized_ && !fullscreen_ && !applying_ && !IsIconic(window)) {
         lastMaximized_ = IsZoomed(window) != FALSE;
+        rememberNormal(window, true);
     }
 }
 
-void WindowPresentation::dpiChanged(HWND window, const RECT &suggested) noexcept {
-    if (applying_)
+void WindowPresentation::rememberNormal(HWND window, bool userResize) noexcept {
+    if (fullscreen_ || IsZoomed(window) || IsIconic(window)) return;
+    RECT client{};
+    if (!GetClientRect(window, &client)) return;
+    const WindowedExtent observed{client.right - client.left, client.bottom - client.top, scale_};
+    if (!observed.valid()) return;
+    const auto pixels = std::pair{observed.width, observed.height};
+    if (userResize && pixels != lastNormalPixels_) normalSize_ = observed;
+    lastNormalPixels_ = pixels;
+}
+
+void WindowPresentation::sizeNormal(HWND window, WINDOWPLACEMENT &value, bool screenCoordinates) const noexcept {
+    if (!normalSize_.valid()) return;
+    auto &rect = value.rcNormalPosition;
+    const auto [extraWidth, extraHeight] = frameMargins(window, windowedStyle_);
+    auto [width, height] = normalSize_.pixelsAt(scale_);
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (GetMonitorInfoW(MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST), &info)) {
+        const auto &work = info.rcWork;
+        const auto workWidth = work.right - work.left, workHeight = work.bottom - work.top;
+        const auto fitted = fitWindowedExtent(width, height, workWidth - extraWidth, workHeight - extraHeight);
+        width = fitted.first;
+        height = fitted.second;
+        const LONG outerWidth = width + extraWidth, outerHeight = height + extraHeight;
+        const DWORD exStyle = static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE));
+        const bool workspace = !screenCoordinates && !(exStyle & WS_EX_TOOLWINDOW);
+        const LONG workLeft = workspace ? info.rcMonitor.left : work.left;
+        const LONG workTop = workspace ? info.rcMonitor.top : work.top;
+        // WINDOWPLACEMENT uses workspace coordinates, unlike the WM_DPICHANGED suggestion.
+        if (outerWidth <= workWidth && outerHeight <= workHeight &&
+            (outerWidth != rect.right - rect.left || outerHeight != rect.bottom - rect.top)) {
+            rect.left = std::clamp(rect.left, workLeft, workLeft + workWidth - outerWidth);
+            rect.top = std::clamp(rect.top, workTop, workTop + workHeight - outerHeight);
+        }
+    }
+    rect.right = rect.left + width + extraWidth;
+    rect.bottom = rect.top + height + extraHeight;
+}
+
+void WindowPresentation::scaleChanged(HWND window, int scale) noexcept {
+    const UINT dpi = windowDpi(window);
+    if (!initialized_ || applying_ || (scale_ == scale && dpi_ == dpi)) return;
+    scale_ = scale;
+    dpi_ = dpi;
+    if (!fullscreen_) {
+        if (auto current = placement(window)) {
+            sizeNormal(window, *current);
+            applying_ = true;
+            if (IsIconic(window))
+                static_cast<void>(SetWindowPlacement(window, &*current));
+            else
+                static_cast<void>(restore(window, *current, IsWindowVisible(window) != FALSE));
+            applying_ = false;
+            rememberNormal(window, false);
+        }
+    }
+    save(window);
+}
+
+void WindowPresentation::dpiChanged(HWND window, const RECT &suggested, int scale) noexcept {
+    if (!initialized_ || applying_)
         return;
     if (fullscreen_) {
+        scaleChanged(window, scale);
         displayChanged(window);
-    } else if (!IsZoomed(window) && validRect(suggested)) {
-        SetWindowPos(window, nullptr, suggested.left, suggested.top,
-                     suggested.right - suggested.left, suggested.bottom - suggested.top,
+    } else if (!IsZoomed(window) && !IsIconic(window) && validRect(suggested)) {
+        scale_ = scale;
+        dpi_ = windowDpi(window);
+        WINDOWPLACEMENT target{};
+        target.rcNormalPosition = suggested;
+        sizeNormal(window, target, true);
+        const auto &rect = target.rcNormalPosition;
+        applying_ = true;
+        SetWindowPos(window, nullptr, rect.left, rect.top,
+                     rect.right - rect.left, rect.bottom - rect.top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
+        applying_ = false;
+        rememberNormal(window, false);
+    } else {
+        scaleChanged(window, scale);
     }
 }
 
@@ -336,7 +461,7 @@ void WindowPresentation::save(HWND window) const noexcept {
         const auto current = fullscreen_ ? std::optional{previousWindow_} : placement(window);
         if (current && validRect(current->rcNormalPosition)) {
             writePreferences(settingsFile_,
-                             {current->rcNormalPosition, windowedMaximized(window), fullscreen_});
+                             {current->rcNormalPosition, windowedMaximized(window), fullscreen_, normalSize_});
         }
     } catch (...) {
         // A failed preference write leaves the existing settings intact.

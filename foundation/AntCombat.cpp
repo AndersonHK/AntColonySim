@@ -66,6 +66,24 @@ const CombatState *AntCombat::state(CombatantId id) const noexcept {
     return found != states_.end() && found->id == id ? &*found : nullptr;
 }
 
+void AntCombat::discard(CombatantId id) noexcept {
+    const auto release = [id](CombatState &state) {
+        if (state.opponent == id) {
+            state.opponent.reset();
+            if (state.phase == CombatPhase::Fighting)
+                state.phase = CombatPhase::Idle;
+        }
+    };
+    std::erase_if(entries_, [id](const Entry &entry) { return entry.unit.id == id; });
+    std::erase_if(states_, [id](const CombatState &state) { return state.id == id; });
+    for (auto &entry : entries_)
+        release(entry.result);
+    for (auto &state : states_)
+        release(state);
+    for (auto &group : spatial_)
+        group.clear();
+}
+
 std::span<const CombatState> AntCombat::step(std::span<const Combatant> units, GameRandom &random) {
     next_.clear();
     next_.reserve(units.size());

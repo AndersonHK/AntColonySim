@@ -29,13 +29,18 @@ cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release
 cmake --build build/cmake --parallel
 ```
 
-For a source-only build, disable the host and importer. The `antcolonysim-core` test uses synthetic fixtures and opens no audio device. Set `ANTCOLONYSIM_TEST_DATA` to a privately prepared data directory to register `antcolonysim-external-data` as well.
+## Local checks before committing
+
+Run these checks from the repository root on the development machine. The headless build uses synthetic fixtures and opens no audio device. On Windows, use the VS 2022 x64 toolchain and add `-G "Visual Studio 17 2022" -A x64` to the configure command. Use the same checks on a local Linux or macOS host when validating that platform.
 
 ```sh
-cmake -S . -B build/check -DCMAKE_BUILD_TYPE=Release -DANTCOLONYSIM_BUILD_HOST=OFF -DANTCOLONYSIM_BUILD_IMPORTER=OFF
+cmake -S . -B build/check -DCMAKE_BUILD_TYPE=Release -DANTCOLONYSIM_BUILD_HOST=OFF -DANTCOLONYSIM_BUILD_IMPORTER=OFF -DBUILD_TESTING=ON
 cmake --build build/check --config Release --target AntColonySimCheck
-ctest --test-dir build/check -C Release --output-on-failure
+ctest --test-dir build/check -C Release --no-tests=error --output-on-failure
+python -B -m unittest discover -s tests -p "test_*.py"
 ```
+
+Use `py -3` or `python3` if that is your local Python launcher. For a change that affects gameplay or imported data, add `-DANTCOLONYSIM_TEST_DATA:PATH="<prepared data directory>"` when configuring. The same CTest command then runs the external-data suite as well.
 
 ## Host boundaries
 
@@ -49,4 +54,4 @@ The shared save codec and rotation logic call private Windows or POSIX filesyste
 
 Windows x64 Release was built with Visual Studio 2022 through CMake. Both the asset-free CTest and the external-data regression passed. The alternate SDL host presented indexed frames through the shared Vulkan path and also ran with the SDL software driver, including with the sound archive absent. Checks ran hidden and with audio offline.
 
-An earlier Ubuntu WSL1 check ran the asset-free and external-data regressions and matched the Windows import for the twelve files produced at that stage. The Linux SDL, Vulkan and audio sources passed syntax checks. See the portable core workflow for current build and test coverage. Linux GUI and macOS device behavior require separate runtime verification. [Portable core workflow](../.github/workflows/portable-core.yml)
+An earlier Ubuntu WSL1 check ran the asset-free and external-data regressions and matched the Windows import for the twelve files produced at that stage. The Linux SDL, Vulkan and audio sources passed syntax checks. Linux GUI and macOS device behavior require separate runtime verification.

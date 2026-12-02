@@ -67,6 +67,8 @@ class WindowApi:
         self.client_rect = bind("GetClientRect", wintypes.BOOL, hwnd, ctypes.POINTER(wintypes.RECT))
         self.window_rect = bind("GetWindowRect", wintypes.BOOL, hwnd, ctypes.POINTER(wintypes.RECT))
         self.window_style = bind("GetWindowLongW", wintypes.LONG, hwnd, ctypes.c_int)
+        self.set_window_pos = bind("SetWindowPos", wintypes.BOOL, hwnd, hwnd, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT)
         self.monitor_from_window = bind("MonitorFromWindow", wintypes.HANDLE, hwnd, wintypes.DWORD)
         self.monitor_info = bind("GetMonitorInfoW", wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(MonitorInfo))
         self.monitor_callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HANDLE, wintypes.HDC,
@@ -170,18 +172,36 @@ class WindowApi:
                                   info.work.left, info.work.top, info.work.right, info.work.bottom))
         return sorted(configuration)
 
-    def click(self, process, window, point, double=False):
+    def client_size(self, window):
+        rect = wintypes.RECT()
+        if not self.client_rect(window, ctypes.byref(rect)):
+            raise RuntimeError("Could not read candidate client size")
+        return rect.right - rect.left, rect.bottom - rect.top
+
+    def resize_client(self, process, window, width, height):
+        if not self.owned(process, window):
+            raise RuntimeError("Refusing to resize a window outside the candidate")
+        left, top, right, bottom = self.bounds(window)
+        client_width, client_height = self.client_size(window)
+        # SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE preserves focus and placement.
+        if not self.set_window_pos(window, None, 0, 0, width + right - left - client_width,
+                                   height + bottom - top - client_height, 0x0016):
+            raise RuntimeError("Could not resize the candidate client")
+
+    def click(self, process, window, point, double=False, frame=None):
         rect = wintypes.RECT()
         dpi = self.window_dpi(window)
         if not self.client_rect(window, ctypes.byref(rect)) or dpi == 0:
             raise RuntimeError("could not read candidate client size and DPI")
         width, height = rect.right - rect.left, rect.bottom - rect.top
-        scale = max(1, min(width // CANVAS_WIDTH, height // CANVAS_HEIGHT))
-        left = (width - CANVAS_WIDTH * scale) // 2
-        top = (height - CANVAS_HEIGHT * scale) // 2
         x, y = point
-        x = left + x * scale + scale // 2
-        y = top + y * scale + scale // 2
+        if frame and "frame_width" in frame:
+            x = int(frame["frame_left"]) + (2 * x + 1) * int(frame["frame_pixel_width"]) // (2 * int(frame["frame_width"]))
+            y = int(frame["frame_top"]) + (2 * y + 1) * int(frame["frame_pixel_height"]) // (2 * int(frame["frame_height"]))
+        else:
+            scale = max(1, min(width // CANVAS_WIDTH, height // CANVAS_HEIGHT))
+            x = (width - CANVAS_WIDTH * scale) // 2 + x * scale + scale // 2
+            y = (height - CANVAS_HEIGHT * scale) // 2 + y * scale + scale // 2
         if not (0 <= x < min(width, 32768) and 0 <= y < min(height, 32768)):
             raise RuntimeError(f"Test click falls outside {width}x{height} client at {dpi} DPI")
 
@@ -258,7 +278,7 @@ def isolated_directory(parent):
 
 
 def smoke(candidate, data, report, require_vulkan, require_audio, forage, verifier=None,
-          require_depth=False):
+          require_depth=False, responsive=False):
     api = WindowApi()
     display_before = api.display_configuration() if verifier else None
     foreground_before = api.foreground_window() if verifier else None
@@ -266,6 +286,9 @@ def smoke(candidate, data, report, require_vulkan, require_audio, forage, verifi
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = subprocess.SW_HIDE
     settings = report.parent / "settings"
+    if responsive:
+        settings.mkdir()
+        (settings / "display-scale.txt").write_text("125\n", encoding="ascii")
     command = [str(candidate), "--silent", "--settings-dir", str(settings), "--seed", str(FIXED_SEED), "--runtime-report", str(report)]
     if data is not None:
         command.extend(["--data", str(data)])
@@ -284,7 +307,26 @@ def smoke(candidate, data, report, require_vulkan, require_audio, forage, verifi
         return wait_for(process, seconds, description, lambda: predicate(state()))
 
     def click(x, y, double=False):
-        return api.click(process, window, (x,y), double)
+        return api.click(process, window, (x,y), double, state())
+
+    def resize(width, height):
+        metric = "presented" if state()["renderer"] == "Vulkan" else "software_frames"
+        previous = int(state()[metric])
+        api.resize_client(process, window, width, height)
+        def ready(snap):
+            if api.client_size(window) != (width, height) or int(snap[metric]) <= previous:
+                return False
+            shown_width, shown_height = int(snap["frame_pixel_width"]), int(snap["frame_pixel_height"])
+            source_width, source_height = int(snap["frame_width"]), int(snap["frame_height"])
+            if not (0 <= width - shown_width <= 4 and 0 <= height - shown_height <= 4):
+                return False
+            if abs(shown_width * source_height - shown_height * source_width) > max(source_width, source_height):
+                raise RuntimeError("The resized image stretched one axis")
+            return True
+        until(f"rendered {width}x{height} resize", ready)
+        snap = state()
+        print(f"Rendered {width}x{height} with logical frame {snap['frame_width']}x{snap['frame_height']} "
+              f"and local viewport {snap['view_width']}x{snap['view_height']} ({snap['renderer']}).")
 
     def world(x,y,double=False):
         snap=state()
@@ -301,6 +343,9 @@ def smoke(candidate, data, report, require_vulkan, require_audio, forage, verifi
         until("title goes straight to scenario chooser",lambda s:s["opening_scene"]=="2" and s["in_game"]=="0")
         click(370,165)
         until("Quick Game", lambda s:s["sessions"]=="1")
+        normal_size = api.client_size(window)
+        if responsive and normal_size != (800, 600):
+            raise RuntimeError(f"125% startup scale produced {normal_size} instead of 800x600")
         session_started = time.monotonic()
         snapshot = settings / "Saves" / "Autosave.ant"
         if verifier:
@@ -309,10 +354,16 @@ def smoke(candidate, data, report, require_vulkan, require_audio, forage, verifi
                 raise RuntimeError("The runtime report lacks the autosave counter")
             if initial["autosaves_written"] != "0" or snapshot.exists():
                 raise RuntimeError("A fresh session did not start with an empty autosave counter and directory")
+        if responsive:
+            resize(1440, 810)
         world(32,0)
         until("nest exit",lambda s:s["under"]=="0")
+        if responsive:
+            resize(480, 720)
         world(10,32)
         until("return down the hole",lambda s:s["under"]=="1")
+        if responsive:
+            resize(*normal_size)
         world(37,3,True)
         until("excavation",lambda s:int(s["dig_events"])>0)
         # Both diagram modes used to terminate the shipping executable on first paint.
@@ -370,7 +421,7 @@ def smoke(candidate, data, report, require_vulkan, require_audio, forage, verifi
             raise RuntimeError("Running executable identity differs from candidate on disk")
         if require_vulkan and (final["renderer"]!="Vulkan" or int(final["presented"])<2):
             raise RuntimeError(f"Vulkan check failed: {final}")
-        if require_depth and (final["renderer"]!="Vulkan" or final.get("depth_readback")!="2"):
+        if require_depth and (final["renderer"]!="Vulkan" or int(final.get("depth_readback", "0")) < 10):
             raise RuntimeError(f"Vulkan depth and cutout readback failed: {final}")
         if int(final["audio_device_opens"]) != 0:
             raise RuntimeError("A headless game attempted to open the system audio endpoint")
@@ -402,6 +453,129 @@ def smoke(candidate, data, report, require_vulkan, require_audio, forage, verifi
             process.wait(timeout=2)
 
 
+def smoke_scale_transition(candidate, data, directory):
+    api = WindowApi()
+    settings = directory / "settings"
+    settings.mkdir()
+    preference = settings / "display-scale.txt"
+    preference.write_text("200\n", encoding="ascii")
+    report = directory / "runtime.txt"
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = subprocess.SW_HIDE
+    command = [str(candidate), "--silent", "--settings-dir", str(settings),
+               "--runtime-report", str(report), "--seed", str(FIXED_SEED)]
+    if data is not None:
+        command += ["--data", str(data)]
+
+    def launch():
+        process = subprocess.Popen(command, cwd=candidate.parent, startupinfo=startup)
+        try:
+            window = wait_for(process, 8, "hidden scale-transition window", lambda: next(
+                (h for h, k, t in api.windows(process) if k == GAME_WINDOW_CLASS and t == GAME_WINDOW_TITLE), None))
+            return process, window
+        except (OSError, RuntimeError):
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            raise
+
+    def state(window):
+        result = ctypes.c_size_t()
+        if not api.send_timeout(window, SNAPSHOT_MESSAGE, 0, 0, 2, 2000, ctypes.byref(result)):
+            raise RuntimeError("The window did not answer the scale-transition probe")
+        if api.window_visible(window):
+            raise RuntimeError("A scale transition exposed the hidden window")
+        return dict(line.split("=", 1) for line in report.read_text(encoding="utf-8").splitlines())
+
+    def until(process, window, description, predicate):
+        return wait_for(process, 6, description, lambda: predicate(state(window)))
+
+    def change_scale(process, window, percent):
+        api.post(process, window, 0x0106, ord('o'), 1 << 29)  # WM_SYSCHAR, Alt+O
+        for key in (38, VK_RETURN):
+            api.key(process, window, key)
+        if percent == 400:
+            api.key(process, window, 35)  # End
+        else:
+            api.key(process, window, 36)  # Home
+            for _ in range(6):
+                api.key(process, window, 39)
+        api.key(process, window, VK_RETURN)
+        until(process, window, f"{percent}% selected", lambda _: preference.read_text().strip() == str(percent))
+
+    def wait_size(process, window, width, height):
+        return until(process, window, f"client {width}x{height}", lambda snap:
+                     snap["fullscreen"] == "0" and api.client_size(window) == (width, height))
+
+    def fitted_size(window, width, height):
+        work = api.monitor_details(api.monitor_from_window(window, 2)).work
+        left, top, right, bottom = api.bounds(window)
+        client_width, client_height = api.client_size(window)
+        available_width = work.right - work.left - (right - left - client_width)
+        available_height = work.bottom - work.top - (bottom - top - client_height)
+        if width <= available_width and height <= available_height:
+            return width, height
+        if width * available_height > height * available_width:
+            return available_width, height * available_width // width
+        return width * available_height // height, available_height
+
+    process, window = launch()
+    try:
+        until(process, window, "title", lambda s: s["opening_scene"] == "1")
+        api.key(process, window, VK_RETURN)
+        until(process, window, "chooser", lambda s: s["opening_scene"] == "2")
+        api.click(process, window, QUICK_POINT, False, state(window))
+        until(process, window, "Quick Game", lambda s: s["in_game"] == "1")
+        fresh = fitted_size(window, 1280, 960)
+        fresh_larger = fitted_size(window, 2560, 1920)
+        wait_size(process, window, *fresh)
+        api.toggle_fullscreen(process, window)
+        until(process, window, "fullscreen from the fresh window", lambda s: s["fullscreen"] == "1")
+        change_scale(process, window, 400)
+        api.toggle_fullscreen(process, window)
+        wait_size(process, window, *fresh_larger)
+        change_scale(process, window, 200)
+        wait_size(process, window, *fresh)
+        print(f"Fresh hidden client grew from {fresh[0]}x{fresh[1]} to {fresh_larger[0]}x{fresh_larger[1]}.")
+        api.resize_client(process, window, 643, 483)
+        wait_size(process, window, 643, 483)
+        larger = fitted_size(window, 1286, 966)
+        work = api.monitor_details(api.monitor_from_window(window, 2)).work
+        left, top, right, bottom = api.bounds(window)
+        if not api.owned(process, window) or not api.set_window_pos(
+                window, None, work.right - (right - left), work.bottom - (bottom - top), 0, 0, 0x0015):
+            raise RuntimeError("Could not move the custom test window to the work-area edge")
+        api.toggle_fullscreen(process, window)
+        until(process, window, "fullscreen at 200%", lambda s: s["fullscreen"] == "1")
+        change_scale(process, window, 400)
+        api.toggle_fullscreen(process, window)
+        wait_size(process, window, *larger)
+        left, top, right, bottom = api.bounds(window)
+        if left < work.left or top < work.top or right > work.right or bottom > work.bottom:
+            raise RuntimeError("The grown window escaped the work area")
+        change_scale(process, window, 200)
+        wait_size(process, window, 643, 483)
+        api.toggle_fullscreen(process, window)
+        until(process, window, "fullscreen again", lambda s: s["fullscreen"] == "1")
+        change_scale(process, window, 400)
+        api.post(process, window, WM_CLOSE)
+        if process.wait(timeout=4):
+            raise RuntimeError("The fullscreen scale test did not close cleanly")
+        process, window = launch()
+        until(process, window, "fullscreen after restart", lambda s: s["fullscreen"] == "1")
+        api.toggle_fullscreen(process, window)
+        wait_size(process, window, *larger)
+        print(f"Hidden fullscreen 200% to 400% restored 643x483 as {larger[0]}x{larger[1]}, including after restart.")
+        api.post(process, window, WM_CLOSE)
+        if process.wait(timeout=4):
+            raise RuntimeError("The restored scale test did not close cleanly")
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path, help="native Windows candidate EXE")
@@ -409,6 +583,8 @@ def main():
     parser.add_argument("--require-vulkan", action="store_true", help="require native Vulkan windowed presentation")
     parser.add_argument("--require-depth", action="store_true", help="check ordered and reversed Vulkan depth readback")
     parser.add_argument("--require-audio", action="store_true", help="require silent PCM submissions on all three independent channels")
+    parser.add_argument("--responsive", action="store_true", help="verify hidden wide and narrow gameplay presentation and clicks")
+    parser.add_argument("--scale-transition", action="store_true", help="verify fullscreen scale changes and restart")
     parser.add_argument("--forage", action="store_true", help="also wait for an autonomous food and brood cycle in both colonies")
     parser.add_argument("--autosave", action="store_true", help="wait two real minutes for autosave and verify direct restore")
     parser.add_argument("--save-verifier", type=Path, help="AntColonySimCheck.exe path for --autosave")
@@ -432,8 +608,11 @@ def main():
             if not verifier.is_file() or verifier.suffix.casefold() != ".exe":
                 raise ValueError("the save verifier must be a Windows executable file")
         with isolated_directory(args.scratch_dir) as directory:
-            smoke(candidate, data, directory / "runtime.txt", args.require_vulkan,
-                  args.require_audio, args.forage, verifier, args.require_depth)
+            if args.scale_transition:
+                smoke_scale_transition(candidate, data, directory)
+            else:
+                smoke(candidate, data, directory / "runtime.txt", args.require_vulkan,
+                      args.require_audio, args.forage, verifier, args.require_depth, args.responsive)
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"smoke_window: {exc}", file=sys.stderr)
         return 1

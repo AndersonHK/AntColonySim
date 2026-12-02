@@ -211,6 +211,81 @@ void checkDefaultViewport(const Resources &resources) {
             "Returning to the black nest did not reach the expected landing and render it");
 }
 
+void checkResponsiveViewport(const Resources &resources) {
+    QuickGame game(resources, testSeed, GameMode::Experimental);
+    GameDesktop desktop(resources, 30);
+    desktop.begin(game);
+    const auto classic = desktop.viewBounds();
+    desktop.resize(1440, 768);
+    game.showPlane(false, Side::Black);
+    desktop.observe(game);
+    const auto [left, top, right, bottom] = desktop.viewBounds();
+    require(game.viewColumns() > 40 && game.viewRows() > 30 &&
+                game.viewColumns() * 16 == right - left && game.viewRows() * 16 == bottom - top,
+            "A wide desktop did not expose more native-size map tiles");
+
+    game.pan(std::numeric_limits<int>::max(), std::numeric_limits<int>::max());
+    const auto [worldLeft, worldTop] = game.viewOrigin();
+    require(worldLeft + game.viewColumns() == SurfaceWorld::width &&
+                worldTop + game.viewRows() == SurfaceWorld::height,
+            "The enlarged camera lost the right or bottom map edge");
+    const auto snapshot = desktop.snapshot(game);
+    const auto layers = snapshot.view();
+    Frame pixels(layers.ui.size(), 0xfefefefeU);
+    composeIndexedFrame(layers, pixels);
+    const auto shown = static_cast<std::size_t>(top + 9) * 1440 + left + 800;
+    require(layers.valid() && layers.frameWidth == 1440 && layers.frameHeight == 768 &&
+                layers.ui[shown] == layers.worldIndex && pixels[shown] == layers.world[9 * 1440 + 800] &&
+                std::ranges::all_of(pixels, [](auto pixel) { return pixel <= 0xffffffU; }),
+            "Wide composition changed tile scale, stride or desktop coverage");
+
+    game.setExperimentalTool(ExperimentalTool::Food);
+    bool painted = false;
+    for (int col = 42; col < game.viewColumns() - 1 && !painted; ++col) {
+        const int x = worldLeft + col;
+        const int y = worldTop + 2;
+        if (game.groundAt(x, y) < 16 && !game.lifeAt(x, y)) {
+            click(desktop, game, left + col * 16 + 8, top + 2 * 16 + 8);
+            painted = game.groundAt(x, y) == 0x48;
+        }
+    }
+    require(painted, "Pointer on a world tile past the classic desktop edge missed its map cell");
+
+    const auto stock = windowBounds(resources, 0);
+    click(desktop, game, stock.right() + (1440 - Opening::width) - archiveCloseInset,
+          stock.top() + 8);
+    desktop.observe(game);
+    const auto maximized = desktop.viewBounds();
+    require(maximized[2] > right && maximized[3] > bottom && game.viewColumns() > (right - left) / 16,
+            "Maximizing Local View did not use the enlarged desktop work area");
+    click(desktop, game, 1440 - archiveCloseInset, 25);
+    desktop.observe(game);
+    require(desktop.viewBounds() == std::array{left, top, right, bottom},
+            "Restoring Local View on a wide desktop lost the responsive layout");
+
+    game.showPlane(true, Side::Red);
+    desktop.observe(game);
+    require(game.viewColumns() == Nest::width && game.viewOrigin()[0] == 0,
+            "Camera overflowed the narrower underground plane");
+
+    desktop.resize(320, 240);
+    desktop.observe(game);
+    const auto compact = desktop.layers(game);
+    require(compact.valid() && compact.frameWidth == 320 && compact.frameHeight == 240 &&
+                game.viewColumns() < 22 && game.viewRows() < 20,
+            "Compact desktop did not shrink its tile and composite extents");
+    desktop.resize(420, 992);
+    desktop.observe(game);
+    const auto portrait = desktop.layers(game);
+    require(portrait.valid() && portrait.frameWidth == 420 && portrait.frameHeight == 992 &&
+                game.viewRows() > 45 && game.viewColumns() <= 22,
+            "Portrait desktop did not extend the map vertically without stretching it");
+    desktop.resize(640, 480);
+    desktop.observe(game);
+    require(desktop.viewBounds() == classic && game.viewColumns() == 22 && game.viewRows() == 20,
+            "Returning to the classic desktop did not restore original Local View geometry");
+}
+
 void checkWindowCommands(const Resources &resources) {
     QuickGame game(resources, testSeed);
     GameDesktop desktop(resources, 30);
@@ -447,6 +522,106 @@ void checkOpeningControls(const Resources &resources) {
     require(desktop.openingKey(0x77) && desktop.openingKey(39),
             "Returning to the chooser did not retain the shared volume control");
     requireEvent(desktop, DesktopAction::Volume, 74);
+}
+
+void checkDisplayScaleControls(const Resources &resources) {
+    using Phase = DesktopPointerPhase;
+    constexpr int scaleMenuRow = 8;
+    constexpr int scaleMenuY = 25 + scaleMenuRow * 15;
+    GameDesktop desktop(resources, 30);
+    desktop.setSystemDisplayScale(150);
+    const auto drawOpening = [&] {
+        Frame frame(QuickGame::width * QuickGame::height, 0x123456U);
+        desktop.renderOpening(frame);
+        return frame;
+    };
+    const auto opening = drawOpening();
+    const auto openScaleWithKeys = [&] {
+        require(desktop.openMenu(L'O') && desktop.openingKey(38) && desktop.openingKey(13) &&
+                    drawOpening() != opening && !desktop.takeEvent(),
+                "Opening Options did not expose Display Scale to the keyboard");
+    };
+    openScaleWithKeys();
+    require(desktop.openingKey(36) && desktop.openingKey(39) && desktop.openingKey(39) &&
+                desktop.openingKey(39) && desktop.openingKey(13),
+            "Display Scale did not accept keyboard selection in the chooser");
+    requireEvent(desktop, DesktopAction::DisplayScale, 125);
+    require(desktop.displayScalePercent() == 125 && drawOpening() == opening,
+            "The chosen scale did not restore the chooser after keyboard selection");
+
+    openScaleWithKeys();
+    require(desktop.openingKey(35) && desktop.openingKey(27) && !desktop.takeEvent() &&
+                desktop.displayScalePercent() == 125 && drawOpening() == opening,
+            "Canceling the chooser's scale dialog changed the selected preference");
+
+    require(desktop.openingPointer(Phase::Down, optionsMenu, menuBarY) &&
+                desktop.openingPointer(Phase::Up, optionsMenu, scaleMenuY) &&
+                drawOpening() != opening && !desktop.takeEvent(),
+            "Opening Options did not expose Display Scale to the pointer");
+    require(desktop.openingPointer(Phase::Down, 320, 265),
+            "The chooser scale dialog did not accept a button click");
+    static_cast<void>(desktop.openingPointer(Phase::Up, 320, 265));
+    requireEvent(desktop, DesktopAction::DisplayScale, 300);
+    require(desktop.displayScalePercent() == 300 && drawOpening() == opening,
+            "The chooser did not keep the scale picked with the mouse");
+
+    QuickGame game(resources, testSeed);
+    desktop.begin(game);
+    const auto originalActions = game.actionCount();
+    require(desktop.displayScalePercent() == 300, "Starting a game lost the chosen display scale");
+    const auto play = draw(desktop, game);
+    menu(desktop, game, optionsMenu, scaleMenuRow);
+    require(draw(desktop, game) != play && !desktop.takeEvent(),
+            "Gameplay Options did not show Display Scale before applying a choice");
+    click(desktop, game, 320, 185);
+    requireEvent(desktop, DesktopAction::DisplayScale, 0);
+    require(desktop.displayScalePercent() == 0 && draw(desktop, game) == play,
+            "Clicking System did not return the game to its normal view");
+
+    require(desktop.openMenu(L'O') && desktop.key(game, 38) && desktop.key(game, 13) &&
+                desktop.key(game, 35) && desktop.key(game, 37) && desktop.key(game, 13),
+            "Gameplay Options did not support a keyboard scale selection");
+    requireEvent(desktop, DesktopAction::DisplayScale, 300);
+    require(desktop.displayScalePercent() == 300, "The gameplay scale selection did not persist");
+
+    menu(desktop, game, optionsMenu, scaleMenuRow);
+    require(draw(desktop, game) != play && desktop.key(game, 36),
+            "The gameplay scale dialog did not accept focus movement before canceling");
+    click(desktop, game, 425, 160);
+    require(!desktop.takeEvent() && desktop.displayScalePercent() == 300 &&
+                draw(desktop, game) == play && game.actionCount() == originalActions,
+            "Closing the scale dialog changed the scale or let input reach the game");
+
+    menu(desktop, game, optionsMenu, scaleMenuRow);
+    require(desktop.key(game, 35), "Display Scale did not focus the last choice before resizing");
+    desktop.resize(320, 240);
+    desktop.observe(game);
+    const auto compactFrame = [&] {
+        Frame frame(static_cast<std::size_t>(desktop.width()) * desktop.height());
+        desktop.render(game, frame);
+        return frame;
+    };
+    const auto previousSystem = compactFrame();
+    desktop.setSystemDisplayScale(200);
+    require(compactFrame() != previousSystem && desktop.displayScalePercent() == 300 &&
+                !desktop.takeEvent(),
+            "An open compact dialog did not refresh the System label independently of the choice");
+    require(desktop.key(game, 13), "The resized display scale dialog lost keyboard focus");
+    requireEvent(desktop, DesktopAction::DisplayScale, 400);
+
+    struct CompactChoice { int x, y, percent; };
+    constexpr std::array compactChoices{
+        CompactChoice{160, 66, 0}, CompactChoice{90, 93, 75}, CompactChoice{160, 93, 100},
+        CompactChoice{230, 93, 125}, CompactChoice{90, 119, 150}, CompactChoice{160, 119, 175},
+        CompactChoice{230, 119, 200}, CompactChoice{90, 145, 250}, CompactChoice{160, 145, 300},
+        CompactChoice{230, 145, 400},
+    };
+    for (const auto [x, y, percent] : compactChoices) {
+        menu(desktop, game, optionsMenu, scaleMenuRow);
+        click(desktop, game, x, y);
+        requireEvent(desktop, DesktopAction::DisplayScale, static_cast<unsigned>(percent));
+    }
+    require(game.actionCount() == originalActions, "Compact Display Scale sent input to the simulation");
 }
 
 void checkAboutCredits(const Resources &resources) {
@@ -879,6 +1054,7 @@ void checkStateSave(const Resources &resources) {
 void checkDesktop(const antcolonysim::Resources &resources) {
     checkWindowAnchorDecoding();
     checkDefaultViewport(resources);
+    checkResponsiveViewport(resources);
     checkWindowCommands(resources);
     {
         QuickGame editor(resources, testSeed, GameMode::Experimental);
@@ -938,6 +1114,7 @@ void checkDesktop(const antcolonysim::Resources &resources) {
     checkNestedHitsAndDrag(resources);
     checkClockAndVolume(resources);
     checkOpeningControls(resources);
+    checkDisplayScaleControls(resources);
     checkArchiveTitles(resources);
     checkAboutCredits(resources);
     checkStatusAndInfo(resources);

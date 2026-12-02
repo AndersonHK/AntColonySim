@@ -1,5 +1,5 @@
 #pragma once
-#include "Opening.h"
+#include "IndexedCompositeFrame.h"
 
 #include "../foundation/Resources.h"
 
@@ -90,10 +90,19 @@ constexpr Rect screen{{0, 0, Opening::width, Opening::height}};
 
 class Canvas {
   public:
-    explicit Canvas(Byte background) : pixels_(pixelCount, background) {}
+    explicit Canvas(Byte background, int width = Opening::width, int height = Opening::height)
+        : width_(width), height_(height),
+          pixels_(IndexedCompositeFrame::pixelsFor(width, height), background) {
+        if (pixels_.empty())
+            throw std::invalid_argument("Invalid indexed canvas dimensions.");
+    }
+
+    [[nodiscard]] int width() const noexcept { return width_; }
+    [[nodiscard]] int height() const noexcept { return height_; }
+    [[nodiscard]] Rect bounds() const noexcept { return {{0, 0, width_, height_}}; }
 
     void fill(Rect rectangle, Byte color, Byte alternate) {
-        rectangle = intersect(rectangle, screen);
+        rectangle = intersect(rectangle, bounds());
         for (int y = rectangle.top(); y < rectangle.bottom(); ++y) {
             for (int x = rectangle.left(); x < rectangle.right(); ++x) {
                 pixels_[pixelOffset(x, y)] = ((x ^ y) & 1) == 0 ? color : alternate;
@@ -102,7 +111,7 @@ class Canvas {
     }
 
     void fill(Rect rectangle, Byte color) {
-        rectangle = intersect(rectangle, screen);
+        rectangle = intersect(rectangle, bounds());
         if (rectangle.left() >= rectangle.right())
             return;
         for (int y = rectangle.top(); y < rectangle.bottom(); ++y) {
@@ -118,9 +127,11 @@ class Canvas {
         fill({{r.right() - width, r.top(), r.right(), r.bottom()}}, color);
     }
 
-    void picture(const IndexedPicture &image, int x, int y, Rect clip = screen) {
+    void picture(const IndexedPicture &image, int x, int y) { picture(image, x, y, bounds()); }
+
+    void picture(const IndexedPicture &image, int x, int y, Rect clip) {
         const Rect bounds =
-            intersect({{x, y, x + image.width, y + image.height}}, intersect(clip, screen));
+            intersect({{x, y, x + image.width, y + image.height}}, intersect(clip, this->bounds()));
         for (int row = bounds.top(); row < bounds.bottom(); ++row) {
             for (int column = bounds.left(); column < bounds.right(); ++column) {
                 const auto source =
@@ -134,7 +145,7 @@ class Canvas {
     }
 
     void pixel(int x, int y, Byte color) {
-        if (screen.contains(x, y)) {
+        if (bounds().contains(x, y)) {
             pixels_[pixelOffset(x, y)] = color;
         }
     }
@@ -147,6 +158,10 @@ class Canvas {
     }
 
   private:
+    std::size_t pixelOffset(int x, int y) const noexcept {
+        return static_cast<std::size_t>(y) * width_ + static_cast<std::size_t>(x);
+    }
+    int width_, height_;
     std::vector<Byte> pixels_;
 };
 
@@ -196,9 +211,14 @@ class BitmapFont {
     }
 
     void draw(Canvas &canvas, int x, int y, std::string_view text, Byte foreground,
-              std::optional<Byte> background, Rect clip = screen) const {
+              std::optional<Byte> background) const {
+        draw(canvas, x, y, text, foreground, background, canvas.bounds());
+    }
+
+    void draw(Canvas &canvas, int x, int y, std::string_view text, Byte foreground,
+              std::optional<Byte> background, Rect clip) const {
         const int right = x + width(text);
-        clip = intersect(clip, screen);
+        clip = intersect(clip, canvas.bounds());
         if (background)
             canvas.fill(intersect({{x, y, right, y + height_}}, clip), *background);
         for (const char character : text) {

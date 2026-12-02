@@ -5,6 +5,8 @@ layout(push_constant) uniform Placement {
     int worldTop;
     uint worldIndex;
     uint alpha;
+    uint width;
+    uint height;
     uint reverseOrder;
 } placement;
 

@@ -2,6 +2,8 @@
 
 #include <Windows.h>
 
+#include "Display.h"
+
 #include <filesystem>
 
 namespace antcolonysim {
@@ -12,14 +14,15 @@ class WindowPresentation {
   public:
     explicit WindowPresentation(const std::filesystem::path &settingsDirectory = {}) noexcept;
 
-    void show(HWND window, int command) noexcept;
+    void show(HWND window, int command, int scale = 100) noexcept;
     [[nodiscard]] bool toggleFullscreen(HWND window) noexcept;
     [[nodiscard]] bool fullscreen() const noexcept {
         return fullscreen_;
     }
     [[nodiscard]] bool windowedMaximized(HWND window) const noexcept;
     void resized(HWND window) noexcept;
-    void dpiChanged(HWND window, const RECT &suggested) noexcept;
+    void scaleChanged(HWND window, int scale) noexcept;
+    void dpiChanged(HWND window, const RECT &suggested, int scale) noexcept;
     void displayChanged(HWND window) noexcept;
     void save(HWND window) const noexcept;
 
@@ -30,10 +33,16 @@ class WindowPresentation {
   private:
     [[nodiscard]] bool enter(HWND window, const WINDOWPLACEMENT &previous) noexcept;
     [[nodiscard]] bool leave(HWND window) noexcept;
+    void rememberNormal(HWND window, bool userResize) noexcept;
+    void sizeNormal(HWND window, WINDOWPLACEMENT &placement, bool screenCoordinates = false) const noexcept;
 
     std::filesystem::path settingsFile_;
     std::filesystem::path legacySettingsFile_;
     WINDOWPLACEMENT previousWindow_{};
+    WindowedExtent normalSize_{};
+    std::pair<int, int> lastNormalPixels_{};
+    int scale_ = 100;
+    UINT dpi_ = 96;
     DWORD windowedStyle_{};
     bool fullscreen_{};
     bool applying_{};

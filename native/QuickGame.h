@@ -68,6 +68,8 @@ class QuickGame {
     void showPlane(bool underground, Nest::Colony colony);
     void centerAt(int x, int y);
     void setViewport(int columns, int rows);
+    [[nodiscard]] int viewColumns() const noexcept { return view_.columns(); }
+    [[nodiscard]] int viewRows() const noexcept { return view_.rows(); }
     void setTracking(bool enabled) {
         view_.setTracking(enabled);
     }
@@ -111,6 +113,10 @@ class QuickGame {
     bool startBrood();
     bool mate();
     void setAutomaticPlacement(bool enabled);
+    void setAutomaticMating(bool enabled);
+    [[nodiscard]] bool automaticMating() const noexcept {
+        return automaticMating_;
+    }
     bool placeQueen(int x, int y);
     bool transferPatch(int x, int y);
     void setExperimentalTool(ExperimentalTool tool) noexcept {
@@ -156,6 +162,9 @@ class QuickGame {
     Nest::StepResult update(std::chrono::milliseconds delta, bool stopAtPlayerEvent = false);
     void render(std::span<std::uint32_t> frame, int yellowEggStage = -1, int scentLayer = -1,
                 const YellowPose *pose = nullptr, bool firstBrood = false) const;
+    void renderViewport(std::span<std::uint32_t> frame, int frameWidth, int frameHeight,
+                        int yellowEggStage, int scentLayer, const YellowPose *pose,
+                        bool firstBrood) const;
     static constexpr int width = LocalView::width, height = LocalView::height;
 
   private:
@@ -174,6 +183,7 @@ class QuickGame {
     std::unique_ptr<Patch> patch_;
     SimulationClock clock_;
     std::uint64_t actions_{};
+    bool automaticMating_{};
     std::optional<BroodStartedEvent> broodStarted_;
     std::unique_ptr<DosSimSave> imported_; // Retain fields owned only by the DOS edition.
     std::unique_ptr<LocalWorldRenderer> worldRenderer_;
@@ -181,7 +191,6 @@ class QuickGame {
     bool dropAlarm_{};
     [[nodiscard]] bool viewingAnt(const Nest::Ant &ant) const noexcept;
     void centerOnAnt();
-    void keepAntVisible();
     bool experiment(GridPoint at, bool alternate, bool below, Nest::Colony side,
                     ExperimentalTool tool);
     SessionActionResult apply(const WorldOrder &order);

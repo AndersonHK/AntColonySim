@@ -45,6 +45,8 @@ struct WindowSpec {
     bool resizable = false;
     WindowControlSize resizeGripSize{16, 16};
     WindowControlSize minimumResizeSize{};
+    bool keepInsideDesktop = false;
+    bool growWithDesktop = false;
 };
 
 struct WindowState : WindowSpec {
@@ -52,7 +54,9 @@ struct WindowState : WindowSpec {
 
   private:
     friend class WindowStack;
-    WindowRect restoreBounds_;
+    WindowRect preferredBounds_;
+    WindowRect normalBounds_;
+    bool manuallyPlaced_ = false;
 };
 
 struct WindowChrome {
@@ -85,6 +89,7 @@ class WindowStack {
     bool lower(WindowId id) noexcept;
     bool setModal(WindowId id, bool modal) noexcept;
     bool toggleMaximize(WindowId id) noexcept;
+    void resizeDesktop(WindowRect desktop) noexcept;
 
     // Back to front. Hidden windows remain in the stack and are skipped by input.
     // This span and lookup pointers are usable until the next stack mutation.
@@ -115,6 +120,7 @@ class WindowStack {
     };
 
     WindowRect desktop_;
+    WindowRect originalDesktop_;
     int titleHeight_;
     int buttonWidth_;
     int minTitleVisible_;
@@ -123,6 +129,7 @@ class WindowStack {
 
     [[nodiscard]] Iterator find(WindowId id) noexcept;
     [[nodiscard]] const WindowState *frontModal() const noexcept;
+    [[nodiscard]] WindowRect fit(const WindowState &window) const noexcept;
     [[nodiscard]] WindowRect constrain(const WindowState &window, std::int64_t x,
                                        std::int64_t y) const noexcept;
     [[nodiscard]] WindowRect resize(const WindowState &window, WindowRect start, std::int64_t dx,

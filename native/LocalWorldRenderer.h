@@ -14,8 +14,9 @@ class LocalWorldRenderer {
   public:
     LocalWorldRenderer(const Resources &resources, bool preloadHouse);
     void setHouse(bool house);
-    void render(const QuickGame &game, std::span<std::uint32_t> frame, int columns, int rows,
-                int yellowEggStage, int scentLayer, const YellowPose *pose, bool firstBrood) const;
+    void render(const QuickGame &game, std::span<std::uint32_t> frame, int width, int height,
+                int columns, int rows, int yellowEggStage, int scentLayer, const YellowPose *pose,
+                bool firstBrood) const;
 
   private:
     const Tiles &activeTiles() const;

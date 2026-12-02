@@ -247,6 +247,8 @@ void ColonySimulation::readDos(const DosSimSave &save) {
 
     for (auto &group : colonies_) {
         group.ants.clear();
+        group.queenCourier.reset();
+        group.nextQueenCourier = 0;
         group.brood.clear();
         group.census = {};
         group.census.queenAlive = false;
@@ -321,8 +323,8 @@ void ColonySimulation::readDos(const DosSimSave &save) {
                 // There is no native equivalent of the special DOS red-nest stay order.
                 const bool advancing = record.mode == DosMode::Raid && !ant.carrying;
                 ant.raid = advancing ? RaidPhase::Advancing : RaidPhase::Returning;
-            } else if (!inside && side == Side::Red && record.mode == DosMode::Raid &&
-                     (caste == 0x10 || caste == 0x30)) {
+            } else if (!inside && record.mode == DosMode::Raid &&
+                     (caste == 0x30 || (side == Side::Red && caste == 0x10))) {
                 ant.raid = RaidPhase::Advancing;
                 ant.raidWindow = 1;
             } else if (inside && record.mode == DosMode::NurseOrHeadHome) {
@@ -366,7 +368,7 @@ void ColonySimulation::readDos(const DosSimSave &save) {
                         {segment->at, i + 1, segment->type, static_cast<int>(segment->mode),
                          segment->status});
         }
-        group.census.health = std::clamp(save.get(healthFields[i]), 0, 100);
+        setQueenReserve(group, std::clamp(save.get(healthFields[i]), 0, 100) * queenUnit);
         const std::uint64_t casualties = std::uint64_t{nonnegative(save, killedFields[i])} +
                                          nonnegative(save, eatenFields[i]) +
                                          nonnegative(save, expiredFields[i]);
@@ -399,6 +401,7 @@ void ColonySimulation::readDos(const DosSimSave &save) {
     redStrategy_ = std::clamp(save.get("StrategicModeR"), 0, 5);
     attackTurns_ = redStrategy_ == 0 ? 1 : 0;
     raidWindow_ = 1;
+    refreshBlackRaidRoute_ = 0;
     playerFoodScent_ = 0;
     taskWeights_ = readWeights(save, "modeLevels", taskWeights_);
     casteWeights_ = readWeights(save, "casteLevels", casteWeights_);

@@ -8,7 +8,8 @@ namespace antcolonysim {
 // Layout of the legacy picture-and-text archive window.
 struct EventPictures::PictureTextLayout {
     PictureTextLayout(const Resources &resources, const IndexedPicture &picture,
-                      const std::vector<std::string> &lines, const ui::BitmapFont &font);
+                      const std::vector<std::string> &lines, const ui::BitmapFont &font,
+                      int width, int height);
     void draw(ui::Canvas &canvas, const Resources &resources, const ui::BitmapFont &font,
               const ui::BitmapFont &buttonFont) const;
 
@@ -24,12 +25,15 @@ struct EventPictures::PictureTextLayout {
     ui::WindowColor textColor{};
     ui::Rect clip{};
     GridPoint pictureOrigin{};
+    int width, height;
 };
 
 inline EventPictures::PictureTextLayout::PictureTextLayout(const Resources &resources,
                                                            const IndexedPicture &picture,
                                                            const std::vector<std::string> &lines,
-                                                           const ui::BitmapFont &font) {
+                                                           const ui::BitmapFont &font, int canvasWidth,
+                                                           int canvasHeight)
+    : width(canvasWidth), height(canvasHeight) {
     // The archive window expands the content box with its frame and button.
     // The caption column determines the width; a wider illustration may reach
     // beyond that column and is clipped to the archive's picture area.
@@ -47,9 +51,9 @@ inline EventPictures::PictureTextLayout::PictureTextLayout(const Resources &reso
         return std::pair{start, start + extent};
     };
     const auto [left, right] =
-        centeredExtent(ui::screen.right(), std::int64_t{column} + gutter, 10);
+        centeredExtent(width, std::int64_t{column} + gutter, 10);
     const auto [top, bottom] =
-        centeredExtent(ui::screen.bottom(),
+        centeredExtent(height,
                        std::int64_t{picture.height} + afterPicture + gutter +
                            static_cast<std::int64_t>(captions.size()) * font.height(),
                        8);

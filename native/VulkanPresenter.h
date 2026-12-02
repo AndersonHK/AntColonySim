@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Display.h"
 #include "VulkanSurface.h"
 
 #include <cstdint>
@@ -23,10 +24,9 @@ public:
 
     // The host thread samples its drawable and replaces the pending frame. The
     // render thread owns any frame already in progress.
-    void submit(std::span<const std::uint32_t> pixels, int x, int y, int scale, bool maximized,
-                bool fullscreen);
-    void submit(IndexedFrameSnapshot frame, int x, int y, int scale, bool maximized,
-                bool fullscreen);
+    void submit(std::span<const std::uint32_t> pixels, int sourceWidth, int sourceHeight,
+                FramePlacement placement, bool maximized, bool fullscreen);
+    void submit(IndexedFrameSnapshot frame, FramePlacement placement, bool maximized, bool fullscreen);
     void invalidate();
     void finish() noexcept;
     [[nodiscard]] VulkanPresentation takePresentation();

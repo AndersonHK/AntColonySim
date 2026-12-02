@@ -104,7 +104,13 @@ set(audio_sources native/Audio.cpp native/AudioCueQueue.cpp native/GameAudio.cpp
 
 add_library(antcolonysim_core STATIC ${foundation_sources} ${scene_sources} ${platform_sources}
             platform/UserProfilePaths.cpp)
-target_include_directories(antcolonysim_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" foundation native)
+if(MSVC)
+    target_include_directories(antcolonysim_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+else()
+    # On case-insensitive filesystems, the root VERSION file can shadow libc++ <version>.
+    target_compile_options(antcolonysim_core PUBLIC "-iquote${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
+target_include_directories(antcolonysim_core PUBLIC foundation native)
 antcolonysim_compile(antcolonysim_core)
 if(WIN32)
     target_link_libraries(antcolonysim_core PUBLIC shell32 ole32 uuid)

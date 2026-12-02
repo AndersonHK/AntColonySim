@@ -4,6 +4,7 @@
 #include <windowsx.h>
 #include <shellapi.h>
 #include "Display.h"
+#include "DisplayScaleSettings.h"
 #include "BuildIdentity.h"
 #include "foundation/PatchSeeds.h"
 #include "GameDesktop.h"
@@ -96,9 +97,12 @@ class GameWindow {
     GameWindow(const LaunchOptions &options, AudioOutput output)
         : interactiveAudio_(output == AudioOutput::DefaultDevice), resources_(options.data),
           opening_(resources_), audio_(resources_, output), settings_(options.settingsDirectory),
-          presentation_(options.settingsDirectory), volume_(settings_.loadVolumePercent()),
+          presentation_(options.settingsDirectory), displaySettings_(options.settingsDirectory),
+          persistDisplay_(interactiveAudio_ || !options.settingsDirectory.empty()),
+          volume_(settings_.loadVolumePercent()),
           desktop_(resources_, volume_), reportPath_(options.runtimeReport),
           pixels_(Opening::width * Opening::height), seed_(options.seed) {
+        desktop_.setDisplayScalePercent(displaySettings_.load());
         if (const auto dir = settings_.directory(); !dir.empty())
             autosaves_.emplace(dir / L"Saves");
         if (options.settingsDirectory.empty()) {
@@ -132,7 +136,7 @@ class GameWindow {
         previous_ = Clock::now();
     }
     void show(HWND hwnd, int command) noexcept {
-        presentation_.show(hwnd, command);
+        presentation_.show(hwnd, command, displayPercent(GetDpiForWindow(hwnd)));
     }
     void writeRuntimeReport(const std::filesystem::path &path) const {
         if (path.empty())
@@ -165,6 +169,11 @@ class GameWindow {
                << "\nred_eggs_laid=" << red.laid << "\n";
         report << "in_game=" << static_cast<bool>(session_) << "\n";
         report << "opening_scene=" << static_cast<int>(opening_.scene()) << "\n";
+        report << "frame_width=" << lastLayout_.width << "\nframe_height=" << lastLayout_.height
+               << "\nframe_left=" << lastLayout_.target.left << "\nframe_top=" << lastLayout_.target.top
+               << "\nframe_pixel_width=" << lastLayout_.target.width
+               << "\nframe_pixel_height=" << lastLayout_.target.height
+               << "\nsoftware_frames=" << softwareFrames_ << '\n';
         report << "audio_device_opens=" << audio_.player().deviceOpenAttempts() << "\n";
         for (const auto [channel, key] :
              {std::pair{AudioChannel::Music, "music"}, std::pair{AudioChannel::Ambient, "ambient"},
@@ -183,6 +192,7 @@ class GameWindow {
                    << "\nview_under=" << session_->underground() << "\ncarrying=" << a.carryingFood
                    << "\nant_x=" << a.x << "\nant_y=" << a.y << "\nleft=" << o[0]
                    << "\ntop=" << o[1] << "\nview_x=" << v[0] << "\nview_y=" << v[1]
+                   << "\nview_width=" << v[2] - v[0] << "\nview_height=" << v[3] - v[1]
                    << "\nspeed=" << desktop_.speedFactor() << "\nblack_eaten=" << black.eaten
                    << "\nred_eaten=" << red.eaten << "\nblack_hatched=" << black.hatched
                    << "\nred_hatched=" << red.hatched << '\n';
@@ -207,9 +217,10 @@ class GameWindow {
         }
         return DefWindowProcW(hwnd, message, w, l);
     }
-    static RECT windowSize(UINT dpi) {
-        const int factor = pixelScale(dpi);
-        RECT rect{0, 0, Opening::width * factor, Opening::height * factor};
+    RECT windowSize(UINT dpi) const {
+        const int percent = displayPercent(dpi);
+        RECT rect{0, 0, scaledDisplayLength(Opening::width, percent),
+                       scaledDisplayLength(Opening::height, percent)};
         if (!AdjustWindowRectExForDpi(&rect, style, FALSE, 0, dpi))
             throw std::runtime_error("Unable to size the game window.");
         return rect;
@@ -279,6 +290,8 @@ class GameWindow {
         }
     }
     WindowPresentation presentation_;
+    DisplayScaleSettings displaySettings_;
+    bool persistDisplay_;
     unsigned volume_;
     GameDesktop desktop_;
     std::filesystem::path reportPath_;
@@ -294,6 +307,9 @@ class GameWindow {
     ColonyCensus lastBlack_{}, lastRed_{};
     std::vector<std::uint32_t> pixels_;
     BITMAPINFO bitmap_{};
+    DisplayLayout lastLayout_{};
+    NearestDisplayBuffer nearestPixels_;
+    std::uint64_t softwareFrames_{};
     Clock::time_point previous_ = Clock::now();
     std::optional<std::uint16_t> seed_;
     std::optional<VulkanPresenter> vulkan_;
@@ -322,14 +338,28 @@ class GameWindow {
         audio_.effect(id, desktop_.soundEnabled());
     }
 
-    FramePlacement placement(HWND hwnd) const {
+    int displayPercent(UINT dpi) const noexcept {
+        const int preference = desktop_.displayScalePercent();
+        return preference ? preference : displayDpiPercent(dpi);
+    }
+    DisplayLayout layout(HWND hwnd) {
         RECT client{};
         if (!GetClientRect(hwnd, &client))
             return {};
-        return fitIntegerFrame(client.right, client.bottom, Opening::width, Opening::height);
+        const auto dpi = GetDpiForWindow(hwnd);
+        desktop_.setSystemDisplayScale(displayDpiPercent(dpi));
+        const bool responsive = session_ != nullptr;
+        const auto frame = fitDisplayFrame(client.right, client.bottom, displayPercent(dpi),
+                                           responsive ? 320 : Opening::width,
+                                           responsive ? 240 : Opening::height, responsive);
+        if (frame.width && (frame.width != desktop_.width() || frame.height != desktop_.height())) {
+            desktop_.resize(frame.width, frame.height);
+            if (session_) desktop_.observe(*session_);
+        }
+        return frame;
     }
-    bool logicalClick(HWND hwnd, int &x, int &y) const {
-        return placement(hwnd).logicalPoint(x, y, Opening::width, Opening::height);
+    bool logicalClick(HWND hwnd, int &x, int &y) {
+        return layout(hwnd).logicalPoint(x, y);
     }
     void commitVolume() {
         if (volumeDirty_ && settings_.saveVolumePercent(volume_))
@@ -430,6 +460,12 @@ class GameWindow {
             audio_.player().setVolumePercent(volume_);
             volumeDirty_ = true;
             break;
+        case DesktopAction::DisplayScale:
+            if (persistDisplay_) static_cast<void>(displaySettings_.save(static_cast<int>(event->value)));
+            presentation_.scaleChanged(hwnd, displayPercent(GetDpiForWindow(hwnd)));
+            if (vulkan_) vulkan_->invalidate();
+            redrawPending_ = true;
+            break;
         case DesktopAction::NewGame:
             leaveGame();
             break;
@@ -464,28 +500,44 @@ class GameWindow {
         collectPresentation();
         vulkan_.reset();
     }
+    void drawPixels(DisplayLayout frame) {
+        ++softwareFrames_;
+        pixels_.resize(static_cast<std::size_t>(frame.width) * frame.height);
+        bitmap_.bmiHeader.biWidth = frame.width;
+        bitmap_.bmiHeader.biHeight = -frame.height;
+        if (session_) {
+            desktop_.render(*session_, pixels_);
+        } else {
+            opening_.render(pixels_);
+            if (opening_.scene() != OpeningScene::Logo)
+                desktop_.renderOpening(pixels_);
+        }
+    }
+    void paintPixels(HDC dc, DisplayLayout frame) {
+        const auto &target = frame.target;
+        const auto raster = nearestPixels_.raster(pixels_, frame);
+        SetStretchBltMode(dc, COLORONCOLOR);
+        auto bitmap = bitmap_;
+        bitmap.bmiHeader.biWidth = raster.width;
+        bitmap.bmiHeader.biHeight = -raster.height;
+        StretchDIBits(dc, target.left, target.top, target.width, target.height, 0, 0, raster.width,
+                      raster.height, raster.pixels.data(), &bitmap, DIB_RGB_COLORS, SRCCOPY);
+    }
     void render(HWND hwnd) {
         collectPresentation();
         lastWindowedMaximized_ = presentation_.windowedMaximized(hwnd);
-        const auto position = placement(hwnd);
-        if (sizing_ || IsIconic(hwnd) || position.width <= 0 || position.height <= 0)
+        const auto frame = layout(hwnd);
+        if (IsIconic(hwnd) || !frame.width)
             return;
-        const int scale = position.width / Opening::width;
+        lastLayout_ = frame;
         const bool fullscreen = presentation_.fullscreen();
         const bool maximized = !fullscreen && IsZoomed(hwnd);
-        if (session_ && vulkan_ && vulkan_->supportsIndexedComposite()) {
-            vulkan_->submit(desktop_.snapshot(*session_), position.left, position.top, scale,
-                            maximized, fullscreen);
+        if (session_ && vulkan_ && !sizing_ && vulkan_->supportsIndexedComposite()) {
+            vulkan_->submit(desktop_.snapshot(*session_), frame.target, maximized, fullscreen);
         } else {
-            if (session_) {
-                desktop_.render(*session_, pixels_);
-            } else {
-                opening_.render(pixels_);
-                if (opening_.scene() != OpeningScene::Logo)
-                    desktop_.renderOpening(pixels_);
-            }
-            if (vulkan_)
-                vulkan_->submit(pixels_, position.left, position.top, scale, maximized, fullscreen);
+            drawPixels(frame);
+            if (vulkan_ && !sizing_)
+                vulkan_->submit(pixels_, frame.width, frame.height, frame.target, maximized, fullscreen);
             else
                 InvalidateRect(hwnd, nullptr, FALSE);
         }
@@ -601,6 +653,7 @@ class GameWindow {
             if (fullscreenKey != FullscreenKey::Unhandled) {
                 if (fullscreenKey == FullscreenKey::Toggle && !fileDialog_ &&
                     presentation_.toggleFullscreen(hwnd)) {
+                    presentation_.scaleChanged(hwnd, displayPercent(GetDpiForWindow(hwnd)));
                     ++fullscreenToggles_;
                     render(hwnd);
                 }
@@ -712,6 +765,7 @@ class GameWindow {
                 vulkan_->invalidate();
             redrawPending_ = true;
             presentation_.resized(hwnd);
+            if (sizing_) render(hwnd);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         case WM_DISPLAYCHANGE:
@@ -725,6 +779,7 @@ class GameWindow {
             if (vulkan_)
                 vulkan_->invalidate();
             sizing_ = true;
+            render(hwnd);
             return 0;
         case WM_EXITSIZEMOVE:
             sizing_ = false;
@@ -782,25 +837,26 @@ class GameWindow {
             commitVolume();
             return 0;
         case WM_DPICHANGED: {
-            presentation_.dpiChanged(hwnd, *reinterpret_cast<const RECT *>(l));
+            presentation_.dpiChanged(hwnd, *reinterpret_cast<const RECT *>(l), displayPercent(HIWORD(w)));
+            if (vulkan_) vulkan_->invalidate();
+            redrawPending_ = true;
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
         case WM_PAINT: {
+            const auto frame = layout(hwnd);
+            if ((!vulkan_ || sizing_) && frame.width &&
+                (bitmap_.bmiHeader.biWidth != frame.width || bitmap_.bmiHeader.biHeight != -frame.height))
+                drawPixels(frame);
             PAINTSTRUCT paint{};
             auto dc = BeginPaint(hwnd, &paint);
-            if (vulkan_) {
+            if (vulkan_ && !sizing_) {
                 EndPaint(hwnd, &paint);
                 return 0;
             }
-            const auto position = placement(hwnd);
+            const auto position = frame.target;
             FillRect(dc, &paint.rcPaint, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-            if (position.width > 0 && position.height > 0) {
-                SetStretchBltMode(dc, COLORONCOLOR);
-                StretchDIBits(dc, position.left, position.top, position.width, position.height, 0,
-                              0, Opening::width, Opening::height, pixels_.data(), &bitmap_,
-                              DIB_RGB_COLORS, SRCCOPY);
-            }
+            if (position.width > 0 && position.height > 0) paintPixels(dc, frame);
             EndPaint(hwnd, &paint);
             return 0;
         }
@@ -858,13 +914,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         type.lpszClassName = className;
         if (!RegisterClassExW(&type))
             throw std::runtime_error("Unable to register the game window.");
-        const RECT size = GameWindow::windowSize(GetDpiForSystem());
+        const RECT size = game.windowSize(GetDpiForSystem());
         auto hwnd = CreateWindowExW(0, className, L"AntColonySim", style, CW_USEDEFAULT, CW_USEDEFAULT,
                                     size.right - size.left, size.bottom - size.top, nullptr,
                                     nullptr, instance, &game);
         if (!hwnd)
             throw std::runtime_error("Unable to create the game window.");
-        const RECT actual = GameWindow::windowSize(GetDpiForWindow(hwnd));
+        const RECT actual = game.windowSize(GetDpiForWindow(hwnd));
         SetWindowPos(hwnd, nullptr, 0, 0, actual.right - actual.left, actual.bottom - actual.top,
                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         game.startGraphics(hwnd);

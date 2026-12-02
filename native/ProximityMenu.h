@@ -8,10 +8,10 @@ class ProximityMenu {
     explicit ProximityMenu(const Resources &resources, int id)
         : layout_(readWindow(resources, id)), picture_(resources.picture(layout_.at(1).pictureId)) {
     }
-    void press(int x, int y) {
+    void press(int x, int y, Rect desktop = screen) {
         move(x, y);
-        left_ = std::clamp(x, 0, screen.right() - picture_.width);
-        top_ = std::clamp(y, 0, screen.bottom() - picture_.height);
+        left_ = std::clamp(x, desktop.left(), std::max(desktop.left(), desktop.right() - picture_.width));
+        top_ = std::clamp(y, desktop.top(), std::max(desktop.top(), desktop.bottom() - picture_.height));
         held_ = std::chrono::milliseconds::zero();
     }
     void move(int x, int y) {

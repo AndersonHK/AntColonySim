@@ -95,7 +95,7 @@ void InfoPanel::drawPopup(ui::Canvas &canvas, Rect document, Rect clip, const Ca
         return;
     const auto box = intersect({{document.left() + 8, document.top() + 14,
                                  document.right() - 8, document.bottom() - 6}},
-                               intersect(clip, ui::screen));
+                               intersect(clip, canvas.bounds()));
     if (box.right() - box.left() <= 8 || box.bottom() - box.top() <= 8) {
         popupOffset_ = popupLimit_ = 0;
         return;

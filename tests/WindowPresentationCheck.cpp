@@ -68,6 +68,52 @@ RECT windowBounds(HWND hwnd) {
     return bounds;
 }
 
+std::pair<int, int> clientSize(HWND window) {
+    RECT client{};
+    require(GetClientRect(window, &client) != FALSE, "Could not query native client size");
+    return {client.right - client.left, client.bottom - client.top};
+}
+
+void checkScaleRestore() {
+    const Settings settings;
+    const RECT bounds{90, 100, 669, 465};
+    std::pair<int, int> original, larger;
+    {
+        const HiddenWindow window(bounds);
+        WindowPresentation presentation(settings.directory);
+        presentation.show(window.hwnd, SW_HIDE, 200);
+        original = clientSize(window.hwnd);
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        require(GetMonitorInfoW(MonitorFromWindow(window.hwnd, MONITOR_DEFAULTTONEAREST), &monitor) != FALSE,
+                "Could not query work area for the scaled window test");
+        const auto actual = windowBounds(window.hwnd);
+        larger = antcolonysim::fitWindowedExtent(original.first * 2, original.second * 2,
+            monitor.rcWork.right - monitor.rcWork.left - (actual.right - actual.left - original.first),
+            monitor.rcWork.bottom - monitor.rcWork.top - (actual.bottom - actual.top - original.second));
+        require(presentation.toggleFullscreen(window.hwnd), "Could not enter fullscreen for the scale test");
+        presentation.scaleChanged(window.hwnd, 400);
+        require(presentation.toggleFullscreen(window.hwnd) && clientSize(window.hwnd) == larger,
+                "A fullscreen scale change restored the old physical client size");
+        presentation.scaleChanged(window.hwnd, 175);
+        presentation.scaleChanged(window.hwnd, 200);
+        require(clientSize(window.hwnd) == original,
+                "Repeated manual scale changes moved the logical window size");
+        require(presentation.toggleFullscreen(window.hwnd), "Could not enter fullscreen before saving scale");
+        presentation.scaleChanged(window.hwnd, 400);
+    }
+    {
+        const HiddenWindow window(bounds);
+        WindowPresentation presentation(settings.directory);
+        presentation.show(window.hwnd, SW_HIDE, 400);
+        require(presentation.fullscreen() && presentation.toggleFullscreen(window.hwnd) &&
+                    clientSize(window.hwnd) == larger,
+                "Restart while fullscreen lost the saved logical window size");
+        presentation.scaleChanged(window.hwnd, 200);
+        require(clientSize(window.hwnd) == original, "Saved logical size rounded differently after restart");
+    }
+}
+
 void requireFullscreen(WindowPresentation &presentation, HWND window, const RECT &monitor) {
     const auto bounds = windowBounds(window);
     const auto style = static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE));
@@ -146,6 +192,7 @@ void verifyNativeSystemCharacters(HWND hwnd) {
 } // namespace
 
 void checkWindowPresentation() {
+    checkScaleRestore();
     constexpr RECT firstBounds{91, 143, 923, 711};
     constexpr RECT secondBounds{35, 54, 711, 575};
     const Settings settings;

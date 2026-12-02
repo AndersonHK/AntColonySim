@@ -1,7 +1,11 @@
 #include "ColonySimulation.h"
+#include "DosSimSave.h"
 #include "EditionProfile.h"
+#include "QuickGame.h"
 #include "Resources.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -9,6 +13,7 @@
 
 namespace {
 using namespace antcolonysim;
+using Side = Nest::Colony;
 constexpr auto red = Nest::Colony::Red;
 
 void require(bool condition, const char *reason) {
@@ -37,7 +42,8 @@ TunnelSize redTunnelSize(const Nest &nest) {
 bool verifyTraffic(std::uint16_t seed, const std::vector<std::uint8_t> &sine,
                    const std::optional<RaidPolicy> &policy) {
     SurfaceWorld world(seed);
-    Nest nest(world);
+    // A single red colony exercises transport for the whole observation window.
+    Nest nest(world, Nest::Start{0, 1, false});
     ColonySimulation simulation(world, nest, sine, GameMode::Quick, false, policy);
     const auto initial = redTunnelSize(nest);
     unsigned deliveriesAt2200 = 0;
@@ -90,6 +96,123 @@ bool verifyTraffic(std::uint16_t seed, const std::vector<std::uint8_t> &sine,
     return storedBelowApproach;
 }
 
+void verifyWorkerBypass(Side side, bool occupied) {
+    SurfaceWorld world(42);
+    Nest nest(world, Nest::Start{0, 0, false});
+    const bool isRed = side == Side::Red;
+    require(world.placeStartingEntrance(isRed, 32), "Worker bypass fixture has no paired entrance");
+    DosSimSave saved;
+    saved.set("MeMode", 2);
+    const auto nestMap = saved.record(isRed ? "MapR" : "MapB");
+    std::ranges::fill(nestMap, std::uint8_t{0x2e});
+    const auto tileIndex = [](GridPoint at) { return static_cast<std::size_t>(at.x * Nest::height + at.y); };
+    constexpr GridPoint start{32, 5};
+    constexpr GridPoint blocked{32, 4};
+    constexpr GridPoint first{33, 6};
+    constexpr GridPoint second{34, 6};
+    constexpr std::array floor{GridPoint{32, 1}, GridPoint{32, 2}, GridPoint{32, 3}, start,
+        first, second, GridPoint{35, 5}, GridPoint{35, 4}, GridPoint{35, 3}, GridPoint{34, 2}, GridPoint{33, 1}};
+    for (const auto cell : floor)
+        nestMap[tileIndex(cell)] = 0;
+    nestMap[tileIndex({32, 0})] = 0x18;
+    if (occupied)
+        nestMap[tileIndex(blocked)] = 0;
+    nest.readDos(saved);
+
+    ColonySimulation colony(world, nest, {}, GameMode::Experimental);
+    require(colony.addAnt(start, true, side, side), "Could not place an ordinary exiting worker");
+    const auto workerType = static_cast<std::uint8_t>(isRed ? 0x90 : 0x10);
+    if (occupied) {
+        // Keep a mobile-looking occupant in place to hold the congestion for every turn.
+        nest.setAnt(blocked.x, blocked.y, side, workerType);
+    }
+    world.random() = GameRandom(1);
+    colony.step();
+    const auto workerAt = [&](GridPoint at) {
+        return (nest.adultAt(at.x, at.y, side) & 0xf8) == workerType;
+    };
+    require(workerAt(first) && !nest.adultAt(start.x, start.y, side),
+            "Worker did not promptly take the dry bypass below a blocked upper cell");
+    colony.step();
+    require(workerAt(second) && !nest.adultAt(first.x, first.y, side),
+            "Worker backtracked to the occupied shortcut instead of continuing its bypass");
+    const auto exited = [&] {
+        for (int x = 0; x < SurfaceWorld::width; ++x)
+            for (int y = 0; y < SurfaceWorld::height; ++y)
+                if ((world.life(x, y) & 0xf8) == workerType)
+                    return true;
+        return false;
+    };
+    for (int turn = 0; turn < 12 && !exited(); ++turn)
+        colony.step();
+    require(exited() && colony.census(side).workers == 1, "Bypass did not let the worker reach the surface");
+    require(nest.adultAt(blocked.x, blocked.y, side) == (occupied ? workerType : 0) &&
+                nest.terrainTile(blocked.x, blocked.y, side) == (occupied ? 0 : 0x2e),
+            "Detour displaced the occupant or excavated the blocked upper cell");
+}
+
+void verifyBreederQueue(const Resources &resources, GameMode mode, bool migrating = false) {
+    QuickGame initial(resources, 42);
+    auto save = initial.toDos();
+    if (mode == GameMode::Full) {
+        save.set("CurGameType", 2);
+        save.set("MeNestStarted", 1);
+    }
+    auto holes = save.record("HoleMapR");
+    const auto mouth = std::ranges::find_if(holes, [](std::uint8_t x) { return x != 0; });
+    require(mouth != holes.end(), "Breeder queue fixture lacked a linked red entrance");
+    const int column = static_cast<int>(mouth - holes.begin());
+    require(column > 0 && column < Nest::width, "Breeder queue fixture had an invalid shaft column");
+    const auto surfaceX = *mouth;
+    std::ranges::fill(holes, std::uint8_t{0});
+    holes[static_cast<std::size_t>(column)] = surfaceX;
+    save.set("ListIndexA", 0);
+    save.set("ListIndexR", 5);
+    auto terrain = save.record("MapR");
+    std::ranges::fill(terrain, std::uint8_t{0x20});
+    const auto index = [](int x, int y) { return static_cast<std::size_t>(x * Nest::height + y); };
+    terrain[index(column,0)] = 0x18;
+    for (int y = 1; y <= 6; ++y)
+        terrain[index(column,y)] = 0;
+    terrain[index(column-1,6)] = 0;
+
+    struct Actor { GridPoint position; int type; };
+    const int mover = migrating ? 0xa0 : 0x90;
+    const std::array actors{
+        Actor{{column,2},0xc6}, Actor{{column,3},0xc6}, Actor{{column,4},mover+6},
+        Actor{{column,6},0xe2}, Actor{{column-1,6},0xea},
+    };
+    for (std::size_t i = 0; i < actors.size(); ++i) {
+        save.set("RlistX", actors[i].position.x, i);
+        save.set("RlistY", actors[i].position.y, i);
+        save.set("RlistT", actors[i].type, i);
+        save.set("RlistM", migrating && i == 2 ? 15 : 0, i);
+        save.set("RlistS", 0, i);
+    }
+    const auto game = QuickGame::fromDos(resources, save);
+    const auto &starting = game->simulation().census(red);
+    require(starting.queenAlive && (migrating ? starting.maleBreeders == 1 : starting.workers == 1) &&
+                starting.newQueens == 2,
+            "Breeder queue fixture did not load its departing ant, residents and queen");
+    (void)game->update(std::chrono::milliseconds{125});
+    game->showPlane(true, red);
+    const auto worker = static_cast<std::uint8_t>(mover);
+    const auto breeder = std::uint8_t{0xc0};
+    require((game->lifeAt(column,3) & 0xf8) == worker && (game->lifeAt(column,4) & 0xf8) == breeder &&
+                game->simulation().census(red).adults() == 4,
+            "Blocked outbound ant and idle breeder did not pass each other one cell at a time");
+
+    bool outside = false;
+    for (int turn = 0; turn < 32 && !outside; ++turn) {
+        (void)game->update(std::chrono::milliseconds{125});
+        const auto state = game->toDos();
+        const auto surface = state.record("AlistT").first(static_cast<std::size_t>(state.get("ListIndexA")));
+        outside = std::ranges::any_of(surface, [worker](std::uint8_t type) { return (type & 0xf8) == worker; });
+    }
+    require(outside && game->simulation().census(red).queenAlive,
+            "The red ant still could not reach the surface through a two-breeder queue");
+}
+
 void verifyLocalFoodContact(const std::vector<std::uint8_t> &sine) {
     SurfaceWorld world(1);
     Nest nest(world, Nest::Start{0, 0, false});
@@ -112,9 +235,171 @@ void verifyLocalFoodContact(const std::vector<std::uint8_t> &sine) {
     throw std::runtime_error("Local food contact fixture had no adjacent grass cells");
 }
 
+void verifyLoadedCarrierPocket(bool landing, bool blocked) {
+    constexpr auto black = Side::Black;
+    constexpr GridPoint junction{17, 2};
+    const GridPoint start{16, landing ? 1 : 3};
+    const auto heading = landing ? GridDirection::NorthWest : GridDirection::SouthWest;
+    constexpr std::uint8_t loadedWorker = 0x18;
+    constexpr std::uint8_t obstruction = 0x10;
+    constexpr std::uint8_t fullFood = 0x13;
+    SurfaceWorld world(42);
+    Nest nest(world, Nest::Start{0, 0, false});
+    require(world.placeStartingEntrance(false, 17), "Loaded carrier fixture has no paired entrance");
+
+    DosSimSave saved;
+    saved.set("MeMode", 2);
+    saved.set("HealthB", 100);
+    saved.set("ListIndexB", 1);
+    saved.record("BlistX")[0] = static_cast<std::uint8_t>(start.x);
+    saved.record("BlistY")[0] = static_cast<std::uint8_t>(start.y);
+    saved.record("BlistT")[0] = static_cast<std::uint8_t>(loadedWorker | static_cast<int>(heading));
+    saved.record("BlistM")[0] = 3; // Returning food from a DOS save.
+    const auto map = saved.record("MapB");
+    std::ranges::fill(map, std::uint8_t{0x2e});
+    const auto tile = [&](GridPoint at) -> std::uint8_t & { return map[at.x * Nest::height + at.y]; };
+    tile({17, 0}) = 0x18;
+    tile({17, 1}) = 5;
+    tile(junction) = fullFood;
+    tile({18, 3}) = 0;
+    tile({19, 4}) = 0;
+    tile(start) = landing ? 7 : fullFood;
+    nest.readDos(saved);
+    ColonySimulation colony(world, nest, {}, GameMode::Experimental);
+    colony.readDos(saved);
+    colony.rebuildDosRoutes();
+    if (blocked)
+        nest.setAnt(junction.x, junction.y, black, obstruction);
+
+    const auto initialFood = nest.foodUnits(black);
+    colony.step();
+    const auto marker = [&](GridPoint at) { return nest.adultAt(at.x, at.y, black); };
+    require(nest.foodUnits(black) == initialFood && colony.census(black).delivered == 0,
+            "The loaded carrier deposited at a landing or on a full food pile");
+    if (blocked) {
+        require(marker(junction) == obstruction && (marker(start) & 0xf8) == loadedWorker,
+                "Carrier reversed into an occupied tile or lost its cargo");
+        return;
+    }
+    require(!marker(start) && (marker(junction) & 0xf8) == loadedWorker,
+            landing ? "Loaded landing carrier could not reverse into the dry lower junction"
+                    : "Loaded carrier could not reverse out of the full food pocket");
+    for (int turn = 0; turn < 8 && !colony.census(black).delivered; ++turn)
+        colony.step();
+    require(colony.census(black).delivered == 1 && nest.foodUnits(black) == initialFood + 1,
+            "Carrier did not deposit its one ration after leaving the pocket");
+}
+
+void verifyDeepRedDelivery() {
+    SurfaceWorld world(42);
+    Nest nest(world, Nest::Start{0, 0, false});
+    constexpr int column = 32;
+    require(world.placeStartingEntrance(true, column), "Deep delivery fixture has no linked red shaft");
+    const GridPoint mouth{world.entranceX(true, column), column};
+    const GridPoint worker{mouth.x - 1, mouth.y}, ration{mouth.x - 2, mouth.y};
+    require(ration.x >= 0, "Deep delivery fixture has no space beside its entrance");
+    DosSimSave saved;
+    world.writeDos(saved);
+    auto terrain = saved.record("MapA");
+    const auto yardIndex = [](GridPoint at) {
+        return static_cast<std::size_t>(at.x * SurfaceWorld::height + at.y);
+    };
+    terrain[yardIndex(worker)] = 0;
+    terrain[yardIndex(ration)] = 0;
+    world.readDos(saved);
+    require(world.putFood(ration.x, ration.y), "Could not place one real ration for the red worker");
+
+    saved.set("MeMode", 2);
+    auto tunnel = saved.record("MapR");
+    std::ranges::fill(tunnel, std::uint8_t{0x20});
+    tunnel[column * Nest::height] = 0x18;
+    for (int y = 1; y <= 7; ++y)
+        tunnel[column * Nest::height + y] = 0;
+    nest.readDos(saved);
+
+    ColonySimulation colony(world, nest, {}, GameMode::Experimental);
+    require(colony.addAnt(worker, false, red, red), "Could not place an actual red forager");
+    for (int turn = 0; turn < 32 && !colony.census(red).delivered; ++turn)
+        colony.step();
+
+    const auto &census = colony.census(red);
+    require(census.pickedUp == 1 && !world.foodAt(ration.x, ration.y) && census.delivered == 1,
+            "The red worker did not physically retrieve and deliver one ration");
+    require(census.deepestDeposit >= 4 && nest.foodUnits(red) + static_cast<int>(census.eaten) == 1,
+            "The red worker did not carry food past the approach with a clear tunnel available");
+}
+
+void verifyUrgentSurfaceMeal(Side side) {
+    SurfaceWorld world(42);
+    Nest nest(world, Nest::Start{0, 0, false});
+    constexpr GridPoint left{32, 20}, right{33, 20};
+    const auto yardIndex = [](GridPoint at) {
+        return static_cast<std::size_t>(at.x * SurfaceWorld::height + at.y);
+    };
+    DosSimSave saved;
+    world.writeDos(saved);
+    auto terrain = saved.record("MapA");
+    std::ranges::fill(terrain, std::uint8_t{0x60});
+    terrain[yardIndex(left)] = terrain[yardIndex(right)] = 0;
+    world.readDos(saved);
+    ColonySimulation colony(world, nest, {}, GameMode::Experimental);
+    require(colony.addAnt(left, false, side, side), "Could not place the hungry surface worker");
+
+    const int own = side == red ? 0x90 : 0x10;
+    const auto position = [&] {
+        if ((world.life(left.x, left.y) & 0xf0) == own)
+            return left;
+        require((world.life(right.x, right.y) & 0xf0) == own,
+                "The surface meal worker was lost before reaching the food");
+        return right;
+    };
+    Nourishment expected;
+    for (int turn = 0; turn < 256 && !expected.wantsFood(Nourishment::urgentHungerThreshold); ++turn) {
+        const auto previous = position();
+        colony.step();
+        expected.advanceTurn();
+        if (position() != previous)
+            expected.successfulStep();
+    }
+    require(expected.alive() && expected.wantsFood(Nourishment::urgentHungerThreshold),
+            "The worker did not become urgently hungry in this dry two-cell fixture");
+    const auto other = [&] { return position() == left ? right : left; };
+    const auto feedTile = other();
+    require(world.putFood(feedTile.x, feedTile.y), "Could not place the emergency surface ration");
+    colony.step();
+    const auto &census = colony.census(side);
+    const auto at = position();
+    require(census.surfaceMeals == 1 && !census.pickedUp && !census.eaten &&
+                !world.foodAt(feedTile.x, feedTile.y) && (world.life(at.x, at.y) & 8) == 0,
+            "The hungry forager did not consume exactly one piece without taking cargo or nest stock");
+
+    const auto extra = other();
+    require(world.putFood(extra.x, extra.y), "Could not place a second piece after the meal");
+    colony.step();
+    const auto carrier = position();
+    require(census.workers == 1 && census.surfaceMeals == 1 && census.pickedUp == 1 &&
+                !census.eaten && !census.delivered && !world.foodAt(extra.x, extra.y) &&
+                (world.life(carrier.x, carrier.y) & 8),
+            "A fed forager could not pick up its next piece as genuine cargo");
+}
+
 } // namespace
 
 void checkColonyTraffic(const antcolonysim::Resources &resources) {
+    verifyBreederQueue(resources, GameMode::Quick);
+    verifyBreederQueue(resources, GameMode::Full);
+    verifyBreederQueue(resources, GameMode::Quick, true);
+    verifyDeepRedDelivery();
+    verifyUrgentSurfaceMeal(Side::Black);
+    verifyUrgentSurfaceMeal(Side::Red);
+    for (const bool landing : {false, true}) {
+        verifyLoadedCarrierPocket(landing, false);
+        verifyLoadedCarrierPocket(landing, true);
+    }
+    for (const auto side : {Side::Black, Side::Red}) {
+        verifyWorkerBypass(side, true);
+        verifyWorkerBypass(side, false);
+    }
     const auto sine = resources.record(ResourceKind::TileSet, 1000);
     require(sine.has_value(), "Food resource missing from colony traffic check");
     verifyLocalFoodContact(*sine);

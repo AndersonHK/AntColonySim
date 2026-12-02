@@ -14,7 +14,7 @@ namespace antcolonysim {
 class QuickGame;
 class Resources;
 class DosSimSave;
-enum class DesktopAction { NewGame, Load, Save, SaveAs, Quit, Volume, PrepareData };
+enum class DesktopAction { NewGame, Load, Save, SaveAs, Quit, Volume, PrepareData, DisplayScale };
 enum class DesktopCue { FirstWorkerEgg, FirstWorkerHatch };
 struct TimedDesktopCue {
     DesktopCue cue;
@@ -37,11 +37,17 @@ class GameDesktop {
     explicit GameDesktop(const Resources &resources, unsigned volume);
     ~GameDesktop();
     void setBuildLabel(std::string label);
+    void setDisplayScalePercent(int percent);
+    [[nodiscard]] int displayScalePercent() const;
+    void setSystemDisplayScale(int percent);
     void setAboutCredits(std::vector<std::string> credits);
     bool advanceAbout(std::chrono::milliseconds elapsed);
     void begin(QuickGame &game);
     void beginOpening();
     void observe(QuickGame &game);
+    void resize(int logicalWidth, int logicalHeight);
+    [[nodiscard]] int width() const noexcept;
+    [[nodiscard]] int height() const noexcept;
     [[nodiscard]] std::vector<TimedDesktopCue> takeCues();
     void render(const QuickGame &game, std::span<std::uint32_t> output);
     // These spans stay valid until the next desktop render.

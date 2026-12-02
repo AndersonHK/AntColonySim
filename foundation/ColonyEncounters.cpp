@@ -11,6 +11,7 @@ namespace antcolonysim {
 namespace {
 using Side = Nest::Colony;
 constexpr std::array sides{Side::Black, Side::Red};
+constexpr unsigned starvationGraceTurns = 100;
 Side opposite(Side side) {
     return side == Side::Black ? Side::Red : Side::Black;
 }
@@ -107,20 +108,20 @@ bool ColonySimulation::exchange(Worker &w, bool offer) {
     if (me.plane != other.plane || separation(me.position, w.at) != 1)
         return false;
     auto playerBody = body, otherBody = w.body;
-    const bool openedSolid = !offer && w.carrying && otherBody.carriedUnits() == 0;
+    const bool openedSolid = !offer && w.carrying && otherBody.carriedRaw() == 0;
     if (openedSolid)
         otherBody.takeRation();
-    auto units = [](const Nourishment &food) { return food.health() + food.carriedUnits(); };
+    const auto units = [](const Nourishment &food) { return food.healthRaw() + food.carriedRaw(); };
     const auto donorBefore = units(offer ? playerBody : otherBody),
                receiverBefore = units(offer ? otherBody : playerBody);
     FoodExchangeResult result{};
     if (offer) {
-        if (playerBody.carriedUnits())
+        if (playerBody.carriedRaw())
             result = otherBody.receiveCarried(other, me, playerBody);
         else
             result = playerBody.donate(me, other, otherBody);
     } else {
-        if (otherBody.carriedUnits())
+        if (otherBody.carriedRaw())
             result = playerBody.receiveCarried(me, other, otherBody);
         else
             result = otherBody.donate(other, me, playerBody);
@@ -133,9 +134,9 @@ bool ColonySimulation::exchange(Worker &w, bool offer) {
     encounters_.receiverAfter = units(offer ? otherBody : playerBody);
     body = playerBody;
     w.body = otherBody;
-    if (openedSolid) {
+    if (openedSolid && !otherBody.hasWholeRation()) {
         w.carrying = false;
-        move(w, Side::Black, w.at, w.inside, w.direction);
+        move(w, Side::Black, w.at, w.inside, w.direction, w.nestSide);
     }
     ++colonies_[0].census.shared;
     ++encounters_.shared;
@@ -143,6 +144,65 @@ bool ColonySimulation::exchange(Worker &w, bool offer) {
     encounters_.amount = result.transferred;
     return true;
 }
+
+void ColonySimulation::shareWithHungryNestmates(Colony &group, Side side) {
+    const auto hungry = [](const Worker &ant) {
+        return ant.body.wantsFood(Nourishment::urgentHungerThreshold);
+    };
+    if (group.ants.size() < 2 || std::ranges::none_of(group.ants, hungry))
+        return;
+
+    const auto available = [&](const Worker &ant) {
+        const auto *state = battles_.state(ant.id);
+        return !state || (state->phase != CombatPhase::Fighting && state->phase != CombatPhase::Recovering);
+    };
+    constexpr auto surfaceCells = SurfaceWorld::width * SurfaceWorld::height;
+    constexpr auto nestCells = Nest::width * Nest::height;
+    const auto cell = [&](GridPoint at, const Worker &ant) {
+        return ant.inside ? surfaceCells + index(ant.nestSide) * nestCells + at.y * Nest::width + at.x
+                          : static_cast<std::size_t>(at.y * SurfaceWorld::width + at.x);
+    };
+    const auto participant = [&](const Worker &ant) {
+        return FoodParticipant{static_cast<std::uint32_t>(ant.id), static_cast<unsigned>(side),
+                               static_cast<unsigned>(plane(ant.inside, ant.nestSide)), ant.at, true};
+    };
+    // A one-based roster index is enough for every distinct cell on the three planes.
+    sharingDonors_.assign(surfaceCells + 2 * nestCells, 0);
+    for (std::size_t i = 0; i < group.ants.size(); ++i) {
+        const auto &donor = group.ants[i];
+        if (donor.body.aboveHealth(Nourishment::hungerThreshold) && available(donor))
+            sharingDonors_[cell(donor.at, donor)] = static_cast<std::uint16_t>(i + 1);
+    }
+    for (auto &recipient : group.ants) {
+        if (!hungry(recipient) || !available(recipient))
+            continue;
+        for (const auto direction : clockwiseDirections) {
+            const auto next = gridNeighbor(recipient.at, direction);
+            if (!valid(next, recipient.inside))
+                continue;
+            auto &slot = sharingDonors_[cell(next, recipient)];
+            if (!slot)
+                continue;
+            auto &donor = group.ants[slot - 1];
+            auto offered = donor.body;
+            const bool offerLoad = donor.carrying && offered.carriedRaw() == 0 &&
+                                   donor.raid == RaidPhase::Idle && group.queenCourier != donor.id;
+            if (offerLoad)
+                offered.takeRation();
+            if (!offered.feedHungryNestmate(participant(donor), participant(recipient), recipient.body))
+                continue;
+            if (offerLoad) {
+                donor.carrying = false;
+                move(donor, side, donor.at, donor.inside, donor.direction, donor.nestSide);
+            }
+            donor.body = offered;
+            ++group.census.shared;
+            slot = 0;
+            break;
+        }
+    }
+}
+
 void ColonySimulation::approachActors() {
     const auto p = nest_.yellow();
     if (!nest_.playerActive() || fightingPlayer())
@@ -203,7 +263,7 @@ void ColonySimulation::selectRedStrategy() {
     const auto &black = colonies_[0];
     auto &random = battleRandom_;
     const RaidObservation observation{
-        red.populationSnapshot, black.populationSnapshot, red.census.health,
+        red.populationSnapshot, black.populationSnapshot, red.queenReserveRaw / queenUnit,
         nest_.excavatedCells(Side::Red), black.census.queenAlive, red.census.queenAlive, attackTurns_,
     };
     const auto decision = assessRaid(observation, raidPolicy_, [&](int range) { return random.draw(range); });
@@ -229,19 +289,18 @@ void ColonySimulation::selectRedStrategy() {
 void ColonySimulation::advanceEncounters() {
     if (nest_.playerActive()) {
         auto &black = colonies_[0];
-        const unsigned surplus = nest_.takeMealSurplus();
+        const auto surplus = nest_.takeMealSurplusRaw();
         if (black.populationSnapshot > 1 && surplus) {
-            black.census.health =
-                std::min(100, black.census.health +
-                                  static_cast<int>(surplus) / (black.populationSnapshot - 1));
+            const auto others = static_cast<unsigned>(black.populationSnapshot - 1);
+            setQueenReserve(black, black.queenReserveRaw + static_cast<int>(surplus / others));
         }
         auto &body = nest_.nourishment();
         body.advanceTurn();
         // An existing physical load stays in the mandibles until dropped or shared.
-        if (nest_.wantsFood() && !body.hasWholeRation() && body.carriedUnits())
+        if (nest_.wantsFood() && !body.hasWholeRation() && body.carriedRaw())
             (void)body.eatCarried();
-        emptyHealthTurns_ = body.health() ? 0 : emptyHealthTurns_ + 1;
-        if (emptyHealthTurns_ >= 100 && !defeatedPlayer_) {
+        emptyHealthTurns_ = body.alive() ? 0 : emptyHealthTurns_ + 1;
+        if (emptyHealthTurns_ >= starvationGraceTurns && !defeatedPlayer_) {
             defeatedPlayer_ = true;
             ++encounters_.playerStarvations;
         }
@@ -308,7 +367,7 @@ void ColonySimulation::advanceEncounters() {
         }
         if (e.target == 2 + index(side)) {
             g.census.queenAlive = false;
-            g.census.health = 0;
+            setQueenReserve(g, 0);
             mark(g.head, true, side, 0);
             mark(g.tail, true, side, 0);
             continue;
@@ -421,33 +480,128 @@ void ColonySimulation::hunt() {
         ++encounters_.caught;
     }
 }
+bool ColonySimulation::linkedRaidEntrance(GridPoint at, Side target) const {
+    return valid(at, false) && surface_.isEntrance(at.x, at.y) &&
+           surface_.entranceX(target == Side::Red, at.y) == at.x &&
+           nest_.tile(at.y, 0, target) == 0x18;
+}
+
+bool ColonySimulation::patrolForRaid(Colony &home, Worker &soldier) {
+    const auto &red = colonies_[index(Side::Red)];
+    if ((mode_ != GameMode::Quick && mode_ != GameMode::Full) || !home.census.queenAlive ||
+        !red.census.adults())
+        return false;
+
+    const auto &scent = red.scent[0];
+    const auto canEnter = [&](GridPoint at) {
+        return linkedRaidEntrance(at, Side::Red) && scent.sample(at) && !nest_.flooded(1) &&
+               nest_.tile(at.y, 1, Side::Red) < 0x20;
+    };
+    const auto recruit = [&] {
+        soldier.raid = RaidPhase::Advancing;
+        soldier.scentStrength = 0;
+        ++home.census.raids;
+    };
+    if (canEnter(soldier.at)) {
+        recruit();
+        return true;
+    }
+
+    std::array<GridDirection, 8> available{};
+    std::size_t count = 0;
+    auto strongest = scent.sample(soldier.at);
+    std::optional<GridDirection> follows;
+    for (const int turn : {0, -1, 1, -2, 2, -3, 3, 4}) {
+        const auto direction = clockwiseDirections[(soldier.direction + turn + 8) % 8];
+        const auto next = gridNeighbor(soldier.at, direction);
+        if (!valid(next, false) || !surface_.antWalkable(next.x, next.y) || surface_.life(next.x, next.y))
+            continue;
+        if (canEnter(next)) {
+            recruit();
+            move(soldier, Side::Black, next, false, static_cast<int>(direction));
+            return true;
+        }
+        available[count++] = direction;
+        if (const auto strength = scent.sample(next); strength > strongest) {
+            follows = direction;
+            strongest = strength;
+        }
+    }
+    if (!follows && mode_ != GameMode::Full)
+        return false;
+    if (count) {
+        const auto direction = follows ? *follows : available[surface_.random().draw(static_cast<int>(count))];
+        move(soldier, Side::Black, gridNeighbor(soldier.at, direction), false, static_cast<int>(direction));
+    }
+    return true;
+}
+
+void ColonySimulation::rebuildBlackRaidRoute() {
+    constexpr int width = Nest::width, height = Nest::height;
+    const auto &red = colonies_[index(Side::Red)];
+    targets_.clear();
+    const auto passable = [&](GridPoint at) {
+        return valid(at, true) && !nest_.flooded(at.y) && nest_.tile(at.x, at.y, Side::Red) < 0x20;
+    };
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            passable_[y * width + x] = passable({x, y});
+    const auto approach = [&](GridPoint at) {
+        for (const auto direction : clockwiseDirections) {
+            const auto next = gridNeighbor(at, direction);
+            if (passable(next))
+                targets_.push_back(next);
+        }
+    };
+    if (red.census.queenAlive)
+        approach(red.head);
+    for (const auto &defender : red.ants)
+        if (defender.inside && defender.nestSide == Side::Red)
+            approach(defender.at);
+    blackRaidRoute_.rebuild(std::span{passable_}.first(width * height), targets_);
+    refreshBlackRaidRoute_ = turns_ + 8;
+}
+
 void ColonySimulation::advanceRaider(Worker &w, Side own) {
     const auto foe = opposite(own);
     auto &home = colonies_[index(own)];
+    const bool blackSoldier = own == Side::Black && w.caste == 0x30;
     if (w.raid == RaidPhase::Advancing &&
-        (!attackTurns_ || w.raidWindow != raidWindow_ || !home.census.queenAlive)) {
+        (!home.census.queenAlive || (!blackSoldier && (!attackTurns_ || w.raidWindow != raidWindow_)))) {
         w.raid = RaidPhase::Returning;
     }
 
     if (!w.inside) {
         const auto target = w.raid == RaidPhase::Advancing ? foe : own;
         const GridPoint landing{w.at.y, 1};
-        const bool atMouth = surface_.isEntrance(w.at.x, w.at.y) &&
-                             surface_.entranceX(target == Side::Red, w.at.y) == w.at.x &&
-                             nest_.tile(landing.x, 0, target) == 0x18;
-        if (atMouth && nest_.tile(landing.x, landing.y, target) < 0x20 &&
+        const bool atMouth = linkedRaidEntrance(w.at, target) && !nest_.flooded(landing.y) &&
+                             nest_.tile(landing.x, landing.y, target) < 0x20;
+        if (atMouth &&
             !occupant(landing, true, target)) {
             const auto entrance = w.at;
             move(w, own, landing, true, static_cast<int>(GridDirection::South), target);
             if (target == foe) {
                 ++encounters_.raidEntries;
-                encounters_.raidHole = entrance;
-                encounters_.raidLanding = landing;
+                if (blackSoldier) {
+                    ++encounters_.blackRaidEntries;
+                    encounters_.lastBlackRaidEntry = {entrance, landing, entrance, w.id, false};
+                    refreshBlackRaidRoute_ = turns_;
+                } else {
+                    encounters_.raidHole = entrance;
+                    encounters_.raidLanding = landing;
+                }
             } else {
                 ++encounters_.raidReturns;
                 encounters_.lastRaidReturn = {entrance, landing, entrance, w.id, w.carrying};
                 w.raid = w.carrying ? RaidPhase::Delivering : RaidPhase::Idle;
             }
+            return;
+        }
+        if (blackSoldier && w.raid == RaidPhase::Advancing) {
+            if (atMouth)
+                return;
+            w.raid = RaidPhase::Returning;
+            surfaceForage(home, own, w, own);
             return;
         }
         surfaceForage(home, own, w, target);
@@ -466,11 +620,21 @@ void ColonySimulation::advanceRaider(Worker &w, Side own) {
     for (auto d : clockwiseDirections) {
         const auto next = gridNeighbor(w.at, d);
         if (valid(next, true) && !occupant(next, true, physical) &&
-            nest_.tile(next.x, next.y, physical) < 0x20)
+            nest_.tile(next.x, next.y, physical) < 0x20 && (!blackSoldier || !nest_.flooded(next.y)))
             available[count++] = d;
     }
     const auto legal = std::span{available}.first(count);
-    if (physical == foe && w.raid == RaidPhase::Advancing) {
+    if (physical == foe && w.raid == RaidPhase::Advancing && blackSoldier) {
+        if (turns_ >= refreshBlackRaidRoute_)
+            rebuildBlackRaidRoute();
+        if (const auto closer = blackRaidRoute_.step(w.at, legal)) {
+            move(w, own, gridNeighbor(w.at, *closer), true, static_cast<int>(*closer), physical);
+            return;
+        }
+        if (blackRaidRoute_.distance(w.at) >= 0)
+            return;
+        w.raid = RaidPhase::Returning;
+    } else if (physical == foe && w.raid == RaidPhase::Advancing) {
         if (nest_.takeFood(w.at.x, w.at.y, physical)) {
             w.carrying = true;
             w.raid = RaidPhase::Returning;
@@ -519,5 +683,65 @@ void ColonySimulation::advanceRaider(Worker &w, Side own) {
 void ColonySimulation::loseRaidCargo(const Worker &ant) {
     if (ant.carrying && ant.raid != RaidPhase::Idle)
         ++encounters_.raidCargoLost;
+}
+
+void ColonySimulation::clearWorker(Colony &group, const Worker &ant) {
+    mark(ant.at, ant.inside, ant.nestSide, 0);
+    loseCarriedBrood(group, ant.id);
+    loseRaidCargo(ant);
+    if (interaction_ && interaction_->id == ant.id) {
+        interaction_.reset();
+        nest_.stop();
+    }
+    if (const auto *state = battles_.state(ant.id); state && state->opponent) {
+        const auto opponent = std::ranges::find(observers_, *state->opponent, &Combatant::id);
+        if (opponent != observers_.end())
+            std::erase(fightCells_, opponent->position);
+    }
+    std::erase(fightCells_, CombatPosition{ant.at.x, ant.at.y, plane(ant.inside, ant.nestSide)});
+    battles_.discard(ant.id);
+}
+
+void ColonySimulation::removeStarvedWorkers(Colony &group, Side side) {
+    bool hasStarvedAnt = false;
+    for (auto &ant : group.ants) {
+        if (ant.body.alive()) {
+            ant.emptyHealthTurns = 0;
+            continue;
+        }
+        if (++ant.emptyHealthTurns < starvationGraceTurns)
+            continue;
+        // Give delivery and food sharing their turn before consuming cargo.
+        (void)ant.body.eatCarried();
+        if (ant.body.alive()) {
+            ant.emptyHealthTurns = 0;
+            continue;
+        }
+        if (ant.carrying) {
+            loseRaidCargo(ant);
+            if (ant.raid == RaidPhase::Delivering)
+                ant.raid = RaidPhase::Idle;
+            ant.carrying = false;
+            ant.body.eatMeal();
+            ant.emptyHealthTurns = 0;
+            ++encounters_.mobileCargoMeals;
+            const int marker = (side == Side::Red ? 0x80 : 0) + ant.caste + ant.direction;
+            mark(ant.at, ant.inside, ant.nestSide,
+                 static_cast<std::uint8_t>(marker));
+            continue;
+        }
+        hasStarvedAnt = true;
+    }
+    if (!hasStarvedAnt)
+        return;
+    const auto lost = std::erase_if(group.ants, [&](const Worker &ant) {
+        if (ant.emptyHealthTurns < starvationGraceTurns)
+            return false;
+        clearWorker(group, ant);
+        recordHazardDeath(ant.id, {ant.at.x, ant.at.y, plane(ant.inside, ant.nestSide)});
+        return true;
+    });
+    group.census.casualties += static_cast<unsigned>(lost);
+    encounters_.mobileAntStarvations += static_cast<unsigned>(lost);
 }
 } // namespace antcolonysim

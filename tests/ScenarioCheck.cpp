@@ -365,6 +365,37 @@ void foundColony(QuickGame &game) {
             "Full Game founding did not create a playable colony and update the yard");
 }
 
+void checkRedStartingShafts(const Resources &resources) {
+    if (!readEditionProfile(resources.dataDirectory() / editionProfileFilename).raidPolicy)
+        return;
+    for (const auto seed : {std::uint16_t{32766}, std::uint16_t{14161}}) {
+        QuickGame game(resources, seed, GameMode::Full);
+        foundColony(game);
+        const auto initialFloor = game.toDos().get("TilesDugR");
+        const auto home = game.yard().current();
+        bool departureSeen = false, settled = false;
+        for (int turn = 0; turn < 3072; ++turn) {
+            (void)game.update(125ms);
+            departureSeen |= game.yard().redFlightSize() > 0;
+            if (departureSeen && game.yard().history().redStarted > 1) {
+                for (int x = 0; x < YardCampaign::width && !settled; ++x)
+                    for (int y = 0; y < YardCampaign::height && !settled; ++y)
+                        settled = GridPoint{x, y} != home && game.yard().patch(x, y).red > 0;
+            }
+            const auto &red = game.simulation().census(Side::Red);
+            if (settled && (seed == 14161 || (red.dugTiles && red.delivered)))
+                break;
+        }
+        require(departureSeen && settled,
+                "A naturally crowded red shaft stranded its breeders before they could settle a new site");
+        if (seed == 32766) {
+            const auto &red = game.simulation().census(Side::Red);
+            require(red.dugTiles && red.delivered && game.toDos().get("TilesDugR") > initialFloor,
+                    "The red colony escaped its early queue without resuming physical digging and food delivery");
+        }
+    }
+}
+
 void checkFounderSave(const Resources &resources) {
     QuickGame opening(resources, 0x3751, GameMode::Full);
     const auto first = opening.yellow();
@@ -567,7 +598,7 @@ void checkCampaign(const Resources &resources) {
                 visibleBreeders(*restoredFailure, false) == visibleBreeders(noFounder, false),
             "The unsuccessful flight lost its saved surface and storage state");
 
-    QuickGame game(resources, 2, GameMode::Full);
+    QuickGame game(resources, 1, GameMode::Full);
     raiseBlackBreeders(game);
     observeFlight(game, true);
     const auto stored = game.yard().queens();
@@ -614,41 +645,159 @@ void checkCampaign(const Resources &resources) {
             "Campaign loss did not detect the last colony or founder");
 }
 
-DosSimSave redFlightFixture(QuickGame &opening, int breeders) {
+void checkAutomaticQueens() {
+    YardCampaign yard(42);
+    const GridPoint active{3, 7}, house{1, 7}, yardSite{4, 7}, contested{5, 7};
+    const auto wireIndex = [](GridPoint at) {
+        return static_cast<std::size_t>(at.x * YardCampaign::height + at.y);
+    };
+    yard.transfer(active.x, active.y);
+    DosSimSave save;
+    save.set("CurGameType", 2);
+    yard.writeDos(save);
+    for (int x = 0; x <= 6; ++x)
+        for (int y = 4; y <= 10; ++y) {
+            const GridPoint at{x, y};
+            const bool open = at == active || at == house || at == yardSite || at == contested;
+            save.set("YMapPopB", open ? 0 : 12, wireIndex(at));
+        }
+    save.set("YMapPopR", 7, wireIndex(contested));
+    save.set("QueenStorageB", 1);
+    save.set("FlyAwayB", 1);
+    save.set("SwarmDelayB", 15);
+    save.set("LayDownQueenMode", 1);
+    yard.readDos(save);
+
+    yard.advanceSwarm();
+    yard.advance(0, 0, true);
+    require(!yard.swarmTurns() && !yard.queens() && yard.patch(house.x, house.y).black == 1 &&
+                !yard.patch(active.x, active.y).black && !yard.patch(yardSite.x, yardSite.y).black &&
+                !yard.patch(contested.x, contested.y).black,
+            "Automatic placement did not choose the open house at recruitment expiry");
+
+    yard.storeQueens(4);
+    yard.advance(0, 0, true);
+    require(yard.queens() == 2 && yard.patch(yardSite.x, yardSite.y).black == 1 &&
+                yard.patch(contested.x, contested.y).black == 1 && yard.patch(contested.x, contested.y).red == 7 &&
+                !yard.patch(active.x, active.y).black && !yard.patch(7, 7).black && yard.patch(2, 7).black == 12 &&
+                yard.history().blackStarted == 3,
+            "Automatic placement consumed reserves without founding distinct legal colonies");
+
+    yard.advance(0, 0, true);
+    yard.writeDos(save);
+    require(save.get("QueenStorageB") == 2 && save.get("SwarmDelayB") == 15 &&
+                save.get("LayDownQueenMode") == 1,
+            "Unplaced queens or legacy DOS placement fields did not survive saving");
+
+    YardCampaign manual(42);
+    manual.founded();
+    manual.storeQueens(1);
+    manual.advance(12, 1, true);
+    require(manual.queens() == 1 && manual.placeQueen(8, 8) && !manual.queens(),
+            "Manual placement no longer kept the queen until the player chose a site");
+}
+
+DosSimSave breederFlightFixture(QuickGame &opening, Side side, int breeders, bool departing = false) {
     auto save = opening.toDos();
     const int first = save.get("ListIndexA");
     int next = first;
-    opening.showPlane(false, Side::Red);
-    // Populate empty ground with distinct live red males and queens. The census is then
-    // rebuilt from these actors, rather than setting the cached breeder total.
+    opening.showPlane(false, side);
+    const int color = side == Side::Red ? 0x80 : 0;
+    // The loader rebuilds the census from distinct living male and queen actors.
     for (int y = 16; y < 48 && next < first + breeders; ++y)
         for (int x = 64; x < 96 && next < first + breeders; ++x) {
             if (opening.groundAt(x, y) >= 0x10 || opening.lifeAt(x, y))
                 continue;
             save.set("AlistX", x, next);
             save.set("AlistY", y, next);
-            save.set("AlistT", (next - first) % 2 ? 0xa0 : 0xc0, next);
-            save.set("AlistM", 0, next);
+            save.set("AlistT", color + ((next - first) % 2 ? 0x20 : 0x40), next);
+            save.set("AlistM", departing && next == first ? 16 : 0, next);
             save.set("AlistS", 0, next);
             ++next;
         }
-    require(next == first + breeders, "The flight fixture lacked empty ground for red breeders");
+    require(next == first + breeders, "The flight fixture lacked empty ground for breeders");
     save.set("ListIndexA", next);
     return save;
+}
+
+void checkAutomaticMating(const Resources &resources) {
+    QuickGame quick(resources, 2);
+    quick.setAutomaticMating(true);
+    require(!quick.automaticMating(), "Quick Game enabled Full Game auto-mating");
+
+    QuickGame opening(resources, 2, GameMode::Full);
+    require(!opening.automaticMating(), "New Full Game defaulted to automatic mating");
+    foundColony(opening);
+    opening.setAutomaticMating(true);
+    opening.update(125ms);
+    require(!opening.yard().swarmTurns(), "Auto-mating opened a flight without breeders");
+
+    const auto ready = breederFlightFixture(opening, Side::Black, 2);
+    auto game = QuickGame::fromDos(resources, ready);
+    require(!game->automaticMating() && game->simulation().breederFlightReady(Side::Black, 0) &&
+                !game->simulation().breederFlightReady(Side::Black, 50),
+            "Restored breeders or the flight-capacity check were incorrect");
+    const auto beforeToggle = game->toDos();
+    game->setAutomaticMating(true);
+    require(game->automaticMating() && game->toDos() == beforeToggle && !game->yard().swarmTurns(),
+            "The session-only auto-mating toggle changed DOS bytes or started outside a turn");
+    game->update(125ms);
+    require(game->yard().swarmTurns() == YardCampaign::matingTurns - 1 && !game->mate(),
+            "Auto-mating did not open the first eligible window or allowed a duplicate flight");
+    game->update(125ms);
+    require(game->yard().swarmTurns() == YardCampaign::matingTurns - 2,
+            "The auto-mating window restarted on the next turn");
+    game->setAutomaticMating(false);
+    game->update(125ms);
+    const auto restored = QuickGame::fromDos(resources, game->toDos());
+    require(!restored->automaticMating() && restored->yard().swarmTurns() == YardCampaign::matingTurns - 3,
+            "Turning off auto-mating or loading a DOS save interrupted an existing flight");
+
+    const auto pending = QuickGame::fromDos(resources, breederFlightFixture(opening, Side::Black, 2, true));
+    require(!pending->yard().swarmTurns() && !pending->simulation().breederFlightReady(Side::Black, 0),
+            "An earlier departing breeder allowed a duplicate automatic window after expiry");
+
+    auto manual = QuickGame::fromDos(resources, ready);
+    manual->update(125ms);
+    require(!manual->yard().swarmTurns() && manual->mate() &&
+                manual->yard().swarmTurns() == YardCampaign::matingTurns,
+            "Manual mating stopped working with the automatic option off");
 }
 
 void checkRedFlight(const Resources &resources) {
     QuickGame opening(resources, 2, GameMode::Full);
     foundColony(opening);
-    auto below = QuickGame::fromDos(resources, redFlightFixture(opening, 20));
-    require(below->simulation().census(Side::Red).breeders == 20,
-            "The below-threshold fixture did not restore 20 living breeders");
+    auto below = QuickGame::fromDos(resources, breederFlightFixture(opening, Side::Red, 1));
+    require(below->simulation().census(Side::Red).newQueens == 1,
+            "The unmatched-breeder fixture did not restore its living new queen");
     below->update(125ms);
-    require(below->simulation().census(Side::Red).breeders == 20 &&
+    require(below->simulation().census(Side::Red).breeders == 1 &&
                 !below->yard().redSwarmTurns() && !below->yard().redFlightSize(),
-            "20 red breeders opened a recruitment window");
+            "An unmatched red breeder opened a recruitment window");
 
-    const auto ready = QuickGame::fromDos(resources, redFlightFixture(opening, 21));
+    auto departing = QuickGame::fromDos(resources, breederFlightFixture(opening, Side::Red, 2, true));
+    require(!departing->yard().redSwarmTurns(), "The saved emigrant fixture started a new window");
+    departing->update(125ms);
+    require(departing->yard().redFlightSize() == 2 && departing->yard().redQueens() == 1 &&
+                !departing->simulation().census(Side::Red).breeders,
+            "A saved red emigrant could not meet its living mate on the surface");
+
+    auto loneMale = breederFlightFixture(opening, Side::Red, 1, true);
+    loneMale.set("AlistT", 0xa0, static_cast<std::size_t>(loneMale.get("ListIndexA") - 1));
+    auto abandoned = QuickGame::fromDos(resources, loneMale);
+    for (unsigned turn = 0; turn < YardCampaign::matingTurns; ++turn)
+        abandoned->update(125ms);
+    const auto ended = abandoned->toDos();
+    bool released = false;
+    for (int record = 0; record < ended.get("ListIndexA"); ++record) {
+        const auto i = static_cast<std::size_t>(record);
+        if ((ended.get("AlistT", i) & 0xf0) == 0xa0 && ended.get("AlistM", i) != 16)
+            released = true;
+    }
+    require(released && !abandoned->yard().hasSwarm() && abandoned->yard().history().redStarted == 1,
+            "An unmatched saved red emigrant did not leave flight duty after the grace period");
+
+    const auto ready = QuickGame::fromDos(resources, breederFlightFixture(opening, Side::Red, 21));
     auto &game = *ready;
     require(game.simulation().census(Side::Red).breeders == 21,
             "The flight fixture did not restore 21 living breeders");
@@ -663,7 +812,7 @@ void checkRedFlight(const Resources &resources) {
         const auto &yard = game.yard();
         const auto live = visibleBreeders(game, false, Side::Red);
         if (turn == 0)
-            require(yard.redSwarmTurns() != 0, "21 red breeders did not start recruitment");
+            require(yard.redSwarmTurns() != 0, "Eligible red breeders did not start recruitment");
         departed |= live < previous && yard.redFlightSize() > priorSwarm;
         stored |= departed && yard.redQueens() != 0;
         previous = live;
@@ -702,6 +851,9 @@ void checkRedFlight(const Resources &resources) {
                     "The restored snapshot placed red expansion on a different patch");
 
     YardCampaign exposed(1);
+    require(!exposed.mateRed(2, 0, true) && !exposed.mateRed(0, 2, true) &&
+                !exposed.mateRed(1, 1, false) && exposed.mateRed(1, 1, true),
+            "The red recruitment gate did not require a living queen and both breeder castes");
     exposed.addRedFlight(9, 2);
     require(exposed.hasSwarm(), "A red-only swarm did not attract predation");
     exposed.addFlight(8, 8);
@@ -709,11 +861,80 @@ void checkRedFlight(const Resources &resources) {
     require(exposed.redQueens() == 1 && exposed.redFlightSize() == 7 && exposed.queens() == 7 &&
                 exposed.flightSize() == 7,
             "The bird did not debit occupied swarms and stored queens of both sides");
-    require(!exposed.mateRed(20, true) && exposed.mateRed(21, true),
-            "The red recruitment threshold did not distinguish 20 from 21 breeders");
     exposed.transfer(8, 8);
     require(!exposed.hasSwarm() && exposed.redSwarmTurns() == YardCampaign::matingTurns,
             "Transfer did not clear airborne ants while retaining the recruitment timer");
+}
+
+void checkNaturalRedExpansion(const Resources &resources) {
+    for (const auto seed : {std::uint16_t{0x3751}, std::uint16_t{0x7ffe}}) {
+        QuickGame game(resources, seed, GameMode::Full);
+        foundColony(game);
+        const auto origin = game.yard().current();
+        require(game.yard().history().redStarted == 1 && !game.yard().redQueens(),
+                "Natural red expansion must start with one resident colony and an empty reserve");
+        bool recruited = false, leftTogether = false;
+        std::optional<GridPoint> second;
+        for (unsigned tick = 0; tick < 2'200 && !second; ++tick) {
+            const auto before = game.simulation().census(Side::Red);
+            const auto priorSwarm = game.yard().redFlightSize();
+            game.update(125ms);
+            const auto &after = game.simulation().census(Side::Red);
+            const auto &yard = game.yard();
+            recruited |= yard.redSwarmTurns() && after.hatched > 0 && after.maleBreeders > 0 && after.newQueens > 0;
+            if (yard.redFlightSize() == priorSwarm + 2 && yard.redQueens()) {
+                leftTogether |= before.maleBreeders == after.maleBreeders + 1 &&
+                                before.newQueens == after.newQueens + 1;
+            }
+            if (yard.history().redStarted == 1)
+                continue;
+            for (int y = 0; y < YardCampaign::height && !second; ++y)
+                for (int x = 0; x < YardCampaign::width && !second; ++x)
+                    if (GridPoint{x, y} != origin && yard.patch(x, y).red > 0)
+                        second = GridPoint{x, y};
+        }
+        require(recruited && leftTogether && second && game.yard().history().redStarted == 2 &&
+                    game.yard().current() == origin && !game.yard().queens(),
+                "A naturally raised red pair did not depart and establish a second colony");
+        require(std::max(std::abs(second->x - origin.x), std::abs(second->y - origin.y)) <= 4,
+                "A red founder landed beyond its source patch's flight range");
+        const int publishedPopulation = game.yard().patch(second->x, second->y).red;
+        until(game, YardCampaign::matingTurns, [&] {
+            const auto &yard = game.yard();
+            return !yard.redSwarmTurns() && !yard.redFlightSize() && !yard.redQueens() &&
+                   yard.patch(second->x, second->y).red > publishedPopulation;
+        }, "The red flight did not clear and its new colony did not grow");
+    }
+}
+
+void checkRedLandingRules() {
+    YardCampaign yard(42);
+    const auto origin = yard.current();
+    const GridPoint first{origin.x - 4, origin.y - 4}, second{origin.x, origin.y + 4};
+    const auto wireIndex = [](GridPoint at) {
+        return static_cast<std::size_t>(at.x * YardCampaign::height + at.y);
+    };
+    DosSimSave save;
+    save.set("CurGameType", 2);
+    yard.writeDos(save);
+    for (int x = origin.x - 4; x < YardCampaign::width; ++x)
+        for (int y = origin.y - 4; y <= origin.y + 4; ++y)
+            save.set("YMapPopR", 12, wireIndex({x, y}));
+    yard.readDos(save);
+    require(!yard.mateRed(1, 1, true), "Red recruited into a region without a legal destination");
+
+    save.set("YMapPopR", 0, wireIndex(first));
+    save.set("YMapPopR", 0, wireIndex(second));
+    save.set("QueenStorageR", 3);
+    save.set("SwarmCntR", 6);
+    save.set("SwarmDelayR", 17);
+    yard.readDos(save);
+    const auto started = yard.history().redStarted;
+    yard.advance(0, 12, true);
+    require(yard.patch(first.x, first.y).red == 1 && yard.patch(second.x, second.y).red == 1 &&
+                yard.patch(origin.x, origin.y).red == 12 && yard.redQueens() == 1 &&
+                yard.history().redStarted == started + 2,
+            "Red founders did not fill distinct legal sites before retaining the surplus");
 }
 
 void checkDosTransferredMaps(const Resources &resources) {
@@ -1048,9 +1269,14 @@ void checkScenarios(const antcolonysim::Resources &resources) {
     checkDosSessionFields(resources);
     checkFounderSave(resources);
     checkFounderCapture(resources);
+    checkRedStartingShafts(resources);
     checkCampaign(resources);
+    checkAutomaticQueens();
+    checkAutomaticMating(resources);
     checkDosTransferredMaps(resources);
     checkRedFlight(resources);
+    checkNaturalRedExpansion(resources);
+    checkRedLandingRules();
     checkYardHistory();
     checkExperimental(resources);
     checkCaterpillarScenario(resources);
