@@ -42,7 +42,7 @@ class ColonySimulation {
   public:
     ColonySimulation(SurfaceWorld &surface, Nest &nest, std::vector<std::uint8_t> sineTable,
                      GameMode mode = GameMode::Quick, bool caterpillars = false,
-                     std::optional<RaidPolicy> raidPolicy = {});
+                     std::optional<RaidPolicy> raidPolicy = {}, bool redOpening = false);
     ColonySimulation(const ColonySimulation &) = delete;
     ColonySimulation &operator=(const ColonySimulation &) = delete;
     void step();
@@ -251,6 +251,7 @@ class ColonySimulation {
     static std::size_t index(Nest::Colony c) {
         return c == Nest::Colony::Black ? 0u : 1u;
     }
+    void strengthenRedOpening();
     void rebuildSurfaceRoutes();
     void rebuildNestRoutes(Colony &group, Nest::Colony c);
     void work(Colony &group, Nest::Colony c, Worker &ant, bool &vacantNursery);
@@ -266,6 +267,9 @@ class ColonySimulation {
     [[nodiscard]] std::optional<CombatantId> advanceQueenCare(Colony &group, Nest::Colony side);
     [[nodiscard]] bool provisionQueen(Colony &group, Nest::Colony side, Worker &ant);
     [[nodiscard]] bool eatQueenLocalFood(Colony &group, Nest::Colony side);
+    [[nodiscard]] bool seekQueenFood(Colony &group, Nest::Colony side);
+    [[nodiscard]] bool queenCanStep(const Colony &group, Nest::Colony side, GridDirection heading) const;
+    void stepQueen(Colony &group, Nest::Colony side, GridDirection heading);
     static void recordQueenMeal(Colony &group) noexcept;
     static void setQueenReserve(Colony &group, int raw) noexcept;
     bool renewQueen(Colony &group, Nest::Colony side);
@@ -334,7 +338,12 @@ class ColonySimulation {
     void surfaceForage(Colony &, Nest::Colony, Worker &,
                        std::optional<Nest::Colony> entranceSide = {});
     void growNest(Colony &, Nest::Colony, Worker &);
-    void moveQueen(Colony &, Nest::Colony);
+    void assignWorkerJob(Nest::Colony side, Worker &ant, bool foodDeposit = false);
+    bool expireWorkerJob(Nest::Colony side, Worker &ant);
+    [[nodiscard]] bool hasGroundBrood(Nest::Colony side, GridPoint at) const;
+    [[nodiscard]] bool canLayAt(Nest::Colony side, GridPoint at,
+                               std::optional<GridPoint> vacated = {}) const;
+    void moveQueen(Colony &, Nest::Colony, bool layingBlocked = false);
     void approachActors();
     [[nodiscard]] bool linkedRaidEntrance(GridPoint at, Nest::Colony target) const;
     bool patrolForRaid(Colony &, Worker &);

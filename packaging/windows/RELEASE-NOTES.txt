@@ -1,4 +1,27 @@
-AntColonySim 0.1.5 — Windows x64 playtest
+AntColonySim 0.1.6 — Windows x64 playtest
+
+Ants spend 1/128 of a reserve point per turn and 1/4 of a point per
+successful step. Both costs are 50% of the 0.1.4 rates. Resident queens
+pay the same time cost. The egg-laying cost is separate.
+
+Resident queens accept a ration at 90 reserve or below. Each ration
+adds 10 points. At 30 or below, queens also seek reachable nest food.
+New eggs require separate laying sites. A blocked queen tries to move
+to make room, favoring the center of her chamber.
+
+Workers draw a job at hatch, after depositing food, and after completing
+an indoor assignment. Both colonies start Quick Game without breeders.
+
+New Quick and Full Games start red with five workers, one soldier, a
+resident queen and a two-tile shaft alcove. Red breeder rolls require at
+least 60/100 queen reserve, four stored rations, six workers and eight
+workers plus soldiers. Breeders may make up at most 25% of mobile adults
+after a hatch. A failed breeder roll produces a worker.
+
+When local food and food scent are absent, an exploring worker has a one-in-two chance to favor
+a step into weaker home scent.
+
+Features introduced in 0.1.5
 
 Resident queens can eat food within reach, and workers bring rations from
 elsewhere in the nest. Hungry ants can receive food from nestmates on

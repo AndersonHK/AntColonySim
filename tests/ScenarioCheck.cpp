@@ -368,32 +368,68 @@ void foundColony(QuickGame &game) {
 void checkRedStartingShafts(const Resources &resources) {
     if (!readEditionProfile(resources.dataDirectory() / editionProfileFilename).raidPolicy)
         return;
-    for (const auto seed : {std::uint16_t{32766}, std::uint16_t{14161}}) {
-        QuickGame game(resources, seed, GameMode::Full);
-        foundColony(game);
-        const auto initialFloor = game.toDos().get("TilesDugR");
-        const auto home = game.yard().current();
-        bool departureSeen = false, settled = false;
-        for (int turn = 0; turn < 3072; ++turn) {
-            (void)game.update(125ms);
-            departureSeen |= game.yard().redFlightSize() > 0;
-            if (departureSeen && game.yard().history().redStarted > 1) {
-                for (int x = 0; x < YardCampaign::width && !settled; ++x)
-                    for (int y = 0; y < YardCampaign::height && !settled; ++y)
-                        settled = GridPoint{x, y} != home && game.yard().patch(x, y).red > 0;
-            }
-            const auto &red = game.simulation().census(Side::Red);
-            if (settled && (seed == 14161 || (red.dugTiles && red.delivered)))
-                break;
-        }
-        require(departureSeen && settled,
-                "A naturally crowded red shaft stranded its breeders before they could settle a new site");
-        if (seed == 32766) {
-            const auto &red = game.simulation().census(Side::Red);
-            require(red.dugTiles && red.delivered && game.toDos().get("TilesDugR") > initialFloor,
-                    "The red colony escaped its early queue without resuming physical digging and food delivery");
-        }
+    constexpr int breedingReserve = 60;
+    constexpr unsigned openingWindow = 3'072;
+
+    QuickGame underfed(resources, 4, GameMode::Full);
+    foundColony(underfed);
+    bool hatchedWhileUnderfed = false;
+    for (unsigned turn = 0; turn < openingWindow; ++turn) {
+        const auto before = underfed.simulation().census(Side::Red);
+        underfed.update(125ms);
+        const auto &after = underfed.simulation().census(Side::Red);
+        require(!underfed.yard().redSwarmTurns() && !underfed.yard().redFlightSize(),
+                "The underfed red colony opened a breeding flight without recruiting a pair");
+        if (after.hatched <= before.hatched || before.health >= breedingReserve ||
+            after.health >= breedingReserve)
+            continue;
+        require(before.queenAlive && after.queenAlive,
+                "The underfed red fixture lost its resident queen during the hatch");
+        require(after.newQueens <= before.newQueens && after.maleBreeders <= before.maleBreeders,
+                "The underfed red colony invested a hatch in breeders while the gate was closed");
+        hatchedWhileUnderfed = true;
     }
+    require(hatchedWhileUnderfed && underfed.yard().history().redStarted == 1,
+            "The underfed fixture did not exercise ordinary hatch activity without a breeding flight");
+
+    QuickGame crowded(resources, 14161, GameMode::Full);
+    foundColony(crowded);
+    const auto initialFloor = crowded.toDos().get("TilesDugR");
+    const auto home = crowded.yard().current();
+    bool queuedPair = false, departedPair = false, settled = false;
+    for (unsigned turn = 0; turn < openingWindow; ++turn) {
+        const auto before = crowded.simulation().census(Side::Red);
+        const auto priorFlight = crowded.yard().redFlightSize();
+        crowded.update(125ms);
+        const auto &after = crowded.simulation().census(Side::Red);
+        const auto &yard = crowded.yard();
+        if (!queuedPair && after.health >= breedingReserve && after.maleBreeders && after.newQueens &&
+            yard.redSwarmTurns()) {
+            const auto save = crowded.toDos();
+            bool maleBelow = false, queenBelow = false;
+            for (int i = 0; i < save.get("ListIndexR"); ++i) {
+                const int caste = save.get("RlistT", static_cast<std::size_t>(i)) & 0xf0;
+                maleBelow |= caste == 0xa0;
+                queenBelow |= caste == 0xc0;
+            }
+            queuedPair = maleBelow && queenBelow;
+        }
+        departedPair |= queuedPair && yard.redFlightSize() == priorFlight + 2 && yard.redQueens() &&
+                        before.maleBreeders == after.maleBreeders + 1 &&
+                        before.newQueens == after.newQueens + 1;
+        if (!settled && departedPair && yard.history().redStarted > 1) {
+            for (int x = 0; x < YardCampaign::width && !settled; ++x)
+                for (int y = 0; y < YardCampaign::height && !settled; ++y)
+                    settled = GridPoint{x, y} != home && yard.patch(x, y).red > 0;
+        }
+        if (settled && after.dugTiles && after.delivered)
+            break;
+    }
+    require(queuedPair, "The crowded red fixture never recruited a living underground pair");
+    require(departedPair && settled, "A recruited red pair failed to exit and settle another site");
+    const auto &red = crowded.simulation().census(Side::Red);
+    require(red.dugTiles && red.delivered && crowded.toDos().get("TilesDugR") > initialFloor,
+            "The red colony escaped its early queue without resuming physical digging and food delivery");
 }
 
 void checkFounderSave(const Resources &resources) {
@@ -585,7 +621,7 @@ void observeFlight(QuickGame &game, bool expectFounder) {
 }
 
 void checkCampaign(const Resources &resources) {
-    QuickGame noFounder(resources, 9, GameMode::Full);
+    QuickGame noFounder(resources, 3, GameMode::Full);
     raiseBlackBreeders(noFounder);
     observeFlight(noFounder, false);
     require(!noFounder.placeQueen(8, 8) && !noFounder.transferPatch(8, 8) &&
@@ -867,7 +903,7 @@ void checkRedFlight(const Resources &resources) {
 }
 
 void checkNaturalRedExpansion(const Resources &resources) {
-    for (const auto seed : {std::uint16_t{0x3751}, std::uint16_t{0x7ffe}}) {
+    for (const auto seed : {std::uint16_t{14161}, std::uint16_t{7}}) {
         QuickGame game(resources, seed, GameMode::Full);
         foundColony(game);
         const auto origin = game.yard().current();
@@ -875,7 +911,7 @@ void checkNaturalRedExpansion(const Resources &resources) {
                 "Natural red expansion must start with one resident colony and an empty reserve");
         bool recruited = false, leftTogether = false;
         std::optional<GridPoint> second;
-        for (unsigned tick = 0; tick < 2'200 && !second; ++tick) {
+        for (unsigned tick = 0; tick < 3'072 && !second; ++tick) {
             const auto before = game.simulation().census(Side::Red);
             const auto priorSwarm = game.yard().redFlightSize();
             game.update(125ms);

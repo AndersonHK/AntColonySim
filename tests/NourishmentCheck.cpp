@@ -21,22 +21,18 @@ void checkClocksAndThresholds() {
     Nourishment body;
     require(body.health() == 100 && body.carriedUnits() == 0 && !body.wantsFood(),
             "Initial player stock differs");
-    body.advanceTurn();
-    require(body.healthRaw() == points(100) - points(1) / Nourishment::turnsPerUnit,
-            "The first idle turn did not spend a fractional reserve");
-    for (unsigned i = 2; i < Nourishment::turnsPerUnit; ++i)
+    for (unsigned turn = 1; turn <= 64; ++turn) {
         body.advanceTurn();
-    body.successfulStep();
-    body.successfulStep();
-    require(body.healthRaw() == points(100) - points(1) * 71 / 72 - points(8) / 9,
-            "The separate movement and idle clocks did not keep their fractions");
-    body.advanceTurn();
-    body.successfulStep();
-    require(body.healthRaw() == points(99) - points(12) / 9 && body.health() == 98,
-            "Overlapping turn and movement costs did not both apply");
-    for (int step = 3; step < 90; ++step)
+        require(body.healthRaw() == points(100) - 2 * turn,
+                "An idle turn did not spend exactly 1/128 of a point");
+    }
+    for (unsigned step = 1; step <= 8; ++step) {
         body.successfulStep();
-    require(body.healthRaw() == points(59), "Movement did not consume exactly four units per nine steps");
+        require(body.healthRaw() == points(100) - 128 - 64 * step,
+                "A successful step did not spend exactly 1/4 of a point");
+    }
+    require(body.healthRaw() == points(98) - 128 && body.health() == 98,
+            "Overlapping turn and movement costs did not both apply");
 
     Nourishment worker(30);
     require(!worker.wantsFood() && !worker.wantsFood(Nourishment::urgentHungerThreshold),
@@ -44,10 +40,6 @@ void checkClocksAndThresholds() {
     worker.advanceTurn();
     require(worker.health() == 30 && worker.wantsFood() && !worker.aboveHealth(30),
             "The hunger comparison used the displayed whole point");
-    for (unsigned i = 1; i < Nourishment::turnsPerUnit; ++i)
-        worker.advanceTurn();
-    require(worker.healthRaw() == points(29) && worker.wantsFood(),
-            "Worker reserve did not age below the hunger threshold");
     Nourishment urgent(10);
     require(urgent.wantsFood() && !urgent.wantsFood(Nourishment::urgentHungerThreshold),
             "Urgent threshold should be strict");
@@ -57,9 +49,9 @@ void checkClocksAndThresholds() {
                 urgent.wantsFood(Nourishment::urgentHungerThreshold),
             "Empty health underflowed or failed the urgent threshold");
     Nourishment lastPoint(1);
-    for (unsigned turn = 1; turn < Nourishment::turnsPerUnit; ++turn)
+    for (unsigned turn = 0; turn < 127; ++turn)
         lastPoint.advanceTurn();
-    require(lastPoint.alive() && lastPoint.healthRaw() == 4 && lastPoint.health() == 1,
+    require(lastPoint.alive() && lastPoint.healthRaw() == 2 && lastPoint.health() == 1,
             "A positive subpoint reserve was displayed or treated as dead");
     lastPoint.advanceTurn();
     require(!lastPoint.alive() && lastPoint.health() == 0,
@@ -155,7 +147,7 @@ void checkSelfConsumption() {
     body.successfulStep();
     body.successfulStep();
     body.successfulStep();
-    require(body.eatCarried() == points(12) / 9 && body.carriedRaw() == points(90) - points(12) / 9 &&
+    require(body.eatCarried() == 192 && body.carriedRaw() == points(90) - 192 &&
                 body.healthRaw() == Nourishment::maximumRaw,
             "Later self-feeding did not debit only the retained fluid");
 }
@@ -184,21 +176,21 @@ void checkEmergencySharing() {
 
 void checkFractionalSharing() {
     Nourishment donor(1), recipient(1);
-    for (unsigned turn = 1; turn < Nourishment::turnsPerUnit; ++turn)
+    for (unsigned turn = 0; turn < 127; ++turn)
         recipient.advanceTurn();
     require(donor.takeRation() && recipient.receiveCarried(nestmate, player, donor) ==
-                FoodExchangeResult{Status::Transferred, points(100) - 4} &&
-                recipient.healthRaw() == points(100) && donor.carriedRaw() == 4 &&
+                FoodExchangeResult{Status::Transferred, points(100) - 2} &&
+                recipient.healthRaw() == points(100) && donor.carriedRaw() == 2 &&
                 !donor.hasWholeRation(),
             "Opening a whole ration lost its fractional remainder");
     Nourishment hungry(0);
-    require(donor.feedHungryNestmate(player, secondNestmate, hungry) == 4 &&
-                hungry.healthRaw() == 4 && hungry.alive() && donor.carriedRaw() == 0 &&
+    require(donor.feedHungryNestmate(player, secondNestmate, hungry) == 2 &&
+                hungry.healthRaw() == 2 && hungry.alive() && donor.carriedRaw() == 0 &&
                 donor.healthRaw() == points(1),
             "Sharing a subpoint remainder lost energy or drew from the donor's body");
     require(donor.takeRation() && donor.feedHungryNestmate(player, secondNestmate, hungry) == points(10) &&
                 !donor.hasWholeRation() && donor.carriedRaw() == points(90) &&
-                donor.healthRaw() == points(1) && hungry.healthRaw() == points(10) + 4,
+                donor.healthRaw() == points(1) && hungry.healthRaw() == points(10) + 2,
             "Automatic feeding did not spend the whole ration before body reserve");
     Nourishment healthy(33), empty(0);
     healthy.successfulStep();

@@ -77,7 +77,9 @@ void checkWorkerStarvation() {
             "The starvation fixture did not restore the intended mobile ant roster");
 
     // The first empty tick counts toward the 100-tick grace period.
-    constexpr unsigned deadline = Nourishment::maximumHealth * Nourishment::turnsPerUnit + 99;
+    constexpr unsigned turnsUntilEmpty =
+        (Nourishment::maximumRaw + Nourishment::basalRawPerTurn - 1) / Nourishment::basalRawPerTurn;
+    constexpr unsigned deadline = turnsUntilEmpty + 99;
     for (unsigned tick = 1; tick < deadline; ++tick)
         colony.step();
     require(colony.encounters().deaths == 0 && colony.encounters().mobileCargoMeals == 0 &&

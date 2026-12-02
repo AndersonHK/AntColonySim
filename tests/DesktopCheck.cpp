@@ -126,6 +126,7 @@ void checkArchiveTitles(const Resources &resources) {
     QuickGame game(resources, testSeed);
     GameDesktop desktop(resources, 30);
     desktop.begin(game);
+    game.showPlane(true, Side::Red);
     const ui::BitmapFont font(resources.fontFile(3));
     const auto palette = resources.palette();
     const auto close = resources.picture(100);
@@ -135,7 +136,8 @@ void checkArchiveTitles(const Resources &resources) {
         const std::size_t first = 44 + ui::littleWord(wire, 12) * 4;
         const std::size_t title = first + ui::littleWord(wire, first + 34);
         require(wire.at(title + 33) == 18, "The archive fixture has no window title");
-        const auto captionText = ui::nullTerminatedText(ui::Bytes(wire).subspan(title + 46));
+        const auto archiveCaption = ui::nullTerminatedText(ui::Bytes(wire).subspan(title + 46));
+        const auto captionText = id == 19 ? std::string_view{"Black Caste"} : std::string_view{archiveCaption};
         const auto frame = ui::readWindow(resources, id).front();
         const auto flags = ui::littleWord(wire, 28);
         WindowStack stack({0, 17, 640, 480}, 18, 14);
@@ -147,6 +149,9 @@ void checkArchiveTitles(const Resources &resources) {
         require(stack.add(std::move(panel)), "Could not prepare reference caption geometry");
         const auto caption = stack.chrome(id)->caption;
         const ui::Rect clip{{caption.left, caption.top, caption.right, caption.bottom}};
+        if (id == 19)
+            require(font.width(captionText) + 4 <= clip.right() - clip.left(),
+                    "Black caste title does not fit the archive caption");
         const auto x = std::max(caption.left + 2,
                                 (caption.left + caption.right - font.width(captionText)) / 2);
         const auto y = (caption.top + caption.bottom - font.height()) / 2;
@@ -159,7 +164,7 @@ void checkArchiveTitles(const Resources &resources) {
         for (std::size_t i = 0; i < pixels.size(); ++i) {
             if (expected.data()[i] != ui::menuForeground)
                 continue;
-            require(pixels[i] == palette[ui::menuForeground], "Archive caption glyph is missing");
+            require(pixels[i] == palette[ui::menuForeground], "Desktop caption glyph is missing");
             ++checked;
         }
         require(checked != 0, "The archive caption fixture drew no glyphs");

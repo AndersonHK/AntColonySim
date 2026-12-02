@@ -852,6 +852,8 @@ void GameDesktop::State::renderPanel(const QuickGame &g, const WindowState &w) {
         title = "SimAnt - " + scenarioNames.at(names.at(static_cast<unsigned>(g.mode())));
     } else if (w.id == Map)
         title = planeName(g) + " - Overview";
+    else if (w.id == Caste)
+        title = "Black Caste";
     else if (w.id == resultPanel && resultPhase == ResultPhase::Score) {
         title = g.mode() == GameMode::Full ? "Full Game" : "Quick Game";
         title += g.outcome() == CampaignOutcome::Won ? " won" : " lost";

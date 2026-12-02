@@ -19,10 +19,10 @@ std::vector<std::uint8_t> loadSineTable(const Resources &resources) {
 } // namespace
 struct QuickGame::Patch {
     Patch(std::uint16_t seed, Nest::Start start, const std::vector<std::uint8_t> &sine,
-          GameMode mode, const std::optional<RaidPolicy> &raidPolicy)
+          GameMode mode, const std::optional<RaidPolicy> &raidPolicy, bool redOpening = false)
         : world(seed, start.houseLayout), nest(world, start),
           colony(world, nest, sine, mode, mode != GameMode::Tutorial && mode != GameMode::Full,
-                 raidPolicy) {}
+                 raidPolicy, redOpening) {}
     SurfaceWorld world;
     Nest nest;
     ColonySimulation colony;
@@ -33,9 +33,10 @@ QuickGame::QuickGame(const Resources &resources, std::uint16_t seed, GameMode mo
 
 QuickGame::QuickGame(const Resources &resources, YardCampaign yard, GameMode mode)
     : QuickGame(resources, std::move(yard), mode,
-                readEditionProfile(resources.dataDirectory() / editionProfileFilename)) {}
+                readEditionProfile(resources.dataDirectory() / editionProfileFilename), true) {}
 
-QuickGame::QuickGame(const Resources &resources, YardCampaign yard, GameMode mode, EditionProfile profile)
+QuickGame::QuickGame(const Resources &resources, YardCampaign yard, GameMode mode, EditionProfile profile,
+                     bool redOpening)
     : mode_(mode), scoreRules_(std::move(profile.score)), raidPolicy_(std::move(profile.raidPolicy)),
       yard_(std::move(yard)),
       yardLife_(yard_.currentSeed(), std::move(profile.yardActors),
@@ -44,7 +45,7 @@ QuickGame::QuickGame(const Resources &resources, YardCampaign yard, GameMode mod
       patch_(std::make_unique<Patch>(
           yard_.currentSeed(),
           Nest::Start{mode == GameMode::Full ? 0 : 1, 1, mode != GameMode::Experimental}, sine_,
-          mode, raidPolicy_)),
+          mode, raidPolicy_, redOpening)),
       worldRenderer_(std::make_unique<LocalWorldRenderer>(resources, mode == GameMode::Full)) {
     if (mode_ == GameMode::Experimental) {
         view_.select(false, Nest::Colony::Black);
@@ -192,7 +193,9 @@ std::unique_ptr<QuickGame> QuickGame::fromDos(const Resources &resources, const 
         throw std::runtime_error("Invalid DOS game mode, time or active yard patch");
     const auto seed =
         static_cast<std::uint16_t>(save.get("YMapSeeds", patch.y * YardCampaign::width + patch.x));
-    auto g = std::make_unique<QuickGame>(resources, seed ? seed : std::uint16_t{1}, dosModes[mode]);
+    auto g = std::unique_ptr<QuickGame>(new QuickGame(
+        resources, YardCampaign(seed ? seed : std::uint16_t{1}), dosModes[mode],
+        readEditionProfile(resources.dataDirectory() / editionProfileFilename), false));
     g->view_.setTracking(save.get("OptionStates", 0) != 0);
     g->imported_ = std::make_unique<DosSimSave>(save);
     g->yard_.readDos(save);

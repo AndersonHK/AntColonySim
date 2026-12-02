@@ -106,10 +106,10 @@ void checkNourishmentDosRoundTrip(SurfaceWorld &surface) {
                 "Reloaded DOS health or player occupancy differs from its encoded state");
     };
     check(100, 0, 100, 0);
-    check(42, Nourishment::turnsPerUnit / 2, 42, 0);
-    check(42, Nourishment::turnsPerUnit / 2 + 1, 41, 0);
-    check(1, Nourishment::turnsPerUnit - 1, 1, 0);
-    check(1, Nourishment::turnsPerUnit, 0, 1);
+    check(42, 64, 42, 0); // 128 raw units spent, exactly half a point.
+    check(42, 65, 41, 0); // 130 raw units spent, just over half a point.
+    check(1, 127, 1, 0);  // A positive subpoint reserve saves alive.
+    check(1, 128, 0, 1);
     check(0, 0, 0, 1);
 }
 

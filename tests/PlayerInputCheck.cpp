@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <stdexcept>
 
@@ -22,6 +23,7 @@ void require(bool condition, const char *message) {
 struct PlayerSession {
     QuickGame game;
     GameDesktop desktop;
+    std::uint64_t successfulSteps{};
 
     PlayerSession(const Resources &resources, std::uint16_t seed)
         : game(resources, seed), desktop(resources, 30) {
@@ -44,9 +46,17 @@ struct PlayerSession {
                 "Desktop click did not map to the requested tile and plane");
     }
 
+    Nest::StepResult update() {
+        const auto before = game.yellow();
+        const auto event = game.update(125ms);
+        const auto after = game.yellow();
+        successfulSteps += before.x != after.x || before.y != after.y;
+        return event;
+    }
+
     template <typename Goal> bool advance(unsigned limit, const Goal &arrived) {
         for (unsigned t = 0; t < limit && !arrived(); ++t)
-            if (game.update(125ms) == Nest::StepResult::Rejected)
+            if (update() == Nest::StepResult::Rejected)
                 return false;
         return arrived();
     }
@@ -68,13 +78,27 @@ struct PlayerSession {
     void enter(GridPoint hole, Side side) {
         click(hole, false, side);
         const GridPoint landing{hole.y, 1};
-        require(reaches(landing, true, side) && game.underground() && game.viewedColony() == side,
+        const auto mouthOccupied = [&] {
+            if (game.yellow().underground)
+                return false;
+            const auto marker = game.lifeAt(hole.x, hole.y);
+            return marker != 0 && marker != 0xff;
+        };
+        bool landed = reaches(landing, true, side);
+        // Live surface traffic can interrupt the order while the player is still en route.
+        for (unsigned retry = 0; retry < 3 && !landed && mouthOccupied(); ++retry) {
+            require(advance(32, [&] { return !mouthOccupied(); }),
+                    "The entrance never cleared after another actor blocked the order");
+            click(hole, false, side);
+            landed = reaches(landing, true, side);
+        }
+        require(landed && game.underground() && game.viewedColony() == side,
                 "Desktop entrance click did not land in the selected colony plane");
     }
 
     void waitForFoodHandling(unsigned limit) {
         for (unsigned t = 0; t < limit; ++t) {
-            const auto step = game.update(125ms);
+            const auto step = update();
             if (step == Nest::StepResult::FoodHandled)
                 return;
             require(step != Nest::StepResult::Rejected, "The player food order was rejected");
@@ -112,13 +136,20 @@ void checkHungrySurfaceFood(const Resources &resources) {
 
     // Ordinary walking depletes the ant's reserve without test-only health setters.
     constexpr std::array route{GridPoint{8, 50}, GridPoint{38, 50}, GridPoint{38, 15},
-                               GridPoint{8, 15}, GridPoint{8, 50}};
+                               GridPoint{8, 15}, GridPoint{8, 50}, GridPoint{38, 50}, GridPoint{38, 15}, GridPoint{8, 15}, GridPoint{8, 50}, GridPoint{38, 50}};
     for (const auto at : route) {
         player.click(at, false, Side::Black);
         require(player.reaches(at, false, Side::Black), "Could not walk the seeded surface route");
     }
     require(game.yellowHealth() < Nourishment::hungerThreshold && !game.yellow().carryingFood,
             "The surface route did not leave the ant hungry and empty-handed");
+    const auto spent = Nourishment::basalRawPerTurn * game.turns() + Nourishment::movementRawPerStep * player.successfulSteps;
+    require(spent < Nourishment::maximumRaw, "The recorded walk should leave a positive reserve");
+    const auto expected = Nourishment::wholePoints(Nourishment::maximumRaw - static_cast<unsigned>(spent));
+    const auto worn = game.toDos();
+    require(game.yellowHealth() == expected && worn.get("MeHealth") == static_cast<int>(expected) &&
+                QuickGame::fromDos(resources, worn)->yellowHealth() == expected,
+            "The player route did not apply both movement and turn costs through the DOS health boundary");
 
     constexpr GridPoint pile{59, 43};
     const int pieces = foodUnits(game.groundAt(pile.x, pile.y), 0x48);
@@ -183,7 +214,8 @@ void checkNestMealAccounting(const Resources &resources, Side side) {
 }
 
 void checkTerrainAndPlanes(const Resources &resources) {
-    PlayerSession player(resources, 13);
+    // Both portals can be exercised without a player death interrupting the crossing.
+    PlayerSession player(resources, 1);
     auto &game = player.game;
     constexpr GridPoint edge{31, 8}, packed{31, 17}, grass{20, 0};
     const auto edgeTile = game.groundAt(edge.x, edge.y);

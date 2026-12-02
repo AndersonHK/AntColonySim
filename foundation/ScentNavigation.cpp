@@ -1,7 +1,9 @@
 #include "ScentNavigation.h"
+#include "SurfaceScentField.h"
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
 
 namespace antcolonysim {
 namespace {
@@ -35,6 +37,41 @@ std::optional<GridDirection> forageDirection(GridDirection heading, const ScentS
     const auto bearing =
         clockwiseDirections[static_cast<std::size_t>(strongest - sample.neighbors.begin())];
     return steer(heading, bearing, turns);
+}
+
+std::optional<GridDirection>
+exploreDirection(GridPoint at, const SurfaceScentField &home, const ScentSample &food,
+                  std::span<const GridDirection> legal, GridDirection heading,
+                  GridDirection ordinary, unsigned randomSample) noexcept {
+    if (food.current || std::ranges::any_of(food.neighbors, [](unsigned strength) { return strength != 0; }))
+        return std::nullopt;
+
+    const auto currentCell = SurfaceScentField::cellOf(at);
+    const auto ordinaryStrength = home.sample(gridNeighbor(at, ordinary));
+    auto lowest = ordinaryStrength;
+    int tightestTurn = 4;
+    std::array<GridDirection, clockwiseDirections.size()> choices{};
+    std::size_t count = 0;
+    for (const auto direction : legal) {
+        const auto next = gridNeighbor(at, direction);
+        if (SurfaceScentField::cellOf(next) == currentCell)
+            continue;
+        const auto strength = home.sample(next);
+        const auto delta = std::abs(static_cast<int>(direction) - static_cast<int>(heading));
+        const auto turn = std::min(delta, 8 - delta);
+        if (turn == 4 || strength >= ordinaryStrength || strength > lowest ||
+            (strength == lowest && turn > tightestTurn))
+            continue;
+        if (strength < lowest || turn < tightestTurn) {
+            lowest = strength;
+            tightestTurn = turn;
+            count = 0;
+        }
+        choices[count++] = direction;
+    }
+    if (!count)
+        return std::nullopt;
+    return choices[randomSample % count];
 }
 
 std::optional<GridDirection> homeDirection(GridDirection heading, const ScentSample &sample,

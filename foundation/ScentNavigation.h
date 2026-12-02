@@ -4,6 +4,7 @@
 
 #include <array>
 #include <optional>
+#include <span>
 
 namespace antcolonysim {
 
@@ -24,6 +25,15 @@ using ScentTurnTable =
                                                            const ScentSample &sample,
                                                            GridDirection randomDirection,
                                                            const ScentTurnTable &turns) noexcept;
+
+class SurfaceScentField;
+
+// Look for a legal step into a weaker home-scent tile when food scent is absent.
+// A null result retains the caller's ordinary wander.
+[[nodiscard]] std::optional<GridDirection>
+exploreDirection(GridPoint at, const SurfaceScentField &home, const ScentSample &food,
+                 std::span<const GridDirection> legal, GridDirection heading,
+                 GridDirection ordinary, unsigned randomSample) noexcept;
 
 // Homeward movement uses the supplied home bearing or search direction when
 // there is no useful scent to follow, including at a local maximum.

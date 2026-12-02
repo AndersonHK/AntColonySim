@@ -77,7 +77,7 @@ unsigned ColonySimulation::loseCarriedBrood(Colony &group, CombatantId carrier) 
 
 bool ColonySimulation::nurseryVacancy(const Colony &group, Nest::Colony side,
                                       std::optional<CombatantId> courier) const {
-    if (!group.census.queenAlive || group.brood.size() < 2 ||
+    if (!group.census.queenAlive || group.brood.empty() ||
         (side == Nest::Colony::Black && !taskWeights_[2]))
         return false;
     int foragers = 0;
@@ -94,10 +94,13 @@ bool ColonySimulation::nurseryVacancy(const Colony &group, Nest::Colony side,
     if (foragers < 2)
         return false;
 
-    // An old stack can justify one nursery appointment even without a recent delivery.
+    // A maturing egg near the queen or a legacy stack can still need nursery space.
+    const auto laying = gridNeighbor(group.tail, clockwiseDirections[(group.queenDirection + 4) % 8]);
     std::array<std::uint8_t, Nest::width * Nest::height> seen{};
     for (const auto &egg : group.brood) {
         if (egg.carrier) continue;
+        if (egg.stage > 1 && (distance(egg.at, laying) <= 1 || distance(egg.at, group.tail) <= 2))
+            return true;
         auto &cell = seen[tileIndex(egg.at)];
         if (cell && (cell == 2 || egg.stage > 1))
             return true;
@@ -125,6 +128,15 @@ bool ColonySimulation::nurseBrood(Colony &group, Nest::Colony side, Worker &ant,
     for (const auto &egg : group.brood)
         if (!egg.carrier)
             ++restingBrood[tileIndex(egg.at)];
+    const auto plane = index(side) + 1;
+    for (const auto &life : dormantDosLife_) {
+        const int stage = life.type & 0x7f;
+        if (life.plane == plane && stage >= 1 && stage <= 7)
+            ++restingBrood[tileIndex(life.at)];
+    }
+    const auto nearLaying = [&](GridPoint at) {
+        return distance(at, laying) <= 1 || distance(at, group.tail) <= 2;
+    };
     const auto bare = [&](GridPoint at) {
         return open(at) && nest_.tile(at.x, at.y, side) < 0x10 && !restingBrood[tileIndex(at)];
     };
@@ -135,7 +147,7 @@ bool ColonySimulation::nurseBrood(Colony &group, Nest::Colony side, Worker &ant,
             int bestRoom = -1;
             for (const auto heading : clockwiseDirections) {
                 const auto point = gridNeighbor(at, heading);
-                if (point == laying || distance(point, source) < 2 || !bare(point)) continue;
+                if (nearLaying(point) || distance(point, source) < 2 || !bare(point)) continue;
                 const int room = static_cast<int>(std::ranges::count_if(clockwiseDirections,
                     [&](GridDirection next) { return bare(gridNeighbor(point, next)); }));
                 if (room > bestRoom) {
@@ -154,8 +166,7 @@ bool ColonySimulation::nurseBrood(Colony &group, Nest::Colony side, Worker &ant,
             if (egg.carrier) continue;
             const auto index = tileIndex(egg.at);
             const bool stacked = restingBrood[index] > 1;
-            if (backlogOnly ? (!stacked || egg.stage == 1)
-                            : (!stacked && (egg.at != laying || egg.stage == 1)))
+            if (egg.stage == 1 || (!stacked && !nearLaying(egg.at)))
                 continue;
             auto &best = pickup[index];
             if (!best || egg.stage > group.brood[best - 1u].stage)
@@ -195,6 +206,7 @@ bool ColonySimulation::nurseBrood(Colony &group, Nest::Colony side, Worker &ant,
         cargo->at = nursery;
         cargo->carrier.reset();
         ++group.census.broodRelocations;
+        assignWorkerJob(side, ant);
     }
     return true;
 }

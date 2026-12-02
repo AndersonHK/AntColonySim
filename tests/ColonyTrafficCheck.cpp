@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -49,6 +50,7 @@ bool verifyTraffic(std::uint16_t seed, const std::vector<std::uint8_t> &sine,
     unsigned deliveriesAt2200 = 0;
     bool storedBelowMouth = false;
     bool storedBelowApproach = false;
+    bool lateForagerOutside = false;
     for (unsigned turn = 1; turn <= 4'400; ++turn) {
         const unsigned before = simulation.census(red).delivered;
         simulation.step();
@@ -56,6 +58,17 @@ bool verifyTraffic(std::uint16_t seed, const std::vector<std::uint8_t> &sine,
         const unsigned after = simulation.census(red).delivered;
         if (turn == 2'200)
             deliveriesAt2200 = after;
+        if (turn > 2'200 && !(turn & 31) && !lateForagerOutside) {
+            for (int x = 0; x < SurfaceWorld::width && !lateForagerOutside; ++x)
+                for (int y = 0; y < SurfaceWorld::height; ++y) {
+                    const auto marker = world.life(x, y);
+                    const auto caste = marker & 0x70;
+                    if (marker >= 0x80 && marker < 0xfe && (caste == 0x10 || caste == 0x30)) {
+                        lateForagerOutside = true;
+                        break;
+                    }
+                }
+        }
         if (after == before)
             continue;
         for (int x = 0; x < Nest::width; ++x) {
@@ -72,16 +85,8 @@ bool verifyTraffic(std::uint16_t seed, const std::vector<std::uint8_t> &sine,
         }
     }
 
-    bool foragerOutside = false;
-    for (int x = 0; x < SurfaceWorld::width; ++x) {
-        for (int y = 0; y < SurfaceWorld::height; ++y) {
-            const auto marker = world.life(x, y);
-            const auto caste = marker & 0x70;
-            foragerOutside |= marker >= 0x80 && marker < 0xfe && (caste == 0x10 || caste == 0x30);
-        }
-    }
     const auto final = redTunnelSize(nest);
-    require(foragerOutside && simulation.census(red).delivered > deliveriesAt2200,
+    require(lateForagerOutside && simulation.census(red).delivered > deliveriesAt2200,
             "Red exit traffic stalled after turn 2200");
     require(storedBelowMouth, "Red did not leave physical food below the entrance landing");
     // The delivery counter updates after a successful tile write. A hungry colony can eat
@@ -290,6 +295,126 @@ void verifyLoadedCarrierPocket(bool landing, bool blocked) {
             "Carrier did not deposit its one ration after leaving the pocket");
 }
 
+struct WorkerJobFixture {
+    SurfaceWorld world{42};
+    Nest nest{world, Nest::Start{0, 0, false}};
+    ColonySimulation colony{world, nest, {}, GameMode::Experimental};
+    DosSimSave save;
+
+    WorkerJobFixture() {
+        require(world.placeStartingEntrance(false, 32), "Worker assignment fixture has no entrance");
+        save.set("MeMode", 2);
+        save.set("HealthB", 100);
+        save.set("ListIndexB", 1);
+        std::ranges::fill(save.record("MapB"), std::uint8_t{0x2f});
+        floor({32, 0}, 0x18);
+        for (int y = 1; y <= 7; ++y)
+            floor({32, y});
+    }
+
+    void floor(GridPoint at, std::uint8_t value = 0) {
+        save.record("MapB")[static_cast<std::size_t>(at.x * Nest::height + at.y)] = value;
+    }
+
+    void load(GridPoint at, int type, int job, ColonySimulation::Weights weights) {
+        save.set("BlistX", at.x, 0);
+        save.set("BlistY", at.y, 0);
+        save.set("BlistT", type, 0);
+        save.set("BlistM", job, 0);
+        nest.readDos(save);
+        colony.readDos(save);
+        colony.rebuildDosRoutes();
+        colony.setAllocation(true, {100, 0, 0});
+        colony.setAllocation(false, weights, true);
+    }
+
+    std::optional<int> indoorJob() const {
+        DosSimSave state;
+        colony.writeDos(state);
+        for (int slot = 0; slot < state.get("ListIndexB"); ++slot) {
+            const int marker = state.get("BlistT", slot) & 0xf8;
+            if (marker == 0x10 || marker == 0x08 || marker == 0x18 || marker == 0x28)
+                return state.get("BlistM", slot);
+        }
+        return std::nullopt;
+    }
+};
+
+void verifyWorkerJobBoundaries() {
+    constexpr ColonySimulation::Weights forage{100, 0, 0}, dig{0, 100, 0}, nurse{0, 0, 100};
+    constexpr int forageMode = 2, digMode = 4, nurseMode = 1;
+    for (const auto &[weights, expected] : {std::pair{forage, forageMode}, std::pair{dig, digMode},
+                                            std::pair{nurse, nurseMode}}) {
+        WorkerJobFixture hatch;
+        hatch.save.set("Cycle", 31);
+        hatch.load({32, 3}, 7, 8, weights);
+        hatch.colony.step();
+        require(hatch.colony.census(Side::Black).hatched == 1 && hatch.indoorJob() == expected,
+                "A worker hatch did not take the existing allocation weights");
+
+        WorkerJobFixture deposit;
+        deposit.load({32, 7}, 0x1a, 3, weights);
+        deposit.colony.step();
+        require(deposit.colony.census(Side::Black).delivered == 1 && deposit.indoorJob() == expected,
+                "A food deposit did not give the worker its next job");
+    }
+
+    WorkerJobFixture soldier;
+    std::ranges::fill(soldier.save.record("MapB"), std::uint8_t{0x2f});
+    soldier.floor({32, 7});
+    soldier.load({32, 7}, 0x3a, 3, nurse);
+    const auto soldierMode = [&] {
+        DosSimSave state;
+        soldier.colony.writeDos(state);
+        require(state.get("ListIndexB") == 1 && (state.get("BlistT", 0) & 0xf8) == 0x30,
+                "The food-delivery fixture lost its soldier");
+        return state.get("BlistM", 0);
+    };
+    soldier.colony.step();
+    require(soldier.colony.census(Side::Black).delivered == 1 && soldierMode() == nurseMode,
+            "A soldier no longer drew its legacy job after depositing food");
+    for (int turn = 0; turn < 16; ++turn)
+        soldier.colony.step();
+    require(soldierMode() == forageMode, "A soldier did not finish its legacy indoor duty");
+
+    WorkerJobFixture spoil;
+    spoil.load({32, 1}, 0x2a, 5, nurse);
+    spoil.colony.step();
+    require(!spoil.indoorJob(), "The digger did not reach the surface with its spoil");
+    for (int turn = 0; turn < 4 && !spoil.indoorJob(); ++turn)
+        spoil.colony.step();
+    require(spoil.indoorJob() == nurseMode,
+            "Disposing of dirt did not give the worker its new indoor job and a route home");
+
+    WorkerJobFixture brood;
+    brood.floor({31, 5});
+    brood.floor({30, 5});
+    brood.save.set("BlistS", 3, 0);
+    brood.load({32, 4}, 0x0a, nurseMode, forage);
+    require(brood.colony.census(Side::Black).carriedBrood == 1, "The brood fixture lost its carried egg");
+    brood.colony.step();
+    require(brood.indoorJob() == nurseMode && !brood.colony.census(Side::Black).broodRelocations,
+            "Nursery travel changed the worker's job before setting down its load");
+    for (int turn = 0; turn < 12 && !brood.colony.census(Side::Black).broodRelocations; ++turn)
+        brood.colony.step();
+    require(brood.colony.census(Side::Black).broodRelocations == 1 && brood.indoorJob() == forageMode,
+            "A nurse did not take its next job after physically setting down its egg");
+
+    for (const auto &[loadedJob, weights, nextJob] : {
+             std::tuple{digMode, nurse, nurseMode}, std::tuple{nurseMode, dig, digMode}}) {
+        WorkerJobFixture blocked;
+        std::ranges::fill(blocked.save.record("MapB"), std::uint8_t{0x2f});
+        blocked.floor({32, 4});
+        blocked.load({32, 4}, 0x12, loadedJob, weights);
+        for (int turn = 0; turn < 15; ++turn) {
+            blocked.colony.step();
+            require(blocked.indoorJob() == loadedJob, "An inactive worker drew a job before duty expiry");
+        }
+        blocked.colony.step();
+        require(blocked.indoorJob() == nextJob, "An expired indoor duty did not draw a new job");
+    }
+}
+
 void verifyDeepRedDelivery() {
     SurfaceWorld world(42);
     Nest nest(world, Nest::Start{0, 0, false});
@@ -386,6 +511,7 @@ void verifyUrgentSurfaceMeal(Side side) {
 } // namespace
 
 void checkColonyTraffic(const antcolonysim::Resources &resources) {
+    verifyWorkerJobBoundaries();
     verifyBreederQueue(resources, GameMode::Quick);
     verifyBreederQueue(resources, GameMode::Full);
     verifyBreederQueue(resources, GameMode::Quick, true);

@@ -415,6 +415,11 @@ def smoke(candidate, data, report, require_vulkan, require_audio, forage, verifi
             if api.display_configuration() != display_before or api.foreground_window() != foreground_before:
                 raise RuntimeError("Desktop display settings or foreground focus changed during the autosave test")
             print(f"DOS autosave written after {elapsed:.2f} real seconds and restored directly. {restored}")
+        if require_audio:
+            # Weather and wildlife submit ambient cues as the simulation advances.
+            channels = ("music_clips", "ambient_clips", "effects_clips", "dig_voices_started")
+            until("offline music, ambient and excavation effects",
+                  lambda snap: all(int(snap[key]) > 0 for key in channels), 45)
         final=state()
         expected_hash=hashlib.sha256(candidate.read_bytes()).hexdigest()
         if final["build_sha256"]!=expected_hash:
@@ -425,8 +430,6 @@ def smoke(candidate, data, report, require_vulkan, require_audio, forage, verifi
             raise RuntimeError(f"Vulkan depth and cutout readback failed: {final}")
         if int(final["audio_device_opens"]) != 0:
             raise RuntimeError("A headless game attempted to open the system audio endpoint")
-        if require_audio and any(int(final[k]) < 1 for k in ("music_clips","ambient_clips","effects_clips","dig_voices_started")):
-            raise RuntimeError(f"Missing offline music, ambient or effect submission: {final}")
         if api.monitor_bounds(window)!=bounds:
             raise RuntimeError("The desktop mode changed")
         api.post(process,window,WM_CLOSE)

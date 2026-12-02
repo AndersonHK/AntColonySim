@@ -6,9 +6,6 @@
 namespace antcolonysim {
 namespace {
 
-// Fractional cost preserves the 0–100 reserve used by the DOS save and HUD.
-constexpr unsigned movementCost = 4;
-constexpr unsigned movementPeriod = 9;
 constexpr unsigned rationRaw = Nourishment::rationUnits * Nourishment::rawPerUnit;
 
 } // namespace
@@ -20,18 +17,16 @@ Nourishment::Nourishment(unsigned initial) {
     health_ = static_cast<std::uint16_t>(initial * rawPerUnit);
 }
 
-void Nourishment::spend(unsigned numerator, unsigned denominator, std::uint8_t &phase) noexcept {
-    const auto total = phase + numerator;
-    phase = static_cast<std::uint8_t>(total % denominator);
-    health_ = static_cast<std::uint16_t>(health_ - std::min<unsigned>(health_, total / denominator));
+void Nourishment::spend(unsigned raw) noexcept {
+    health_ = static_cast<std::uint16_t>(health_ - std::min<unsigned>(health_, raw));
 }
 
 void Nourishment::advanceTurn() noexcept {
-    spend(rawPerUnit, turnsPerUnit, turnPhase_);
+    spend(basalRawPerTurn);
 }
 
 void Nourishment::successfulStep() noexcept {
-    spend(movementCost * rawPerUnit, movementPeriod, stepPhase_);
+    spend(movementRawPerStep);
 }
 
 bool Nourishment::takeRation() noexcept {

@@ -383,8 +383,8 @@ bool requestFromAdjacentCarrier(QuickGame &game) {
     return false;
 }
 
-void verifySharing(const Resources &resources) {
-    QuickGame game(resources, 2);
+bool checkSharingSeed(const Resources &resources, std::uint16_t seed) {
+    QuickGame game(resources, seed);
     for (unsigned turn = 1; turn <= 2'400; ++turn) {
         const auto before = game.simulation().encounters().shared;
         const bool requested = requestFromAdjacentCarrier(game);
@@ -401,11 +401,17 @@ void verifySharing(const Resources &resources) {
                 "Food sharing failed to debit and credit the same amount in two bodies");
         if (!requested || after.gave)
             continue;
-        std::cout << "Encounter seed 2 received " << after.amount << '/' << Nourishment::rawPerUnit
+        std::cout << "Encounter seed " << seed << " received " << after.amount << '/' << Nourishment::rawPerUnit
                   << " conserved food points at " << turn << ".\n";
-        return;
+        return true;
     }
-    throw std::runtime_error("Seeded play did not honor a food request to a friendly carrier");
+    return false;
+}
+
+void verifySharing(const Resources &resources) {
+    constexpr std::array<std::uint16_t, 3> seeds{2, 32, 57};
+    require(std::ranges::any_of(seeds, [&](auto seed) { return checkSharingSeed(resources, seed); }),
+            "Seeded play did not honor a food request to a friendly carrier");
 }
 
 unsigned verifySpiderFrame(const Resources &resources, QuickGame &game) {

@@ -15,7 +15,7 @@ The labels, dropdown entries, default window geometry, art, hotspots and fonts c
 | Local view | Walk, dig, pick up and deposit food. Click the grass-line mouth or a surface hole to change planes, or press Tab and give an order on the other side. Backspace centers on the yellow ant. |
 | Map and mini map | Inspect terrain and occupants, select a plane or scent map, and click a location to center the local view. |
 | Yard | Switch between outdoor, indoor, colony, and population views. In Full Game, use Mate and Place to expand, then select an established patch to transfer. The DOS options record the selected view. [Yard panel](../native/YardPanel.h) |
-| Behavior and Caste | Drag the triangular control or select a preset to change work assignments or black-colony hatchling mix. |
+| Behavior and Caste | Drag the triangular control or select a preset to change black work assignments or hatchling mix. The Caste menu item opens the **Black Caste** panel. Population shows the current counts for both colonies. |
 | History and Status | Inspect live population, food, health and colony performance. History supports up to four selected series. Status identifies the scenario and adds yard percentages in Full Game. Click its continue prompt to close it. [Colony Status panel](../native/ColonyStatusPanel.h) |
 | Info | Browse topics through the illustrated controls. Use the wheel over the card or Up, Down, Page Up and Page Down when the panel is in front to reach overflowing text. Card navigation stays in place while text scrolls. |
 | Speed | Pause or choose Slow, Normal, Fast or Ultra. Space toggles pause. |

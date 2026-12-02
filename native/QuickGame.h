@@ -169,7 +169,8 @@ class QuickGame {
 
   private:
     struct Patch;
-    QuickGame(const Resources &resources, YardCampaign yard, GameMode mode, EditionProfile profile);
+    QuickGame(const Resources &resources, YardCampaign yard, GameMode mode, EditionProfile profile,
+              bool redOpening);
     GameMode mode_;
     std::optional<ScoreRules> scoreRules_;
     std::optional<RaidPolicy> raidPolicy_;

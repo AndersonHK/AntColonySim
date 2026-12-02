@@ -1,4 +1,5 @@
 #include "ColonySimulation.h"
+#include "DosSimSave.h"
 #include "QuickGame.h"
 #include "Resources.h"
 
@@ -7,6 +8,8 @@
 #include <cstdlib>
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace {
 using namespace antcolonysim;
@@ -19,20 +22,36 @@ void require(bool condition, const char *message) {
 }
 
 struct Nursery {
-    SurfaceWorld surface;
-    Nest nest{surface};
+    SurfaceWorld surface{7};
+    Nest nest{surface, Nest::Start{0, 0, false}};
     ColonySimulation colony;
 
-    explicit Nursery(const std::vector<std::uint8_t> &sine, std::uint16_t seed = 7,
-                     bool clearLayingTile = true)
-        : surface(seed), colony(surface, nest, sine) {
+    Nursery() : colony(surface, nest, {}, GameMode::Experimental) {
+        DosSimSave save;
+        save.set("MeMode", 2);
+        save.set("SpidOn", 0);
+        save.set("GameTime", 2);
+        save.set("Cycle", 2);
+        save.set("HealthB", 100);
+        auto floor = save.record("MapB");
+        std::ranges::fill(floor, std::uint8_t{0x2e});
+        for (int x = 24; x <= 38; ++x)
+            for (int y = 6; y <= 13; ++y)
+                floor[static_cast<std::size_t>(x * Nest::height + y)] = 0;
+        const auto append = [&](std::size_t slot, GridPoint at, int type, int mode) {
+            save.set("BlistX", at.x, slot);
+            save.set("BlistY", at.y, slot);
+            save.set("BlistT", type, slot);
+            save.set("BlistM", mode, slot);
+        };
+        save.set("ListIndexB", 4);
+        append(0, {34, 8}, 0x62, 9);
+        append(1, {33, 8}, 0x6a, 9);
+        append(2, {29, 8}, 0x12, 1);
+        append(3, {32, 8}, 4, 8);
+        nest.readDos(save);
+        colony.readDos(save);
         colony.setAllocation(false, {0, 0, 100});
-        if (!clearLayingTile)
-            return;
-        require(nest.command(32, 0), "Nursery fixture could not select the exit");
-        for (unsigned t = 0; t < 64 && nest.yellow().underground; ++t)
-            nest.step();
-        require(!nest.yellow().underground, "Nursery fixture could not clear the laying site");
     }
 
     const ColonyCensus &census() const {
@@ -51,13 +70,6 @@ bool isNestCell(GridPoint at) {
 
 bool isBroodMarker(int value) {
     return value >= 1 && value <= 7;
-}
-
-GridPoint layingTile(const Nursery &nursery) {
-    const auto head = nursery.colony.queen(Side::Black);
-    const auto heading = nursery.nest.life(head.x, head.y, Side::Black) & 7;
-    const auto back = clockwiseDirections[(heading + 4) % 8];
-    return gridNeighbor(gridNeighbor(head, back), back);
 }
 
 std::optional<BroodTrace> heldBrood(const Nursery &nursery) {
@@ -82,35 +94,49 @@ void requireBroodAccounting(const Nursery &nursery) {
 struct Transport {
     GridPoint laying;
     BroodTrace carrying;
-    unsigned groundBefore;
 };
 
 Transport waitForPickup(Nursery &nursery) {
-    GridPoint before{};
-    unsigned groundBefore = 0;
+    std::optional<GridPoint> source;
     for (unsigned i = 0; i < 800 && !nursery.census().carriedBrood; ++i) {
-        before = layingTile(nursery);
-        groundBefore = nursery.colony.groundBroodAt(Side::Black, before);
+        std::vector<GridPoint> ground;
+        const auto save = [&] {
+            DosSimSave result;
+            nursery.colony.writeDos(result);
+            return result;
+        }();
+        for (int record = 0; record < save.get("ListIndexB"); ++record) {
+            const auto slot = static_cast<std::size_t>(record);
+            if (save.get("BlistM", slot) == 8) {
+                const GridPoint at{save.get("BlistX", slot), save.get("BlistY", slot)};
+                require(std::ranges::find(ground, at) == ground.end(), "Fresh brood stacked on one tile");
+                ground.push_back(at);
+            }
+        }
         nursery.colony.step();
+        if (nursery.census().carriedBrood)
+            for (const auto at : ground)
+                if (!nursery.colony.groundBroodAt(Side::Black, at)) {
+                    source = at;
+                    break;
+                }
     }
-    require(nursery.census().delivered > 0 && nursery.census().carriedBrood == 1 &&
-                nursery.census().eggs > 0 && isNestCell(before),
-            "A nurse assigned after normal foraging did not pick up an existing brood");
+    require(nursery.census().carriedBrood == 1 && nursery.census().eggs > 0 && source,
+            "A nurse did not pick up an existing single egg");
     const auto carrying = heldBrood(nursery);
-    require(carrying && isBroodMarker(carrying->stage) && carrying->at != before &&
+    require(carrying && isBroodMarker(carrying->stage) &&
                 nursery.nest.life(carrying->at.x, carrying->at.y, Side::Black) >= 0x10,
-            "Pickup did not attach brood to a live nurse beside the laying site");
+            "Pickup did not attach brood to a live nurse");
     requireBroodAccounting(nursery);
-    return {before, *carrying, groundBefore};
+    return {*source, *carrying};
 }
 
-void checkTransport(const std::vector<std::uint8_t> &sine) {
-    Nursery nursery(sine);
+void checkTransport() {
+    Nursery nursery;
     const auto trace = waitForPickup(nursery);
     const auto remaining = nursery.colony.groundBroodAt(Side::Black, trace.laying);
-    require(trace.groundBefore >= 2 && remaining == trace.groundBefore - 1 &&
-                nursery.nest.life(trace.laying.x, trace.laying.y, Side::Black) != 0,
-            "Picking up one brood did not leave the others on the physical laying tile");
+    require(!remaining,
+            "Pickup did not clear its single egg from the brood layer");
     std::optional<GridPoint> placed;
     for (unsigned i = 0; i < 24 && !nursery.census().broodRelocations; ++i) {
         const auto held = heldBrood(nursery);
@@ -138,8 +164,8 @@ void checkTransport(const std::vector<std::uint8_t> &sine) {
     requireBroodAccounting(nursery);
 }
 
-void checkLosses(const std::vector<std::uint8_t> &sine) {
-    Nursery struck(sine);
+void checkLosses() {
+    Nursery struck;
     const auto target = waitForPickup(struck).carrying.at;
     const auto initial = struck.census();
     const auto resting = struck.colony.groundBroodAt(Side::Black, target);
@@ -152,7 +178,7 @@ void checkLosses(const std::vector<std::uint8_t> &sine) {
             "Removing a nurse left behind or duplicated the brood it carried");
     requireBroodAccounting(struck);
 
-    Nursery flooded(sine);
+    Nursery flooded;
     const auto courier = waitForPickup(flooded).carrying.at;
     const auto beforeFlood = flooded.census();
     const auto lost = flooded.colony.setFloodDepth(courier.y);
@@ -167,19 +193,81 @@ void checkLosses(const std::vector<std::uint8_t> &sine) {
     requireBroodAccounting(flooded);
 }
 
-void checkCoveredBrood(const std::vector<std::uint8_t> &sine) {
-    Nursery nursery(sine, 3, false);
-    const auto player = nursery.nest.yellow();
-    for (unsigned i = 0; i < 800 && !nursery.census().carriedBrood; ++i)
-        nursery.colony.step();
-    require(nursery.census().carriedBrood == 1 &&
-                nursery.nest.life(player.x, player.y, Side::Black) == 0xff,
-            "Picking up brood beneath the controlled ant disturbed its occupancy");
-    requireBroodAccounting(nursery);
+void checkBlockedLaying(Side side, bool hasRoom, bool covered = false) {
+    SurfaceWorld world(42);
+    Nest nest(world, Nest::Start{0, 0, false});
+    DosSimSave save;
+    save.set("MeMode", 2);
+    save.set("SpidOn", 0);
+    save.set("GameTime", 15);
+    save.set("Cycle", 15);
+    const bool red = side == Side::Red;
+    const int color = red ? 0x80 : 0;
+    constexpr GridPoint head{34, 9}, tail{33, 9}, blocked{32, 9};
+    if (covered) {
+        save.set("MeMode", 0);
+        save.set("MePlane", red ? 3 : 2);
+        save.set("MeType", color + 0x10);
+        save.set("MeLocX", blocked.x);
+        save.set("MeLocY", blocked.y);
+        save.set("MeHealth", 100);
+    }
+    save.set(red ? "HealthR" : "HealthB", 100);
+    auto map = save.record(red ? "MapR" : "MapB");
+    std::ranges::fill(map, std::uint8_t{0x2e});
+    const auto floor = [&](GridPoint at) { map[static_cast<std::size_t>(at.x * Nest::height + at.y)] = 0; };
+    for (const auto cell : {head, tail, blocked}) floor(cell);
+    if (hasRoom) {
+        for (int x = 35; x <= 42; ++x) floor({x, 9});
+        floor({35, 8});
+        floor({33, 10});
+    }
+    const std::string list = red ? "Rlist" : "Blist";
+    const auto actor = [&](std::size_t i, GridPoint at, int type, int mode) {
+        save.set(list + "X", at.x, i);
+        save.set(list + "Y", at.y, i);
+        save.set(list + "T", color + type, i);
+        save.set(list + "M", mode, i);
+    };
+    save.set(red ? "ListIndexR" : "ListIndexB", 4);
+    actor(0, head, 0x62, 9);
+    actor(1, tail, 0x6a, 9);
+    actor(2, blocked, 3, 8);
+    actor(3, blocked, 5, 8);
+    nest.readDos(save);
+    ColonySimulation colony(world, nest, {}, GameMode::Experimental);
+    colony.readDos(save);
+    nest.restoreDosPlayerMarker();
+    const auto laidBefore = colony.census(side).laid;
+    world.random() = GameRandom(1);
+    colony.step();
+    require(colony.groundBroodAt(side, blocked) == 2,
+            "A laying attempt changed an existing imported brood stack");
+    require(!covered || nest.adultAt(blocked.x, blocked.y, side) == 0xff,
+            "Queen laying disturbed the player covering imported brood");
+    if (hasRoom) {
+        require(colony.queen(side) == GridPoint{35, 9} &&
+                    (nest.adultAt(head.x, head.y, side) & 0xf8) == color + 0x68,
+                "A blocked queen did not move both segments toward the center");
+        require(colony.census(side).laid == laidBefore + 1 && colony.groundBroodAt(side, tail) == 1,
+                "A queen that moved clear did not lay in the vacated cell");
+    } else {
+        require(colony.census(side).laid == laidBefore && colony.queen(side) == head &&
+                    (nest.adultAt(tail.x, tail.y, side) & 0xf8) == color + 0x68 &&
+                    nest.tile(35, 9, side) >= 0x20,
+                "A queen without a suitable site laid into an occupied cell or moved into soil");
+    }
 }
 
 void checkHatch(const Resources &resources, std::uint16_t seed, int nurse) {
     QuickGame manual(resources, seed), automatic(resources, seed);
+    for (auto *game : {&manual, &automatic}) {
+        require(game->commandAtWorld({32, 0}, false, true, Side::Black),
+                "The hatch fixture could not leave the only starting laying cell");
+        for (int turn = 0; turn < 64 && game->yellow().underground; ++turn)
+            game->update(125ms);
+        require(!game->yellow().underground, "The hatch fixture did not clear the queen's chamber");
+    }
     manual.setAllocation(false, {100 - nurse, 0, nurse});
     automatic.setAllocation(false, {100 - nurse, 0, nurse}, true);
     manual.setAllocation(true, {0, 100, 0});
@@ -205,8 +293,10 @@ void checkHatch(const Resources &resources, std::uint16_t seed, int nurse) {
                         rejected.hatched == 0,
                     "Identical seeds diverged before the first nursery trial");
     }
-    require(laidAt && automaticHatch == manualTrial && automaticHatch >= laidAt + 7,
-            "Manual and Auto did not reach the first maturity trial together after laying");
+    if (!laidAt || automaticHatch != manualTrial || automaticHatch < laidAt + 7)
+        throw std::runtime_error("Manual and Auto did not reach the first maturity trial together after laying (" +
+                                 std::to_string(laidAt) + ", " + std::to_string(manualTrial) + ", " +
+                                 std::to_string(automaticHatch) + ")");
     require(rejected.hatched == 0 && rejected.soldiers == previous.soldiers &&
                 rejected.workers == previous.workers,
             "Manual low nursing did not withhold the first mature brood from the adult census");
@@ -299,11 +389,13 @@ void checkBacklog(const Resources &resources, bool allowNursing, bool spareForag
 } // namespace
 
 void checkNursing(const antcolonysim::Resources &resources) {
-    const auto sine = resources.record(antcolonysim::ResourceKind::TileSet, 1000);
-    require(sine.has_value(), "Missing the surface food sine table");
-    checkTransport(*sine);
-    checkLosses(*sine);
-    checkCoveredBrood(*sine);
+    checkTransport();
+    checkLosses();
+    for (const auto side : {Side::Black, Side::Red}) {
+        checkBlockedLaying(side, true);
+        checkBlockedLaying(side, false);
+    }
+    checkBlockedLaying(Side::Black, true, true);
     checkBacklog(resources, true, true, false);
     checkBacklog(resources, true, false, true);
     checkBacklog(resources, true, false, false);

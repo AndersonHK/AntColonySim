@@ -6,14 +6,16 @@
 
 namespace antcolonysim {
 
-// Owns an actor's nourishment and carry slot. Time and movement use separate
-// clocks so a single turn may include both costs.
+// Owns an actor's nourishment and carry slot. A turn with movement spends
+// both the basal cost and the successful step cost.
 class Nourishment {
   public:
     static constexpr unsigned maximumHealth = 100;
     static constexpr unsigned rawPerUnit = 256;
     static constexpr unsigned maximumRaw = maximumHealth * rawPerUnit;
-    static constexpr unsigned turnsPerUnit = 72;
+    // Each exact Q8.8 debit is 50% of the 0.1.4 rate.
+    static constexpr int basalRawPerTurn = 2;
+    static constexpr int movementRawPerStep = 64;
     static constexpr unsigned rationUnits = 100;
     static constexpr unsigned hungerThreshold = 30;
     static constexpr unsigned urgentHungerThreshold = 10;
@@ -79,11 +81,9 @@ class Nourishment {
   private:
     std::uint16_t health_{};
     std::uint16_t fluid_{};
-    std::uint8_t turnPhase_{};
-    std::uint8_t stepPhase_{};
     bool wholeRation_ = false;
 
-    void spend(unsigned numerator, unsigned denominator, std::uint8_t &phase) noexcept;
+    void spend(unsigned raw) noexcept;
     void debitFood(unsigned raw) noexcept;
     [[nodiscard]] FoodExchangeResult donateReserve(const FoodParticipant &self,
                                                    const FoodParticipant &recipientActor,

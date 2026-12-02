@@ -1,4 +1,4 @@
-AntColonySim 0.1.5 — Windows x64 playtest
+AntColonySim 0.1.6 — Windows x64 playtest
 
 AntColonySim is an unofficial engine compatible with the English DOS VGA
 edition of SimAnt. Supply an installed copy of the original game.

@@ -303,9 +303,9 @@ void verifyAdultMeals(Side side, int adults, bool adjacent) {
     for (int i = 0; i < adults; ++i)
         require(colony.addAnt({5 + i * 3, 8}, true, side, side), "Could not place an isolated adult");
 
-    // At exactly 30 points the adult is still satiated; the next fractional debit triggers a meal.
+    // Automatic feeding begins below 30 points.
     constexpr unsigned turnsToMeal = (Nourishment::maximumHealth - Nourishment::hungerThreshold) *
-                                     Nourishment::turnsPerUnit + 1;
+                                     Nourishment::rawPerUnit / Nourishment::basalRawPerTurn + 1;
     const auto checkStock = [&](int mealsPerAdult) {
         const auto &census = colony.census(side);
         const auto eaten = mealsPerAdult * adults;
@@ -333,8 +333,9 @@ void verifyNestmateSharing(Side side) {
     nest.readDos(save);
     ColonySimulation colony(world, nest, {}, GameMode::Experimental);
     require(colony.addAnt({5, 8}, true, side, side), "Could not place hungry adult");
-    // An isolated adult reaches nine reserve units after 91 idle metabolic periods.
-    for (unsigned turn = 0; turn < 91 * Nourishment::turnsPerUnit; ++turn)
+    // Leave the isolated adult near nine reserve points before introducing a donor.
+    constexpr unsigned idleTurns = 91 * Nourishment::rawPerUnit / Nourishment::basalRawPerTurn;
+    for (unsigned turn = 0; turn < idleTurns; ++turn)
         colony.step();
     nest.excavate(6, 9, side);
     require(colony.addAnt({6, 9}, true, side, side), "Could not place a diagonal donor");
@@ -474,29 +475,203 @@ void verifyRedWorkforce(const Resources &resources) {
     QuickGame tutorial(resources, 28, GameMode::Tutorial);
     QuickGame quick(resources, 28);
     const auto opening = quick.simulation().census(Side::Red);
-    require(tutorial.simulation().census(Side::Red).breeders == 1 && opening.workers == 1 &&
-                opening.adults() == 2 && opening.queenAlive && !opening.breeders,
-            "Quick Game did not reserve its lone red mobile adult for foraging");
-    quick.showPlane(false, Side::Red);
-    require((quick.lifeAt(79, 53) & 0xf8) == 0x90,
-            "The red starter's visible sprite disagrees with its worker caste");
-
-    QuickGame recovery(resources, 17754);
-    bool lostForager = false, recovered = false;
-    for (unsigned turn = 0; turn < duration; ++turn) {
-        const auto before = recovery.simulation().census(Side::Red);
-        recovery.update(125ms);
-        const auto after = recovery.simulation().census(Side::Red);
-        if (!before.hatched && after.queenAlive && after.casualties &&
-            !after.workers && !after.soldiers) lostForager = true;
-        if (lostForager && !recovered && after.hatched > before.hatched) {
-            require(after.workers + after.soldiers > 0, "The first red recovery hatch could not forage");
-            recovered = true;
+    require(tutorial.simulation().census(Side::Red).breeders == 1,
+            "Tutorial unexpectedly replaced the seeded red adult");
+    for (const auto mode : {GameMode::Quick, GameMode::Full}) {
+        for (const auto seed : {std::uint16_t{1}, std::uint16_t{28}, std::uint16_t{0x3751},
+                                std::uint16_t{0x7ffe}, std::uint16_t{65466}}) {
+            QuickGame game(resources, seed, mode);
+            const auto &red = game.simulation().census(Side::Red);
+            require(red.workers == 5 && red.soldiers == 1 && !red.breeders && red.adults() == 7 &&
+                        red.queenAlive && red.health == 100 && !red.food &&
+                        game.simulation().countedAdults(Side::Red) == 7,
+                    "The first-frame red census differs from five workers, one soldier, and the queen");
+            require(!game.simulation().census(Side::Black).breeders &&
+                        (mode == GameMode::Quick || game.controlledCaste() == Nest::Caste::NewQueen),
+                    "A fresh opening created a black breeder or changed the Full Game founder");
+            std::array<int, 4> visible{};
+            for (const bool below : {false, true}) {
+                game.showPlane(below, Side::Red);
+                const int width = below ? Nest::width : SurfaceWorld::width;
+                for (int x = 0; x < width; ++x) {
+                    for (int y = 0; y < Nest::height; ++y) {
+                        const auto marker = game.lifeAt(x, y) & 0xf8;
+                        visible[0] += marker == 0x90;
+                        visible[1] += marker == 0xb0;
+                        visible[2] += marker == 0xe0;
+                        visible[3] += marker == 0xa0 || marker == 0xc0;
+                    }
+                }
+            }
+            require(visible == std::array{5, 1, 1, 0},
+                    "Red's visible opening ants differ from its starting census");
         }
-        if (recovered && after.pickedUp && after.delivered && after.breeders && after.queenAlive)
-            return;
     }
-    throw std::runtime_error("Red did not recover a forager, deliver food and resume breeder production");
+
+    const auto enhanced = quick.toDos();
+    auto legacy = tutorial.toDos();
+    require(std::ranges::equal(enhanced.record("MapB"), legacy.record("MapB")) &&
+                enhanced.get("TilesDugR") > legacy.get("TilesDugR") && !opening.dugTiles,
+            "Starting red excavation changed black terrain or counted as ant labor");
+    const auto head = quick.simulation().queen(Side::Red);
+    const auto landings = enhanced.record("HoleMapR");
+    const auto oldMap = legacy.record("MapR");
+    const auto newMap = enhanced.record("MapR");
+    std::array<std::uint8_t, Nest::width * Nest::height> vacantFloor{};
+    std::vector<GridPoint> mouths, added;
+    for (int x = 0; x < Nest::width; ++x) {
+        if (landings[x])
+            mouths.push_back({x, 1});
+        for (int y = 1; y < Nest::height; ++y) {
+            const GridPoint p{x, y};
+            const auto tile = x * Nest::height + y;
+            vacantFloor[y * Nest::width + x] = newMap[tile] < 0x20 && p != head &&
+                                              p != GridPoint{head.x - 1, head.y};
+            if (oldMap[tile] >= 0x20 && newMap[tile] < 0x20)
+                added.push_back(p);
+        }
+    }
+    DistanceField exits(Nest::width, Nest::height);
+    exits.rebuild(vacantFloor, mouths);
+    require(added.size() == 2 && enhanced.get("TilesDugR") == legacy.get("TilesDugR") + 2 &&
+                std::ranges::all_of(added, [&](GridPoint p) { return exits.distance(p) >= 0; }),
+            "Red opening chamber exceeds its modest footprint or lacks a dry route to the mouth");
+
+    legacy.set("CurGameType", 1);
+    const auto loaded = QuickGame::fromDos(resources, legacy);
+    const auto reencoded = loaded->toDos();
+    require(loaded->simulation().census(Side::Red).breeders == 1 &&
+                !loaded->simulation().census(Side::Red).workers &&
+                std::ranges::equal(reencoded.record("MapR"), oldMap) &&
+                reencoded.get("TilesDugR") == legacy.get("TilesDugR"),
+            "Loading an older Quick Game applied the fresh opening bonus");
+
+    const auto current = QuickGame::fromDos(resources, enhanced);
+    const auto currentSave = current->toDos();
+    require(current->simulation().census(Side::Red).adults() == 7 &&
+                std::ranges::equal(currentSave.record("MapR"), newMap) &&
+                currentSave.get("ListIndexA") == enhanced.get("ListIndexA"),
+            "Reloading a fresh red opening duplicated a worker or floor tile");
+
+    bool hadSeededBlackBreeder = false;
+    for (std::uint16_t seed = 1; seed <= 32 && !hadSeededBlackBreeder; ++seed) {
+        QuickGame original(resources, seed, GameMode::Tutorial);
+        if (!original.simulation().census(Side::Black).breeders)
+            continue;
+        hadSeededBlackBreeder = true;
+        QuickGame fresh(resources, seed);
+        require(!fresh.simulation().census(Side::Black).breeders &&
+                    fresh.simulation().census(Side::Black).workers == 1,
+                "A procedural black breeder survived in the fresh Quick Game roster");
+        auto old = original.toDos();
+        old.set("CurGameType", 1);
+        const auto restored = QuickGame::fromDos(resources, old);
+        require(restored->simulation().census(Side::Black).breeders == 1,
+                "Loading a saved black breeder applied the fresh Quick Game roster rule");
+    }
+    require(hadSeededBlackBreeder, "The opening fixture never encountered a procedural black breeder");
+}
+
+void verifyRedBreederFloor(const Resources &resources) {
+    for (const auto mode : {GameMode::Quick, GameMode::Full}) {
+        bool observedBreederRoll = false, allowedExactQuarter = false;
+        for (std::uint16_t seed = 1; seed <= 24 && (!observedBreederRoll || !allowedExactQuarter); ++seed) {
+            const QuickGame opening(resources, seed, mode);
+            auto save = opening.toDos();
+            const auto head = opening.simulation().queen(Side::Red);
+            const auto map = save.record("MapR");
+            std::vector<GridPoint> eggSites;
+            for (int y = 2; y < Nest::height; ++y) {
+                for (int x = 1; x < Nest::width - 1; ++x) {
+                    const GridPoint p{x, y};
+                    if (map[x * Nest::height + y] < 0x10 && p != head &&
+                        p != GridPoint{head.x - 1, head.y})
+                        eggSites.push_back(p);
+                }
+            }
+            require(eggSites.size() > 7, "Red gate fixture lacks distinct hatch cells and a pantry");
+            const auto pantry = eggSites.back();
+            const auto pantryIndex = pantry.x * Nest::height + pantry.y;
+            const auto pantryFloor = map[pantryIndex];
+            const auto writeLife = [&](int slot, GridPoint at, int type, int role) {
+                save.set("RlistX", at.x, slot);
+                save.set("RlistY", at.y, slot);
+                save.set("RlistT", type, slot);
+                save.set("RlistM", role, slot);
+            };
+            writeLife(0, head, 0xe2, 9);
+            writeLife(1, {head.x - 1, head.y}, 0xea, 9);
+            const auto surface = save.record("MapA");
+            std::vector<GridPoint> stations;
+            for (int y = 8; y < 56; y += 4) {
+                for (int x = 80; x < 124; x += 4) {
+                    if (surface[x * SurfaceWorld::height + y] < 0x10)
+                        stations.push_back({x, y});
+                }
+            }
+            require(stations.size() >= 11, "Red gate fixture lacks open surface positions");
+            save.set("BpopT", 0);
+            save.set("Cycle", 127);
+            save.set("GameTime", 127);
+            const auto hatch = [&](int reserve, int workers, int soldiers, int breeders, int food,
+                                   int eggs = 1) {
+                for (int slot = 0; slot < eggs; ++slot)
+                    writeLife(slot + 2, eggSites[slot], 0x87, 8);
+                save.set("ListIndexR", 2 + eggs);
+                const int adults = workers + soldiers + breeders;
+                for (int slot = 0; slot < adults; ++slot) {
+                    const auto at = stations[slot];
+                    const int marker = slot < workers ? 0x92 : slot < workers + soldiers ? 0xb2
+                                       : slot % 2 ? 0xa2 : 0xc2;
+                    save.set("AlistX", at.x, slot);
+                    save.set("AlistY", at.y, slot);
+                    save.set("AlistM", 2, slot);
+                    save.set("AlistT", marker, slot);
+                }
+                save.set("ListIndexA", adults);
+                save.set("RpopT", adults + 1);
+                save.set("HealthR", reserve);
+                save.set("FoodR", 4);
+                map[pantryIndex] = food ? static_cast<std::uint8_t>(0x0f + food) : pantryFloor;
+                auto game = QuickGame::fromDos(resources, save);
+                const auto before = game->simulation().census(Side::Red);
+                require(before.food == food, "Loaded stock did not use physical food tiles");
+                game->update(125ms);
+                const auto after = game->simulation().census(Side::Red);
+                require(after.hatched == static_cast<unsigned>(eggs),
+                        "Red gate fixture did not hatch all its ready eggs");
+                require(4 * after.breeders <= after.workers + after.soldiers + after.breeders,
+                        "A hatch batch exceeded the red mobile breeder cap");
+                // The fixture's older adults begin on the surface. Count the new brood
+                // inside so a Full Game pair's simultaneous flight cannot mask a hatch.
+                const auto result = game->toDos();
+                std::array<int, 3> hatched{};
+                for (int slot = 0; slot < result.get("ListIndexR"); ++slot) {
+                    const int marker = result.get("RlistT", slot) & 0xf8;
+                    hatched[0] += marker == 0x90;
+                    hatched[1] += marker == 0xb0;
+                    hatched[2] += marker == 0xa0 || marker == 0xc0;
+                }
+                require(hatched[0] + hatched[1] + hatched[2] == eggs,
+                        "Red gate fixture did not isolate the hatched workers from older adults");
+                return hatched;
+            };
+            if (!observedBreederRoll && hatch(64, 6, 2, 0, 4)[2] == 1) {
+                observedBreederRoll = true;
+                require(hatch(54, 6, 2, 0, 4) == std::array{1, 0, 0} &&
+                            hatch(64, 6, 2, 0, 3) == std::array{1, 0, 0} &&
+                            hatch(64, 6, 2, 0, 0) == std::array{1, 0, 0},
+                        "The same breeder roll did not produce a worker at low reserve or stock");
+                require(!hatch(64, 5, 3, 0, 4)[2] && !hatch(64, 6, 1, 0, 4)[2] &&
+                            !hatch(64, 6, 2, 2, 4)[2],
+                        "Red bypassed its workforce or projected breeder fraction gate");
+                static_cast<void>(hatch(64, 6, 2, 0, 4, 6));
+            }
+            allowedExactQuarter |= hatch(64, 7, 2, 2, 4)[2] == 1;
+        }
+        require(observedBreederRoll && allowedExactQuarter,
+                "Healthy red colony never accepted a breeder roll at the intended thresholds");
+    }
 }
 
 void verifyCasteCohort(const std::vector<std::uint8_t> &sine, const std::optional<RaidPolicy> &policy) {
@@ -562,7 +737,7 @@ void checkColony(const antcolonysim::Resources &resources) {
     const auto policy = readEditionProfile(resources.dataDirectory() / editionProfileFilename).raidPolicy;
     std::array<bool, 2> completed{};
     bool queenMoved = false;
-    for (const auto seed : std::array<std::uint16_t, 6>{1, 2, 13, 32, 57, 0x3751}) {
+    for (const auto seed : std::array<std::uint16_t, 7>{1, 2, 13, 32, 57, 0x3751, 13518}) {
         try {
             const auto run = runColony(seed, *sine, policy);
             for (std::size_t i = 0; i < sides.size(); ++i)
@@ -579,6 +754,7 @@ void checkColony(const antcolonysim::Resources &resources) {
     verifyQueenMovement(*sine, policy);
     verifyRemoteFoodIsolation(*sine, policy);
     verifyRedWorkforce(resources);
+    verifyRedBreederFloor(resources);
     verifyCasteCohort(*sine, policy);
     verifyBreederCensus(*sine, policy);
     verifyRenderedBrood(resources);
