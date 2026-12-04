@@ -399,7 +399,7 @@ class GameWindow {
                 savePath_ = target;
             } else if (path && !save) {
                 auto loaded = loadSessionFile(resources_, *path);
-                savePath_ = isCurrentNativeSavePath(*path) && !isRecoveryFile(*path) ? *path : std::filesystem::path{};
+                savePath_ = isNativeSavePath(*path) && !isRecoveryFile(*path) ? *path : std::filesystem::path{};
                 session_ = std::move(loaded.game);
                 beginSession(!loaded.imported);
                 loaded.applyOptions(desktop_, *session_);

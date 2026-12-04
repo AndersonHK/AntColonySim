@@ -34,9 +34,9 @@ prepared folder". The game remembers the selected folder. To choose a folder
 for a particular launch, pass --data "<path>" or set ANTCOLONYSIM_DATA. The
 command-line option takes precedence. SIMANT_DATA works as a legacy fallback.
 New .antx saves default to %LOCALAPPDATA%\AntColonySim\Saves. File > Load
-opens earlier .colony snapshots and imports English DOS .ANT/.SIM files,
-including saves from the earlier Sim Ant profile. Saving an opened game
-from an earlier format asks for a new .antx filename.
+opens .antx saves and imports English DOS .ANT/.SIM files,
+including saves from the earlier Sim Ant profile. Saving an imported
+DOS game asks for a new .antx filename.
 Use --settings-dir "<path>" for a separate profile during tests.
 
 Upgrading or removing

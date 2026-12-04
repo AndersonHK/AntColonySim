@@ -251,8 +251,8 @@ chooseSessionPath(HWND owner, bool save, const std::filesystem::path &initial,
         {L"AntColonySim saves (*.antx)", L"*.antx"},
     };
     constexpr COMDLG_FILTERSPEC loadFilters[]{
-        {L"Ant colony games", L"*.antx;*.colony;*.ant;*.sim"},
-        {L"AntColonySim saves (*.antx; *.colony)", L"*.antx;*.colony"},
+        {L"Ant colony games", L"*.antx;*.ant;*.sim"},
+        {L"AntColonySim saves (*.antx)", L"*.antx"},
         {L"DOS game saves (*.ant; *.sim)", L"*.ant;*.sim"},
         {L"All files (*.*)", L"*.*"},
     };

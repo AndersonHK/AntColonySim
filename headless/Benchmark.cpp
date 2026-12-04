@@ -371,6 +371,7 @@ void benchmarkNativeSession(const antcolonysim::Resources &resources, unsigned t
 void benchmarkSavedSession(const antcolonysim::Resources &resources, const fs::path &path,
                            unsigned ticks, std::size_t workers) {
     require(ticks > 0, "Benchmark ticks must be positive");
+    require(isNativeSavePath(path), "Choose an .antx save for the benchmark");
     const auto saved = loadNativeFile(path);
     measureSavedTicks(resources, saved, ticks, workers);
     measureSavedDesktop(resources, saved, ticks, workers);

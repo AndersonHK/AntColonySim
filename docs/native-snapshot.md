@@ -25,7 +25,7 @@ Checkpoints taken during yellow's death or subsequent hatch use desktop options 
 
 ## Compatibility
 
-New snapshots use `.antx`. Earlier `.colony` snapshots use the same container and open through the native loader. Saving an opened `.colony` snapshot prompts for an `.antx` filename.
+Native snapshots use the `.antx` extension.
 
 Keep schema and rules versions separate. Schema 1 loads both rules 1 and 2. Earlier 0.2 games retain their yard and resume under rules 2, including egg-first player transfer and the revised death handoff. The active site keeps player control. A healthy yellow body left in an offscreen patch becomes an autonomous black ant during load. Saving writes the current rules version. Future wire layouts need their own decoder or migration. The loader rejects unknown schemas and rules.
 

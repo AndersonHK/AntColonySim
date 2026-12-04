@@ -1,7 +1,7 @@
 AntColonySim 0.2.0 — Windows x64 playtest
 
 Full Game advances all 192 persistent patches in parallel. Native .antx
-files preserve the full yard. Load opens earlier .colony snapshots and
+files preserve the full yard. Load opens .antx saves and
 imports DOS .ANT or .SIM files, reconstructing offscreen patches from the
 saved seeds and populations. Save the converted game under a new name.
 

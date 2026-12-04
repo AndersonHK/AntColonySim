@@ -5,7 +5,6 @@
 #include <vector>
 
 namespace antcolonysim {
-bool isCurrentNativeSavePath(const std::filesystem::path &path);
 bool isNativeSavePath(const std::filesystem::path &path);
 std::filesystem::path nativeSavePath(std::filesystem::path selected);
 std::vector<std::uint8_t> loadNativeFile(const std::filesystem::path &path);

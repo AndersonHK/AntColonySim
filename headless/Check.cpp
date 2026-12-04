@@ -288,6 +288,7 @@ void verifySession(const std::filesystem::path &path, const std::filesystem::pat
                   << " load_ms=" << elapsed << '\n';
         return;
     }
+    require(isDosSavePath(path), "Choose an .antx, .ANT or .SIM save");
     const auto saved = loadDosSimSave(path);
     const auto restored = QuickGame::fromDos(resources, saved);
     const auto elapsed =

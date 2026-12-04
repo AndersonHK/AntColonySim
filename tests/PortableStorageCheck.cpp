@@ -65,7 +65,7 @@ void checkProfileDiscovery() {
                 storage::create(legacy.directory / "Manual.Ant", {}) &&
                 initialSaveDirectory(current.directory, legacy.directory) == legacy.directory,
             "A lock file hid the legacy save folder");
-    for (const auto *name : {"Current.SIM", "Current.CoLoNy", "Current.AnTx"}) {
+    for (const auto *name : {"Current.SIM", "Current.AnTx"}) {
         const auto save = current.directory / name;
         require(storage::create(save, {}) &&
                     initialSaveDirectory(current.directory, legacy.directory) == current.directory,
@@ -97,11 +97,8 @@ void checkNativeStorage() {
     };
     const Fixture fixture;
     const AutosaveStore store(fixture.directory);
-    const auto priorNative = fixture.directory / "Autosave.CoLoNy";
     const auto priorDos = fixture.directory / "Autosave.ANT";
     const auto first = snapshot(1);
-    require(isNativeSavePath(priorNative) && !isCurrentNativeSavePath(priorNative) &&
-                storage::create(priorNative, first), "Could not prepare the earlier native autosave");
     const DosSimSave dos;
     saveDosSimSave(priorDos, dos);
     require(store.contains(nativeSavePath(fixture.directory / "autosave")) &&
@@ -110,10 +107,10 @@ void checkNativeStorage() {
 
     const auto manual = fixture.directory / "New game";
     const auto target = manual.parent_path() / "New game.antx";
-    require(nativeSavePath(manual) == target && isCurrentNativeSavePath(target),
+    require(nativeSavePath(manual) == target && isNativeSavePath(target),
             "An unnamed native save did not acquire the .antx extension");
     saveNativeFile(manual, first);
-    for (const auto &selection : {target, priorNative, priorDos}) {
+    for (const auto &selection : {target, priorDos}) {
         bool rejected{};
         try {
             saveNativeFile(selection, snapshot(9), selection != target);
@@ -132,8 +129,7 @@ void checkNativeStorage() {
                 loadNativeFile(store.path(Generation::Old)) == snapshot(4) &&
                 loadNativeFile(store.path(Generation::Older)) == snapshot(3),
             "The native .antx checkpoint names or generations were wrong");
-    require(loadNativeFile(target) == first && loadNativeFile(priorNative) == first &&
-                loadDosSimSave(priorDos) == dos,
+    require(loadNativeFile(target) == first && loadDosSimSave(priorDos) == dos,
             "Native autosave rotation modified a named save or a prior format");
 }
 

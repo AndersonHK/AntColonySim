@@ -22,7 +22,7 @@ The original game provides a playable baseline. Our aim is to keep the engine na
 - **Colony management.** In the Full Game Yard, press **AUTO MATE** beneath **Queens** to recruit black breeders automatically. **Automatic** and **Manual** control queen placement separately, so you can automate flights and still choose each new colony's site. [Mating and settlement](docs/breeding-and-spawning.md)
 - **Food and brood care.** Foragers bring food home, workers carry rations to a hungry queen, and well-fed nestmates can share with a starving ant on contact. Nurses move crowded brood into reachable dry nursery space. [Colony simulation](docs/colony.md)
 - **Raids and expansion.** Black soldiers that discover a scented red entrance can take the fight underground. Red can send a male and new queen out to establish a neighboring colony. [Campaign and breeding](docs/breeding-and-spawning.md)
-- **Full-yard saves.** A versioned `.antx` save preserves the tunnels, ants, food and brood in every patch. File → Load opens earlier `.colony` snapshots and imports DOS `.ANT` and `.SIM` games. Three rotating checkpoints support recovery. [Save compatibility](docs/opening.md#recover-a-session)
+- **Full-yard saves.** A versioned `.antx` save preserves the tunnels, ants, food and brood in every patch. File → Load opens `.antx` saves and imports DOS `.ANT` and `.SIM` games. Three rotating checkpoints support recovery. [Save compatibility](docs/opening.md#recover-a-session)
 
 ## Related project
 

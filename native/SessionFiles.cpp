@@ -12,7 +12,7 @@ LoadedSession loadSessionFile(const Resources &resources, const std::filesystem:
         result.imported = std::make_unique<DosSimSave>(loadDosSimSave(path));
         result.game = QuickGame::fromDos(resources, *result.imported);
     } else {
-        throw std::invalid_argument("Choose an .antx or .colony native save, or a DOS .ANT or .SIM save.");
+        throw std::invalid_argument("Choose an .antx native save, or a DOS .ANT or .SIM save.");
     }
     return result;
 }

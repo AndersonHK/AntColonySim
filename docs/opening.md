@@ -21,7 +21,7 @@ The labels, dropdown entries, default window geometry, art, hotspots and fonts c
 | Speed | Pause or choose Slow, Normal, Fast or Ultra. Space toggles pause. |
 | Options | Set master volume, enable or disable effects/ambience and music separately, and control camera tracking and messages. |
 
-**File → Save / Save As** writes a versioned `.antx` snapshot with the committed yard turn, every live patch, and the current desktop options. **File → Load** opens earlier `.colony` snapshots and imports English DOS `.ANT` and `.SIM` saves. The detailed active patch comes from the DOS records. Each missing patch is generated once using its saved seed, terrain and population. The first save after opening an earlier format asks for a new `.antx` filename. [Native snapshot format](native-snapshot.md)
+**File → Save / Save As** writes a versioned `.antx` snapshot with the committed yard turn, every live patch, and the current desktop options. **File → Load** opens `.antx` saves and imports English DOS `.ANT` and `.SIM` saves. The detailed active patch comes from the DOS records. Each missing patch is generated once using its saved seed, terrain and population. The first save after importing a DOS game asks for a new `.antx` filename. [Native snapshot format](native-snapshot.md)
 
 Native saves retain full-precision reserves and individual starvation timers. DOS imports expand saved whole points into native reserve units and initialize individual fields that the DOS file omitted.
 

@@ -56,7 +56,6 @@ class SaveFixture {
         std::error_code error;
         std::filesystem::remove(path(), error);
         std::filesystem::remove(nativePath(), error);
-        std::filesystem::remove(previousNativePath(), error);
         std::filesystem::remove(previousDosPath(), error);
         std::filesystem::remove(dir_, error);
     }
@@ -67,9 +66,6 @@ class SaveFixture {
     }
     [[nodiscard]] std::filesystem::path nativePath() const {
         return dir_ / L"scenario.antx";
-    }
-    [[nodiscard]] std::filesystem::path previousNativePath() const {
-        return dir_ / L"scenario.colony";
     }
     [[nodiscard]] std::filesystem::path previousDosPath() const {
         return dir_ / L"scenario.SIM";
@@ -146,15 +142,10 @@ void checkSaveExtensions(const Resources &resources) {
     GameDesktop desktop(resources, 30);
     desktop.begin(game);
     const auto native = game.toNative(desktop.nativeOptions());
-    require(storage::create(files.previousNativePath(), native), "Could not create an earlier native save");
-    const auto previous = loadSessionFile(resources, files.previousNativePath());
-    require(!previous.imported && previous.game->toNative(previous.options) == native,
-            "The session loader changed the state of an earlier native save");
-    saveNativeFile(files.nativePath(), previous.game->toNative(previous.options));
+    saveNativeFile(files.nativePath(), native);
     const auto current = loadSessionFile(resources, files.nativePath());
-    require(!current.imported && current.game->toNative(current.options) == native &&
-                loadNativeFile(files.previousNativePath()) == native,
-            "Resaving as .antx changed the earlier native save or the resumed session");
+    require(!current.imported && current.game->toNative(current.options) == native,
+            "The .antx round trip changed the resumed session");
 
     const auto dos = game.toDos();
     for (const auto &path : {files.path(), files.previousDosPath()}) {

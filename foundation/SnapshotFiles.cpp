@@ -13,20 +13,15 @@ std::u8string normalizedExtension(const std::filesystem::path &path) {
 }
 } // namespace
 
-bool isCurrentNativeSavePath(const std::filesystem::path &path) {
-    return normalizedExtension(path) == u8".antx";
-}
-
 bool isNativeSavePath(const std::filesystem::path &path) {
-    const auto ext = normalizedExtension(path);
-    return ext == u8".antx" || ext == u8".colony";
+    return normalizedExtension(path) == u8".antx";
 }
 
 std::filesystem::path nativeSavePath(std::filesystem::path path) {
     using Character = std::filesystem::path::value_type;
     if (path.has_filename() && path.filename() != "." && path.filename() != ".." && path.extension().empty())
         path += ".antx";
-    if (!isCurrentNativeSavePath(path) || path.native().find(Character{}) != std::filesystem::path::string_type::npos ||
+    if (!isNativeSavePath(path) || path.native().find(Character{}) != std::filesystem::path::string_type::npos ||
         path.filename().native().find(static_cast<Character>(':')) != std::filesystem::path::string_type::npos)
         throw std::runtime_error("Choose an .antx filename for the native save.");
     return path;

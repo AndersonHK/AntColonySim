@@ -522,7 +522,7 @@ private:
     void load(const fs::path& path) {
         if (pendingAutosave_.valid()) pendingAutosave_.get();
         auto loaded = loadSessionFile(resources_, path);
-        savePath_ = isCurrentNativeSavePath(path) && !recoveryFile(path) ? path : fs::path{};
+        savePath_ = isNativeSavePath(path) && !recoveryFile(path) ? path : fs::path{};
         session_ = std::move(loaded.game);
         beginSession(!loaded.imported);
         loaded.applyOptions(desktop_, *session_);
@@ -573,7 +573,7 @@ private:
             auto token = std::make_unique<std::shared_ptr<DialogResult>>(selected);
             dialog_ = selected;
             static constexpr SDL_DialogFileFilter loadFilters[]{
-                {"Ant colony games", "antx;colony;ant;sim;ANTX;COLONY;ANT;SIM"},
+                {"Ant colony games", "antx;ant;sim;ANTX;ANT;SIM"},
                 {"All files", "*"},
             };
             static constexpr SDL_DialogFileFilter saveFilter{"AntColonySim saves", "antx"};
