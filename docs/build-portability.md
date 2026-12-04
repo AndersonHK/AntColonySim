@@ -7,8 +7,8 @@ The CMake build separates the simulation and scene library, platform hosts, and 
 | Target | Build dependencies | Output |
 | --- | --- | --- |
 | Windows native host | VS2022 x64 v143, Windows SDK, Vulkan SDK with `glslc`, and Python 3 | `AntColonySim.exe` |
-| macOS host | Xcode C++20 toolchain and SDL 3.2 or later | `AntColonySim.app` |
-| Linux host | C++20 toolchain, SDL 3.2 or later and OpenSSL development libraries for the importer | `antcolonysim` |
+| macOS host | Xcode C++20 toolchain, SDL 3.2 or later, and Vulkan SDK with `glslc` | `AntColonySim.app` |
+| Linux host | C++20 toolchain, SDL 3.2 or later, Vulkan SDK with `glslc`, and OpenSSL development libraries for the importer | `antcolonysim` |
 | Headless checks | C++20 and the platform's standard runtime | `AntColonySimCheck` |
 
 On Windows, use the Visual Studio generator for a native solution and Release build.
@@ -44,14 +44,14 @@ Use `py -3` or `python3` if that is your local Python launcher. For a change tha
 
 ## Host boundaries
 
-Windows retains Win32 input and window placement, Vulkan or GDI presentation, XAudio2, and native file dialogs. The macOS and Linux host uses SDL3 windowing, asynchronously selected native save paths and SDL3 audio streams. On Linux the file picker depends on the desktop environment, and `--load <game.ant>` is also available. `--offline-audio` uses the device-free backend. The host can run with no sound archive. Alt+Enter toggles borderless fullscreen in the SDL host. [SDL dialog behavior](https://wiki.libsdl.org/SDL3/SDL_ShowOpenFileDialog) · [SDL host source](../platform/sdl/Main.cpp)
+Windows uses Win32 input and window placement, Vulkan presentation, XAudio2, and native file dialogs. The macOS and Linux host uses SDL3 windowing, asynchronously selected native save paths and SDL3 audio streams. On Linux the file picker depends on the desktop environment, and `--load <game.ant>` is also available. `--offline-audio` uses the device-free backend. The host can run with no sound archive. Alt+Enter toggles borderless fullscreen in the SDL host. [SDL dialog behavior](https://wiki.libsdl.org/SDL3/SDL_ShowOpenFileDialog) · [SDL host source](../platform/sdl/Main.cpp)
 
-The SDL host uses its own platform-selected RGB renderer by default. If CMake finds Vulkan headers and `glslc`, `--renderer vulkan` uses the shared Vulkan presenter with an SDL window surface. It runs the same indexed and depth shaders as Win32 on a compatible device and can also present RGB frames directly. On macOS the shared route needs a Vulkan loader and a portability driver such as MoltenVK. Use `-DANTCOLONYSIM_SDL_SHARED_VULKAN=OFF` to build for SDL render drivers alone. [Shared presenter](../native/VulkanPresenter.cpp) · [SDL Vulkan surface](../platform/sdl/VulkanSurface.cpp)
+The SDL host creates a Vulkan window and uses the same indexed and depth shaders as Win32. Interactive builds require Vulkan headers and `glslc`, and interactive runs require a compatible hardware GPU and Vulkan driver. On macOS, install a Vulkan loader and a portability driver such as MoltenVK. Existing launch scripts can still pass `--renderer vulkan`. The headless build does not need a GPU. [Shared presenter](../native/VulkanPresenter.cpp) · [SDL Vulkan surface](../platform/sdl/VulkanSurface.cpp)
 
 The shared save codec and rotation logic call private Windows or POSIX filesystem adapters. Both reject nonregular save destinations and stage files before atomic publication. Autosave locks are Windows exclusive handles or POSIX advisory locks. Linux stores per-user data under `$XDG_DATA_HOME/AntColonySim` or `~/.local/share/AntColonySim`, and macOS uses `~/Library/Application Support/AntColonySim`. Keep prepared assets in the `data` child and autosaves in `Saves`. [Storage adapters](../platform/SaveFiles.h)
 
 ## Verification
 
-Windows x64 Release was built with Visual Studio 2022 through CMake. Both the asset-free CTest and the external-data regression passed. The alternate SDL host presented indexed frames through the shared Vulkan path and also ran with the SDL software driver, including with the sound archive absent. Checks ran hidden and with audio offline.
+Windows x64 Release was built with Visual Studio 2022 through CMake. Both the asset-free CTest and the external-data regression passed. The alternate SDL host presented indexed frames through the shared Vulkan path. Checks ran hidden and with audio offline.
 
 An earlier Ubuntu WSL1 check ran the asset-free and external-data regressions and matched the Windows import for the twelve files produced at that stage. The Linux SDL, Vulkan and audio sources passed syntax checks. Linux GUI and macOS device behavior require separate runtime verification.

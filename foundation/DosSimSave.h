@@ -45,4 +45,9 @@ class DosSimSave {
 [[nodiscard]] DosSimSave loadDosSimSave(const std::filesystem::path &path);
 void saveDosSimSave(const std::filesystem::path &path, const DosSimSave &save);
 
+// MeHealth, HealthB/R and H_BHeal/H_RHeal are signed 16-bit whole-point fields.
+// A zero reserve stays zero. A positive Q8.8 reserve rounds to at least one point.
+[[nodiscard]] std::uint16_t decodeDOSHealth(std::int32_t points) noexcept;
+[[nodiscard]] std::int32_t encodeDOSHealth(unsigned reserve) noexcept;
+
 } // namespace antcolonysim

@@ -218,18 +218,28 @@ void writeWeights(DosSimSave &save, std::string_view field, ColonySimulation::We
     }
 }
 
+// DOS stores one byte per cell. A saturated byte restores native full scale.
+constexpr SurfaceScentField::Concentration decodeDOSScent(std::uint8_t value) noexcept {
+    return value == 255 ? SurfaceScentField::maximum
+                        : static_cast<SurfaceScentField::Concentration>(2 * value);
+}
+
+constexpr std::uint8_t encodeDOSScent(SurfaceScentField::Concentration value) noexcept {
+    return static_cast<std::uint8_t>(value / 2);
+}
+
 void readScent(const DosSimSave &save, std::string_view field, SurfaceScentField &target) {
     const auto raw = save.record(field);
     for (int y = 0; y < SurfaceScentField::height; ++y)
         for (int x = 0; x < SurfaceScentField::width; ++x)
-            target.setCell({x, y}, raw[x * SurfaceScentField::height + y]);
+            target.setCell({x, y}, decodeDOSScent(raw[x * SurfaceScentField::height + y]));
 }
 
 void writeScent(DosSimSave &save, std::string_view field, const SurfaceScentField &source) {
     const auto raw = save.record(field);
     for (int y = 0; y < SurfaceScentField::height; ++y)
         for (int x = 0; x < SurfaceScentField::width; ++x)
-            raw[x * SurfaceScentField::height + y] = source.sampleCell({x, y});
+            raw[x * SurfaceScentField::height + y] = encodeDOSScent(source.sampleCell({x, y}));
 }
 
 } // namespace
@@ -250,6 +260,7 @@ void ColonySimulation::readDos(const DosSimSave &save) {
         group.queenCourier.reset();
         group.nextQueenCourier = 0;
         group.brood.clear();
+        group.queenEggReady = false;
         group.census = {};
         group.census.queenAlive = false;
         group.head = group.tail = {};
@@ -368,7 +379,7 @@ void ColonySimulation::readDos(const DosSimSave &save) {
                         {segment->at, i + 1, segment->type, static_cast<int>(segment->mode),
                          segment->status});
         }
-        setQueenReserve(group, std::clamp(save.get(healthFields[i]), 0, 100) * queenUnit);
+        setQueenReserve(group, decodeDOSHealth(save.get(healthFields[i])));
         const std::uint64_t casualties = std::uint64_t{nonnegative(save, killedFields[i])} +
                                          nonnegative(save, eatenFields[i]) +
                                          nonnegative(save, expiredFields[i]);
@@ -420,8 +431,10 @@ void ColonySimulation::readDos(const DosSimSave &save) {
         ++samples_;
     for (unsigned row = 0; row < samples_; ++row) {
         const auto at = (static_cast<unsigned>(start) + 64 - samples_ + row) % 64;
-        for (std::size_t column = 0; column < historyFields.size(); ++column)
-            history_[row][column] = save.get(historyFields[column], at);
+        for (std::size_t column = 0; column < historyFields.size(); ++column) {
+            const auto value = save.get(historyFields[column], at);
+            history_[row][column] = isQueenReserveHistoryColumn(column) ? decodeDOSHealth(value) : value;
+        }
         history_[row][9] =
             static_cast<int>(nonnegative(save, "H_ADead", at) + nonnegative(save, "H_FDead", at) +
                              nonnegative(save, "H_PDead", at));
@@ -519,7 +532,7 @@ void ColonySimulation::writeDos(DosSimSave &save) const {
             });
         const int queens = static_cast<int>(dormantQueens) + (census.queenAlive ? 1 : 0);
         save.set(foodFields[i], nest_.foodUnits(side));
-        save.set(healthFields[i], census.health);
+        save.set(healthFields[i], encodeDOSHealth(census.queenReserve));
         save.set(eatingFields[i], group.eatCount);
         save.set(populationFields[i], group.populationSnapshot);
         save.set(queensFields[i], queens);
@@ -556,8 +569,11 @@ void ColonySimulation::writeDos(DosSimSave &save) const {
         std::ranges::fill(save.record(field), std::uint8_t{0});
     for (unsigned row = 0; row < sampleCount; ++row) {
         const auto &sample = history_[(samples_ - sampleCount + row) % history_.size()];
-        for (std::size_t i = 0; i < historyFields.size(); ++i)
-            save.set(historyFields[i], std::clamp(sample[i], 0, 32'767), row);
+        for (std::size_t i = 0; i < historyFields.size(); ++i) {
+            const auto value = isQueenReserveHistoryColumn(i)
+                ? encodeDOSHealth(static_cast<unsigned>(sample[i])) : std::clamp(sample[i], 0, 32'767);
+            save.set(historyFields[i], value, row);
+        }
         save.set("H_FDead", std::clamp(sample[9], 0, 32'767), row);
     }
     save.set("HistCnt", static_cast<int>(std::min(63u, sampleCount)));

@@ -99,7 +99,7 @@ def verify(archive, original, working, smoke):
         # Deliberately omit --data and run from a different directory. This exercises
         # discovery beside the executable and uses the smoke tool's isolated settings.
         subprocess.run([sys.executable, "-B",str(smoke),str(run / EXECUTABLES[0]),
-                        "--require-audio","--require-vulkan","--require-depth",
+                        "--require-audio","--require-depth",
                         "--scratch-dir",str(working)], cwd=working,env=env,check=True)
         if hashes(original)!=initial:
             raise ValueError("Playtest modified the original installation")

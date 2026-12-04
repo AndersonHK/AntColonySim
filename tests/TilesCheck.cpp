@@ -23,6 +23,37 @@ void checkTile(const antcolonysim::Tiles& tiles, std::uint8_t ground, std::optio
     }
 }
 
+void checkPackedScent(const antcolonysim::Tiles &tiles, const antcolonysim::Palette &palette) {
+    using antcolonysim::SurfaceScentField;
+    using antcolonysim::Tiles;
+    using antcolonysim::TileSprite;
+    using enum TileSprite::Bank;
+    using enum TileSprite::Inversion;
+    const auto atlas = tiles.buildHeatIndices();
+    const std::array<std::optional<TileSprite>, 4> sprites{{
+        std::nullopt, TileSprite{0x12, Surface, None}, TileSprite{0x12, Surface, SecondPlane},
+        TileSprite{0x70, Nest, AllPlanes},
+    }};
+    std::array<std::uint32_t, Tiles::pixelCount> expected{}, packed{};
+    for (const auto sprite : sprites) {
+        for (SurfaceScentField::Concentration scent = 0; scent <= SurfaceScentField::maximum; ++scent) {
+            const auto band = scent < 34 ? 0 : scent / 32;
+            const auto ground = static_cast<std::uint8_t>(band == 0 ? 0 : 240 + band);
+            tiles.compose(expected, ground, sprite);
+            tiles.packScent(packed, scent, sprite);
+            for (std::size_t pixel = 0; pixel < packed.size(); ++pixel) {
+                const auto value = packed[pixel];
+                const bool covers = value & (1u << 17);
+                const auto color = covers ? (value >> 18) & 15u : atlas[band * Tiles::pixelCount + pixel];
+                const auto invert = (value >> 22) & 15u;
+                if (!(value & Tiles::scentPixelFlag) || (value & 511u) != scent ||
+                    ((value >> 9) & 255u) != pixel || palette[color ^ invert] != expected[pixel])
+                    throw std::runtime_error("Packed native scent or the heat tile's sprite masks differ");
+            }
+        }
+    }
+}
+
 } // namespace
 
 void checkTiles(const antcolonysim::Resources& resources)
@@ -43,6 +74,8 @@ void checkTiles(const antcolonysim::Resources& resources)
     checkTile(yard, 0x03, TileSprite{0x42, Surface, None}, 0x4e9d5477b7636d64ull, "Winged surface yellow ant differs");
     const antcolonysim::Tiles house(resources, antcolonysim::Tiles::Terrain::House);
     checkTile(house, 0x01, {}, 0xe99ec967ceb97125ull, "House ground tile differs");
+    checkPackedScent(yard, resources.palette());
+    checkPackedScent(house, resources.palette());
     std::cout << "Verified yard and nest ground, 3 sprite mask modes and house tiles.\n";
 }
 

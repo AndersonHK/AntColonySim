@@ -1,3 +1,4 @@
+#include "IndexedFrameOracle.h"
 #include "../native/EventPictures.h"
 #include "../native/GameDesktop.h"
 #include "../native/GuiResources.h"
@@ -101,10 +102,10 @@ void checkDesktopDialogLocations(const Resources &resources) {
     std::vector<std::uint32_t> frame(QuickGame::width * QuickGame::height);
     for (auto *desktop : {&normal, &moved, &maximized}) {
         desktop->observe(*game);
-        desktop->render(*game, frame);
+        antcolonysim::test::renderDesktop(*desktop, *game, frame);
         for (int step = 0; step < 50 && !showsArtwork(frame, palette, starved, {303, 198}); ++step) {
             desktop->advancePresentation(50ms);
-            desktop->render(*game, frame);
+            antcolonysim::test::renderDesktop(*desktop, *game, frame);
         }
         require(showsArtwork(frame, palette, starved, {303, 198}) &&
                     frame[ui::pixelOffset(202, 194)] == palette[borderIndex],
@@ -119,7 +120,7 @@ void checkDesktopDialogLocations(const Resources &resources) {
         require(desktop->key(*game, 13) && !desktop->eventPictureActive(),
                 "The centered cause dialog failed to dismiss");
         desktop->showEventPicture({9100, {{1ms}}, genericCaption, EventPictureFinish::Hold});
-        desktop->render(*game, frame);
+        antcolonysim::test::renderDesktop(*desktop, *game, frame);
         require(showsArtwork(frame, palette, generic, {anchor.left(), anchor.top()}, 20),
                 "The generic death illustration did not retain the original window 26 anchor");
     }

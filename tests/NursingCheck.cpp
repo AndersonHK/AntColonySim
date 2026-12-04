@@ -26,29 +26,33 @@ struct Nursery {
     Nest nest{surface, Nest::Start{0, 0, false}};
     ColonySimulation colony;
 
-    Nursery() : colony(surface, nest, {}, GameMode::Experimental) {
+    explicit Nursery(int stage = 4, bool olderNearby = false, int caste = 0x10, int cycle = 2,
+                     std::uint8_t floorTile = 0)
+        : colony(surface, nest, {}, GameMode::Experimental) {
         DosSimSave save;
         save.set("MeMode", 2);
         save.set("SpidOn", 0);
-        save.set("GameTime", 2);
-        save.set("Cycle", 2);
+        save.set("GameTime", cycle);
+        save.set("Cycle", cycle);
         save.set("HealthB", 100);
         auto floor = save.record("MapB");
         std::ranges::fill(floor, std::uint8_t{0x2e});
         for (int x = 24; x <= 38; ++x)
             for (int y = 6; y <= 13; ++y)
-                floor[static_cast<std::size_t>(x * Nest::height + y)] = 0;
+                floor[static_cast<std::size_t>(x * Nest::height + y)] = floorTile;
         const auto append = [&](std::size_t slot, GridPoint at, int type, int mode) {
             save.set("BlistX", at.x, slot);
             save.set("BlistY", at.y, slot);
             save.set("BlistT", type, slot);
             save.set("BlistM", mode, slot);
         };
-        save.set("ListIndexB", 4);
+        save.set("ListIndexB", olderNearby ? 5 : 4);
         append(0, {34, 8}, 0x62, 9);
         append(1, {33, 8}, 0x6a, 9);
-        append(2, {29, 8}, 0x12, 1);
-        append(3, {32, 8}, 4, 8);
+        append(2, {stage == 1 ? 31 : 29, 8}, caste + 2, 1);
+        append(3, {32, 8}, stage, 8);
+        if (olderNearby)
+            append(4, {31, 7}, 6, 8);
         nest.readDos(save);
         colony.readDos(save);
         colony.setAllocation(false, {0, 0, 100});
@@ -131,8 +135,8 @@ Transport waitForPickup(Nursery &nursery) {
     return {*source, *carrying};
 }
 
-void checkTransport() {
-    Nursery nursery;
+void checkTransport(std::uint8_t floorTile) {
+    Nursery nursery(4, false, 0x10, 2, floorTile);
     const auto trace = waitForPickup(nursery);
     const auto remaining = nursery.colony.groundBroodAt(Side::Black, trace.laying);
     require(!remaining,
@@ -147,7 +151,7 @@ void checkTransport() {
         for (const auto heading : clockwiseDirections) {
             const auto at = gridNeighbor(held->at, heading);
             if (isNestCell(at) && !nursery.nest.life(at.x, at.y, Side::Black) &&
-                nursery.nest.tile(at.x, at.y, Side::Black) < 8)
+                nursery.nest.tile(at.x, at.y, Side::Black) == floorTile)
                 emptyNeighbors[count++] = at;
         }
         nursery.colony.step();
@@ -161,7 +165,64 @@ void checkTransport() {
     }
     require(nursery.census().broodRelocations == 1 && nursery.census().carriedBrood == 0 && placed,
             "Nurse deposit did not move the same brood to reachable dry nursery floor");
+    require(nursery.nest.terrainTile(placed->x, placed->y, Side::Black) == floorTile,
+            "Brood placement altered the underlying floor or food pile");
     requireBroodAccounting(nursery);
+}
+
+void checkFreshPickup(bool olderNearby) {
+    Nursery nursery(1, olderNearby, 0x10, 15);
+    constexpr auto side = Side::Black;
+    constexpr GridPoint site{32, 8}, oldEgg{31, 7}, queen{34, 8};
+    const auto laid = nursery.census().laid;
+    nursery.surface.random() = GameRandom(1);
+    nursery.colony.step();
+    const auto carrier = heldBrood(nursery);
+    require(carrier && carrier->stage == 1 && carrier->at != site &&
+                nursery.colony.groundBroodAt(side, oldEgg) == static_cast<unsigned>(olderNearby),
+            "The nurse ignored a fresh laying-site egg in favor of another egg");
+    require(nursery.colony.queen(side) == queen && nursery.census().laid == laid + 1 &&
+                nursery.colony.groundBroodAt(side, site) == 1 && !nursery.nest.adultAt(site.x, site.y, side),
+            "A carried egg or its nurse kept blocking the source tile after pickup");
+    DosSimSave exported;
+    nursery.colony.writeDos(exported);
+    int groundAtSource = 0, carried = 0;
+    for (int i = 0; i < exported.get("ListIndexB"); ++i) {
+        const auto slot = static_cast<std::size_t>(i);
+        const GridPoint at{exported.get("BlistX", slot), exported.get("BlistY", slot)};
+        if (at == site && exported.get("BlistM", slot) == 8)
+            ++groundAtSource;
+        if (at == carrier->at && (exported.get("BlistT", slot) & 0x78) == 8)
+            ++carried;
+    }
+    require(groundAtSource == 1 && carried == 1,
+            "Saving a fresh pickup serialized a second ground egg at its old site");
+    requireBroodAccounting(nursery);
+}
+
+void checkSoldierBrood() {
+    Nursery soldier(4, false, 0x30);
+    // The old soldier route carried the older egg onto this unrelated fresh egg.
+    constexpr GridPoint otherEgg{31, 6};
+    DosSimSave save;
+    soldier.nest.writeDos(save);
+    soldier.colony.writeDos(save);
+    const auto slot = static_cast<std::size_t>(save.get("ListIndexB"));
+    save.set("ListIndexB", static_cast<int>(slot + 1));
+    save.set("BlistX", otherEgg.x, slot);
+    save.set("BlistY", otherEgg.y, slot);
+    save.set("BlistT", 1, slot);
+    save.set("BlistM", 8, slot);
+    soldier.nest.readDos(save);
+    soldier.colony.readDos(save);
+    const auto before = soldier.census().eggs;
+    for (int i = 0; i < 8; ++i)
+        soldier.colony.step();
+    require(soldier.census().eggs == before && !soldier.census().carriedBrood &&
+                !soldier.census().broodRelocations &&
+                soldier.colony.groundBroodAt(Side::Black, {32, 8}) == 1 &&
+                soldier.colony.groundBroodAt(Side::Black, otherEgg) == 1,
+            "A soldier took brood cargo that cannot be represented in a DOS soldier record");
 }
 
 void checkLosses() {
@@ -193,14 +254,25 @@ void checkLosses() {
     requireBroodAccounting(flooded);
 }
 
-void checkBlockedLaying(Side side, bool hasRoom, bool covered = false) {
+struct LayingFixture {
+    bool hasRoom = true;
+    bool covered = false;
+    bool ready = true;
+    bool blockedSite = true;
+    bool hiddenTailEgg = false;
+    bool reblock = false;
+    int wait = 0;
+};
+
+void checkBlockedLaying(Side side, LayingFixture fixture = {}) {
+    const auto [hasRoom, covered, ready, blockedSite, hiddenTailEgg, reblock, wait] = fixture;
     SurfaceWorld world(42);
     Nest nest(world, Nest::Start{0, 0, false});
     DosSimSave save;
     save.set("MeMode", 2);
     save.set("SpidOn", 0);
-    save.set("GameTime", 15);
-    save.set("Cycle", 15);
+    save.set("GameTime", wait ? 0 : 15);
+    save.set("Cycle", wait ? 0 : 15);
     const bool red = side == Side::Red;
     const int color = red ? 0x80 : 0;
     constexpr GridPoint head{34, 9}, tail{33, 9}, blocked{32, 9};
@@ -213,6 +285,8 @@ void checkBlockedLaying(Side side, bool hasRoom, bool covered = false) {
         save.set("MeHealth", 100);
     }
     save.set(red ? "HealthR" : "HealthB", 100);
+    if (wait)
+        save.set(red ? "EatCountR" : "EatCountB", 1);
     auto map = save.record(red ? "MapR" : "MapB");
     std::ranges::fill(map, std::uint8_t{0x2e});
     const auto floor = [&](GridPoint at) { map[static_cast<std::size_t>(at.x * Nest::height + at.y)] = 0; };
@@ -221,6 +295,9 @@ void checkBlockedLaying(Side side, bool hasRoom, bool covered = false) {
         for (int x = 35; x <= 42; ++x) floor({x, 9});
         floor({35, 8});
         floor({33, 10});
+    } else {
+        // A real head step toward the centroid exists but leaves no new laying floor.
+        for (int x = 35; x <= 42; ++x) floor({x, 8});
     }
     const std::string list = red ? "Rlist" : "Blist";
     const auto actor = [&](std::size_t i, GridPoint at, int type, int mode) {
@@ -229,34 +306,107 @@ void checkBlockedLaying(Side side, bool hasRoom, bool covered = false) {
         save.set(list + "T", color + type, i);
         save.set(list + "M", mode, i);
     };
-    save.set(red ? "ListIndexR" : "ListIndexB", 4);
+    save.set(red ? "ListIndexR" : "ListIndexB", (blockedSite ? 4 : 2) + int(hiddenTailEgg));
     actor(0, head, 0x62, 9);
     actor(1, tail, 0x6a, 9);
-    actor(2, blocked, 3, 8);
-    actor(3, blocked, 5, 8);
+    if (blockedSite) {
+        actor(2, blocked, 3, 8);
+        actor(3, blocked, 5, 8);
+    }
+    if (hiddenTailEgg)
+        actor(blockedSite ? 4u : 2u, tail, 4, 8);
     nest.readDos(save);
     ColonySimulation colony(world, nest, {}, GameMode::Experimental);
     colony.readDos(save);
     nest.restoreDosPlayerMarker();
     const auto laidBefore = colony.census(side).laid;
-    world.random() = GameRandom(1);
+    for (int t = 1; t < wait; ++t) {
+        world.random() = GameRandom(31);
+        colony.step();
+    }
+    world.random() = GameRandom(ready ? 0 : 31);
     colony.step();
-    require(colony.groundBroodAt(side, blocked) == 2,
+    const auto healthAfterFirstTurn = colony.census(side).queenReserve;
+    require(colony.groundBroodAt(side, blocked) == (blockedSite ? 2u : unsigned(ready)),
             "A laying attempt changed an existing imported brood stack");
     require(!covered || nest.adultAt(blocked.x, blocked.y, side) == 0xff,
             "Queen laying disturbed the player covering imported brood");
-    if (hasRoom) {
-        require(colony.queen(side) == GridPoint{35, 9} &&
+    if (hasRoom && ready && blockedSite) {
+        auto destination = hiddenTailEgg ? GridPoint{35, 8} : GridPoint{35, 9};
+        auto newSite = hiddenTailEgg ? GridPoint{33, 10} : tail;
+        require(colony.queen(side) == destination &&
                     (nest.adultAt(head.x, head.y, side) & 0xf8) == color + 0x68,
-                "A blocked queen did not move both segments toward the center");
-        require(colony.census(side).laid == laidBefore + 1 && colony.groundBroodAt(side, tail) == 1,
-                "A queen that moved clear did not lay in the vacated cell");
+                "A blocked queen did not choose the centerward body step with a free laying cell");
+        require(colony.census(side).laid == laidBefore,
+                "The queen laid on her repositioning turn");
+        if (reblock) {
+            // A worker can take the proposed site between the move and the next laying turn.
+            nest.setAnt(newSite.x, newSite.y, side, static_cast<std::uint8_t>(color + 0x12));
+            world.random() = GameRandom(31);
+            colony.step();
+            require(colony.queen(side) == GridPoint{36, 9} && colony.census(side).laid == laidBefore &&
+                        !colony.groundBroodAt(side, newSite),
+                    "The pending egg ignored a new occupant instead of taking a separate legal step");
+            destination = {36, 9};
+            newSite = head;
+        }
+        world.random() = GameRandom(31);
+        colony.step();
+        require(colony.census(side).laid == laidBefore + 1 && colony.groundBroodAt(side, newSite) == 1,
+                "The pending egg did not reach the newly clear cell on the next turn");
+        require(colony.queen(side) == destination, "The queen moved on the pending egg's laying turn");
+        require(!hiddenTailEgg || colony.groundBroodAt(side, tail) == 1,
+                "The queen stacked another egg on brood hidden under her old tail");
     } else {
-        require(colony.census(side).laid == laidBefore && colony.queen(side) == head &&
-                    (nest.adultAt(tail.x, tail.y, side) & 0xf8) == color + 0x68 &&
-                    nest.tile(35, 9, side) >= 0x20,
-                "A queen without a suitable site laid into an occupied cell or moved into soil");
+        const unsigned expected = ready && !blockedSite ? 1u : 0u;
+        require(colony.census(side).laid == laidBefore + expected && colony.queen(side) == head &&
+                    (nest.adultAt(tail.x, tail.y, side) & 0xf8) == color + 0x68,
+                "The queen moved without a fertile, blocked attempt that could open a laying cell");
     }
+    if (wait)
+        require(healthAfterFirstTurn == Nourishment::maximumReserve - wait * Nourishment::basalCostPerTurn -
+                    (hasRoom ? Nourishment::movementCostPerStep : 0),
+                "Queen reserve did not reflect one quarter-point per successful body step");
+}
+
+void checkFoodMovementDefersLaying(Side side) {
+    SurfaceWorld world(42);
+    Nest nest(world, Nest::Start{0, 0, false});
+    DosSimSave save;
+    const bool red = side == Side::Red;
+    const int color = red ? 0x80 : 0;
+    save.set("MeMode", 2);
+    save.set("SpidOn", 0);
+    save.set("GameTime", 15);
+    save.set("Cycle", 15);
+    save.set(red ? "HealthR" : "HealthB", 30);
+    auto map = save.record(red ? "MapR" : "MapB");
+    std::ranges::fill(map, std::uint8_t{0x2e});
+    for (int x = 32; x <= 37; ++x)
+        map[static_cast<std::size_t>(x * Nest::height + 9)] = x == 37 ? 0x10 : 0;
+    const std::string list = red ? "Rlist" : "Blist";
+    save.set(red ? "ListIndexR" : "ListIndexB", 2);
+    for (const auto slot : {0u, 1u}) {
+        save.set(list + "X", 34 - static_cast<int>(slot), slot);
+        save.set(list + "Y", 9, slot);
+        save.set(list + "T", color + 0x62 + static_cast<int>(slot) * 8, slot);
+        save.set(list + "M", 9, slot);
+    }
+    nest.readDos(save);
+    ColonySimulation colony(world, nest, {}, GameMode::Experimental);
+    colony.readDos(save);
+    world.random() = GameRandom(0);
+    colony.step();
+    require(colony.queen(side) == GridPoint{35, 9} && !colony.census(side).laid,
+            "A fertile queen laid while taking her first step toward food");
+    world.random() = GameRandom(31);
+    colony.step();
+    require(colony.queen(side) == GridPoint{36, 9} && !colony.census(side).laid,
+            "A pending egg was laid while the queen was still traveling toward food");
+    colony.step();
+    require(colony.queen(side) == GridPoint{36, 9} && colony.census(side).queenMeals == 1 &&
+                colony.census(side).laid == 1 && colony.groundBroodAt(side, {34, 9}) == 1,
+            "The queen did not lay her pending egg on the first stationary turn after reaching food");
 }
 
 void checkHatch(const Resources &resources, std::uint16_t seed, int nurse) {
@@ -354,7 +504,7 @@ void checkBacklog(const Resources &resources, bool allowNursing, bool spareForag
         save.set("BlistM", mode, i);
         save.set("BlistS", 0, i);
     };
-    constexpr GridPoint former{28, 8}, fresh{32, 8};
+    constexpr GridPoint former{28, 8}, fresh{34, 10};
     append(0, {34, 8}, 0x62, 9);
     append(1, {33, 8}, 0x6a, 9);
     append(2, {29, 8}, 0x12, assigned ? 1 : 2);
@@ -389,13 +539,25 @@ void checkBacklog(const Resources &resources, bool allowNursing, bool spareForag
 } // namespace
 
 void checkNursing(const antcolonysim::Resources &resources) {
-    checkTransport();
+    checkTransport(0);
+    checkTransport(0x13);
     checkLosses();
+    checkFreshPickup(false);
+    checkFreshPickup(true);
+    checkSoldierBrood();
     for (const auto side : {Side::Black, Side::Red}) {
-        checkBlockedLaying(side, true);
-        checkBlockedLaying(side, false);
+        checkBlockedLaying(side);
+        checkBlockedLaying(side, {.hasRoom = false});
+        checkBlockedLaying(side, {.reblock = true});
+        checkFoodMovementDefersLaying(side);
     }
-    checkBlockedLaying(Side::Black, true, true);
+    checkBlockedLaying(Side::Black, {.covered = true});
+    checkBlockedLaying(Side::Black, {.ready = false});
+    checkBlockedLaying(Side::Black, {.blockedSite = false});
+    checkBlockedLaying(Side::Black, {.hiddenTailEgg = true});
+    checkBlockedLaying(Side::Black, {.wait = 16});
+    checkBlockedLaying(Side::Black, {.wait = 48});
+    checkBlockedLaying(Side::Black, {.hasRoom = false, .wait = 48});
     checkBacklog(resources, true, true, false);
     checkBacklog(resources, true, false, true);
     checkBacklog(resources, true, false, false);

@@ -30,7 +30,6 @@ public:
     void invalidate();
     void finish() noexcept;
     [[nodiscard]] VulkanPresentation takePresentation();
-    [[nodiscard]] bool supportsIndexedComposite() const noexcept;
     [[nodiscard]] unsigned verifiedDepthFrames() const noexcept;
     [[nodiscard]] const std::string& deviceName() const noexcept;
 

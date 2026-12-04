@@ -25,7 +25,8 @@ struct HazardOutcome {
 };
 
 struct ColonyCensus {
-    int workers{}, soldiers{}, breeders{}, eggs{}, food{}, health{100};
+    int workers{}, soldiers{}, breeders{}, eggs{}, food{};
+    std::uint16_t queenReserve = Nourishment::maximumReserve; // Q8.8
     bool queenAlive{true};
     unsigned depositDepthSum{}, deepestDeposit{}, dugTiles{}, madeEntrances{};
     unsigned pickedUp{}, delivered{}, eaten{}, surfaceMeals{}, laid{}, hatched{}, fightsWon{}, casualties{},
@@ -49,8 +50,8 @@ class ColonySimulation {
     void readDos(const DosSimSave &save);
     void writeDos(DosSimSave &save) const;
     void rebuildDosRoutes();
-    bool wetSurfaceCell(GridPoint at, unsigned homeLoss = 20) noexcept;
-    [[nodiscard]] int alarmScent(GridPoint at) const noexcept;
+    bool wetSurfaceCell(GridPoint at, unsigned homeLoss = 40) noexcept;
+    [[nodiscard]] SurfaceScentField::Concentration alarmScent(GridPoint at) const noexcept;
     HazardOutcome setFloodDepth(int leastFloodedRow);
     HazardOutcome strikeSurface(HazardArea area, HazardCause cause);
     bool activateQueen(Nest::Colony side);
@@ -159,21 +160,28 @@ class ColonySimulation {
     [[nodiscard]] const std::array<std::array<int, 10>, 120> &history() const {
         return history_;
     }
+    static constexpr std::size_t blackQueenReserveHistoryColumn = 4;
+    static constexpr std::size_t redQueenReserveHistoryColumn = 5;
+    [[nodiscard]] static constexpr bool isQueenReserveHistoryColumn(std::size_t column) noexcept {
+        return column == blackQueenReserveHistoryColumn || column == redQueenReserveHistoryColumn;
+    }
     [[nodiscard]] unsigned historySamples() const {
         return samples_;
     }
-    [[nodiscard]] int scent(Nest::Colony colony, bool food, int x, int y) const {
+    [[nodiscard]] SurfaceScentField::Concentration scent(Nest::Colony colony, bool food, int x, int y) const {
         return colonies_[index(colony)].scent[food ? 1 : 0].sample({x, y});
     }
 
   private:
     enum class RaidPhase { Idle, Advancing, Returning, Delivering };
+    static constexpr SurfaceScentField::Concentration trailStartingCharge = 400;
+    static constexpr SurfaceScentField::Concentration trailStepLoss = 2;
     struct Worker {
         GridPoint at;
         int caste{}, direction{};
         bool inside{}, carrying{};
         int nestTask{}, dutyTurns{};
-        int scentStrength{};
+        SurfaceScentField::Concentration scentStrength{};
         bool carryingDirt{};
         CombatantId id{};
         Nest::Colony nestSide{};
@@ -189,12 +197,11 @@ class ColonySimulation {
         int stage;
         std::optional<CombatantId> carrier{};
     };
-    static constexpr int queenUnit = static_cast<int>(Nourishment::rawPerUnit);
+    static constexpr int queenUnit = static_cast<int>(Nourishment::unitsPerPoint);
     static constexpr int queenMaximum = static_cast<int>(Nourishment::maximumHealth) * queenUnit;
     struct Colony {
         ColonyCensus census;
-        // Reproductive reserve. The census health is its whole-unit projection.
-        std::uint16_t queenReserveRaw = queenMaximum;
+        bool queenEggReady{};
         GridPoint head{}, tail{};
         std::vector<Worker> ants;
         std::vector<Egg> brood;
@@ -217,7 +224,7 @@ class ColonySimulation {
     unsigned refreshBlackRaidRoute_{};
     unsigned revision_{}, turns_{}, cycle_{}, samples_{};
     CombatantId nextId_ = 4, playerId_ = 1;
-    unsigned playerFoodScent_{};
+    SurfaceScentField::Concentration playerFoodScent_{};
     GameRandom battleRandom_;
     int redStrategy_ = 1, attackTurns_{};
     unsigned raidWindow_{};
@@ -257,7 +264,7 @@ class ColonySimulation {
     void work(Colony &group, Nest::Colony c, Worker &ant, bool &vacantNursery);
     [[nodiscard]] bool nurseryVacancy(const Colony &group, Nest::Colony side,
                                       std::optional<CombatantId> courier) const;
-    bool nurseBrood(Colony &group, Nest::Colony side, Worker &ant, bool backlogOnly = false);
+    bool nurseBrood(Colony &group, Nest::Colony side, Worker &ant);
     unsigned loseCarriedBrood(Colony &group, CombatantId carrier);
     void clearWorker(Colony &group, const Worker &ant);
     void removeStarvedWorkers(Colony &group, Nest::Colony side);
@@ -271,9 +278,9 @@ class ColonySimulation {
     [[nodiscard]] bool queenCanStep(const Colony &group, Nest::Colony side, GridDirection heading) const;
     void stepQueen(Colony &group, Nest::Colony side, GridDirection heading);
     static void recordQueenMeal(Colony &group) noexcept;
-    static void setQueenReserve(Colony &group, int raw) noexcept;
+    static void setQueenReserve(Colony &group, int reserve) noexcept;
     bool renewQueen(Colony &group, Nest::Colony side);
-    void layBrood(Colony &group, Nest::Colony side);
+    void layBrood(Colony &group, Nest::Colony side, bool queenMoved);
     void count(Colony &group, Nest::Colony c);
     bool feed(Colony &group, Nest::Colony c, Worker &ant, GridPoint position);
     void move(Worker &ant, Nest::Colony c, GridPoint to, bool inside, int direction,
@@ -343,7 +350,7 @@ class ColonySimulation {
     [[nodiscard]] bool hasGroundBrood(Nest::Colony side, GridPoint at) const;
     [[nodiscard]] bool canLayAt(Nest::Colony side, GridPoint at,
                                std::optional<GridPoint> vacated = {}) const;
-    void moveQueen(Colony &, Nest::Colony, bool layingBlocked = false);
+    bool moveQueenForLaying(Colony &, Nest::Colony);
     void approachActors();
     [[nodiscard]] bool linkedRaidEntrance(GridPoint at, Nest::Colony target) const;
     bool patrolForRaid(Colony &, Worker &);

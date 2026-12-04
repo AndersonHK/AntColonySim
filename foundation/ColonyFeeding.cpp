@@ -25,14 +25,12 @@ constexpr std::size_t nestSlot(GridPoint cell) noexcept {
 }
 } // namespace
 
-void ColonySimulation::setQueenReserve(Colony &group, int raw) noexcept {
-    group.queenReserveRaw = static_cast<std::uint16_t>(std::clamp(raw, 0, queenMaximum));
-    group.census.health = group.queenReserveRaw == 0 ? 0 : static_cast<int>(
-        std::max(1u, Nourishment::wholePoints(group.queenReserveRaw)));
+void ColonySimulation::setQueenReserve(Colony &group, int reserve) noexcept {
+    group.census.queenReserve = static_cast<std::uint16_t>(std::clamp(reserve, 0, queenMaximum));
 }
 
 std::optional<CombatantId> ColonySimulation::advanceQueenCare(Colony &group, Side side) {
-    if (!group.census.queenAlive || group.queenReserveRaw > queenMealThreshold * queenUnit) {
+    if (!group.census.queenAlive || group.census.queenReserve > queenMealThreshold * queenUnit) {
         group.queenCourier.reset();
         return std::nullopt;
     }
@@ -79,7 +77,7 @@ std::optional<CombatantId> ColonySimulation::advanceQueenCare(Colony &group, Sid
 }
 
 void ColonySimulation::recordQueenMeal(Colony &group) noexcept {
-    setQueenReserve(group, group.queenReserveRaw + queenMealPoints * queenUnit);
+    setQueenReserve(group, group.census.queenReserve + queenMealPoints * queenUnit);
     ++group.census.eaten;
     ++group.census.queenMeals;
 }
@@ -117,10 +115,11 @@ void ColonySimulation::stepQueen(Colony &group, Side side, GridDirection directi
     const auto head = color + static_cast<int>(Nest::Caste::Queen) + group.queenDirection;
     mark(group.tail, true, side, static_cast<std::uint8_t>(head + 8));
     mark(group.head, true, side, static_cast<std::uint8_t>(head));
+    setQueenReserve(group, group.census.queenReserve - Nourishment::movementCostPerStep);
 }
 
 bool ColonySimulation::seekQueenFood(Colony &group, Side side) {
-    if (!group.queenReserveRaw || group.queenReserveRaw > queenSearchThreshold * queenUnit ||
+    if (!group.census.queenReserve || group.census.queenReserve > queenSearchThreshold * queenUnit ||
         !nest_.foodUnits(side))
         return false;
 

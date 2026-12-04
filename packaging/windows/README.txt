@@ -1,8 +1,8 @@
-AntColonySim 0.1.6 — Windows x64 playtest
+AntColonySim 0.1.7 — Windows x64 playtest
 
 AntColonySim is an unofficial engine compatible with the English DOS VGA
 edition of SimAnt. Supply an installed copy of the original game.
-Windows 10 or later, x64. The Vulkan renderer uses the system's graphics driver.
+Windows 10 or later, x64. Requires a Vulkan-capable GPU and its graphics driver.
 
 MSI
 Run the installer for your Windows account. Select the DOS folder containing

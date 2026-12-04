@@ -49,7 +49,6 @@ class GameDesktop {
     [[nodiscard]] int width() const noexcept;
     [[nodiscard]] int height() const noexcept;
     [[nodiscard]] std::vector<TimedDesktopCue> takeCues();
-    void render(const QuickGame &game, std::span<std::uint32_t> output);
     // These spans stay valid until the next desktop render.
     IndexedCompositeFrame layers(const QuickGame &game);
     [[nodiscard]] IndexedFrameSnapshot snapshot(const QuickGame &game);

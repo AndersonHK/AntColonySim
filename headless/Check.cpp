@@ -1,3 +1,4 @@
+#include "../tests/IndexedFrameOracle.h"
 #include "Opening.h"
 #include "GameDesktop.h"
 #include "Resources.h"
@@ -222,10 +223,10 @@ void check(const std::filesystem::path& data, const std::filesystem::path& outpu
         GameDesktop desktop(resources,30);
         QuickGame uiGame(resources,0x3751);
         desktop.begin(uiGame);
-        desktop.render(uiGame,frame);
+        antcolonysim::test::renderDesktop(desktop, uiGame, frame);
         saveFrame(output,"desktop.ppm",frame);
         for(int i=0;i<500;++i) uiGame.update(125ms);
-        desktop.render(uiGame,frame);
+        antcolonysim::test::renderDesktop(desktop, uiGame, frame);
         saveFrame(output,"colony.ppm",frame);
     }
     yard->render(frame);

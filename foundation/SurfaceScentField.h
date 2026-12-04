@@ -2,13 +2,16 @@
 
 #include "DistanceField.h"
 
+#include <cstdint>
+
 namespace antcolonysim {
 
 class SurfaceScentField {
   public:
     static constexpr int width = 64;
     static constexpr int height = 32;
-    using Concentration = std::uint8_t;
+    using Concentration = std::uint16_t;
+    static constexpr Concentration maximum = 511;
 
     [[nodiscard]] static constexpr GridPoint cellOf(GridPoint surface) noexcept {
         return {surface.x / 2, surface.y / 2};
@@ -22,7 +25,7 @@ class SurfaceScentField {
     void setCell(GridPoint cell, Concentration value) noexcept;
     void replace(GridPoint surface, Concentration value) noexcept;
     void raise(GridPoint surface, Concentration lowerBound) noexcept;
-    bool dose(GridPoint surface, int delta, Concentration ceiling = 255) noexcept;
+    bool dose(GridPoint surface, int delta, Concentration ceiling = maximum) noexcept;
     void wash(GridPoint surface, unsigned amount) noexcept;
     void fadeHome() noexcept;
     void fadeFood() noexcept;

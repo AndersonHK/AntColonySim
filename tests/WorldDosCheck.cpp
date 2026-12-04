@@ -88,6 +88,9 @@ DosSimSave worldFixture() {
 }
 
 void checkNourishmentDosRoundTrip(SurfaceWorld &surface) {
+    for (const auto field : {"MeHealth", "HealthB", "HealthR", "H_BHeal", "H_RHeal"})
+        require(DosSimSave::descriptor(field).elementSize == 2,
+                "A DOS nourishment field changed signed word width");
     Nest nest(surface, Nest::Start{0, 0, false});
     const auto check = [&](unsigned initial, unsigned turns, int savedPoints, int savedMode) {
         auto save = worldFixture();
@@ -100,7 +103,7 @@ void checkNourishmentDosRoundTrip(SurfaceWorld &surface) {
                 "DOS vitality quantization rounded incorrectly or changed alive state");
         nest.readDos(save);
         nest.restoreDosPlayerMarker();
-        require(nest.nourishment().healthRaw() == static_cast<unsigned>(savedPoints) * Nourishment::rawPerUnit &&
+        require(nest.nourishment().health() == static_cast<unsigned>(savedPoints) * Nourishment::unitsPerPoint &&
                     nest.nourishment().alive() == (savedMode == 0) &&
                     nest.adultAt(12, 3, Side::Black) == (savedMode == 0 ? 0xff : 0),
                 "Reloaded DOS health or player occupancy differs from its encoded state");
@@ -138,7 +141,7 @@ void checkWorldDos() {
                 nest.terrainTile(25, 54, Side::Red) == 0x2e,
             "DOS import lost a rain phase or submerged terrain representation");
     require(nest.life(12, 3, Side::Black) == 0 && nest.yellow().direction == 6 &&
-                nest.yellow().carryingFood && nest.nourishment().health() == 42,
+                nest.yellow().carryingFood && nest.nourishment().health() == 42 * Nourishment::unitsPerPoint,
             "DOS player import did not preserve its state separately from occupancy");
     nest.restoreDosPlayerMarker();
     require(nest.life(12, 3, Side::Black) == 0xff, "Missing restored DOS player marker");

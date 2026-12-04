@@ -52,7 +52,7 @@ struct SessionActionResult {
     [[nodiscard]] bool accepted() const noexcept { return status == SessionActionStatus::Applied; }
 };
 struct ColonyStatusScore {
-    std::array<int, 8> percentages{};
+    std::array<int, 8> percentages{}; // Q8.8 percentage points.
     std::optional<ScoreResult> total;
 };
 
@@ -165,6 +165,7 @@ class QuickGame {
     void renderViewport(std::span<std::uint32_t> frame, int frameWidth, int frameHeight,
                         int yellowEggStage, int scentLayer, const YellowPose *pose,
                         bool firstBrood) const;
+    [[nodiscard]] std::span<const std::uint8_t, 4096> heatTileIndices() const noexcept;
     static constexpr int width = LocalView::width, height = LocalView::height;
 
   private:

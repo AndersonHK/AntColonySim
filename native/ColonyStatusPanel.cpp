@@ -57,7 +57,7 @@ void ColonyStatusPanel::draw(Canvas &canvas, const QuickGame &game, View view, c
     if (view != View::FullResult) {
         for (std::size_t i = 0; i < scores.size(); ++i)
             field(static_cast<int>(i) + 2,
-                  i < 4 || full ? std::to_string(scores[i]) + "%" : scoreStrings_.at(16));
+                  i < 4 || full ? std::to_string(scores[i] / Nourishment::unitsPerPoint) + "%" : scoreStrings_.at(16));
     }
     if (view != View::Status) {
         if (view == View::FullResult) {

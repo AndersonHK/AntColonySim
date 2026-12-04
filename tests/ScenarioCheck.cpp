@@ -93,6 +93,15 @@ void checkTutorial(const Resources &resources) {
 }
 
 void checkDosSessionFields(const Resources &resources) {
+    ScoreRules fractionalRule{};
+    fractionalRule.quickMultiplier = 2;
+    fractionalRule.quickDivisor = fractionalRule.turnsPerStep = fractionalRule.quickRampSteps = 1;
+    fractionalRule.tiersPerOutcome = 1;
+    fractionalRule.ratingStride = 1;
+    const auto fractional = evaluateScore(fractionalRule, std::array<int, 8>{},
+                                          3 * Nourishment::unitsPerPoint / 2, 1, false, false);
+    require(fractional.overall == 4, "Scoring rounded the player's reserve before the rules were applied");
+
     QuickGame tutorial(resources, 0x3751, GameMode::Tutorial);
     auto lesson = tutorial.toDos();
     // DOS shows the yellow-ant introduction at 2. The next native checkpoint is digging.
@@ -368,7 +377,7 @@ void foundColony(QuickGame &game) {
 void checkRedStartingShafts(const Resources &resources) {
     if (!readEditionProfile(resources.dataDirectory() / editionProfileFilename).raidPolicy)
         return;
-    constexpr int breedingReserve = 60;
+    constexpr unsigned breedingReserve = 60 * Nourishment::unitsPerPoint;
     constexpr unsigned openingWindow = 3'072;
 
     QuickGame underfed(resources, 4, GameMode::Full);
@@ -380,8 +389,8 @@ void checkRedStartingShafts(const Resources &resources) {
         const auto &after = underfed.simulation().census(Side::Red);
         require(!underfed.yard().redSwarmTurns() && !underfed.yard().redFlightSize(),
                 "The underfed red colony opened a breeding flight without recruiting a pair");
-        if (after.hatched <= before.hatched || before.health >= breedingReserve ||
-            after.health >= breedingReserve)
+        if (after.hatched <= before.hatched || before.queenReserve >= breedingReserve ||
+            after.queenReserve >= breedingReserve)
             continue;
         require(before.queenAlive && after.queenAlive,
                 "The underfed red fixture lost its resident queen during the hatch");
@@ -403,7 +412,7 @@ void checkRedStartingShafts(const Resources &resources) {
         crowded.update(125ms);
         const auto &after = crowded.simulation().census(Side::Red);
         const auto &yard = crowded.yard();
-        if (!queuedPair && after.health >= breedingReserve && after.maleBreeders && after.newQueens &&
+        if (!queuedPair && after.queenReserve >= breedingReserve && after.maleBreeders && after.newQueens &&
             yard.redSwarmTurns()) {
             const auto save = crowded.toDos();
             bool maleBelow = false, queenBelow = false;
@@ -501,7 +510,7 @@ void checkFounderSave(const Resources &resources) {
                 game->lifeAt(tail.x, tail.y) == 0x68 + founder.direction &&
                 game->lifeAt(worker.x, worker.y) == 0xff &&
                 GridPoint{game->yellow().x, game->yellow().y} == worker &&
-                game->controlledCaste() == Nest::Caste::Worker && game->yellowHealth() == 100,
+                game->controlledCaste() == Nest::Caste::Worker && game->yellowHealth() == Nourishment::maximumReserve,
             "Brood placement did not establish the resident queen and a distinct healthy worker");
     const auto savedWorker = persistScenarioSave(game->toDos());
     require(savedWorker.get("MeType") == 0x10 && savedWorker.get("MeNestStarted"),
@@ -1098,11 +1107,11 @@ void checkExperimental(const Resources &resources) {
             "Experimental insecticide did not remove a live actor");
     game.setExperimentalTool(ExperimentalTool::BlackFoodScent);
     require(
-        click(game, at, false) && game.simulation().scent(Side::Black, true, at.x, at.y) == 96 &&
-            click(game, at, true) && game.simulation().scent(Side::Black, true, at.x, at.y) == 32,
+        click(game, at, false) && game.simulation().scent(Side::Black, true, at.x, at.y) == 192 &&
+            click(game, at, true) && game.simulation().scent(Side::Black, true, at.x, at.y) == 64,
         "Experimental scent did not update the foraging layer");
     const auto restored = QuickGame::fromDos(resources, game.toDos());
-    require(restored->simulation().scent(Side::Black, true, at.x, at.y) == 32 &&
+    require(restored->simulation().scent(Side::Black, true, at.x, at.y) == 64 &&
                 restored->groundAt(at.x, at.y) == game.groundAt(at.x, at.y),
             "Experimental tools did not preserve the saved patch");
 }

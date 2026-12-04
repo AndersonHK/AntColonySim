@@ -77,7 +77,7 @@ class Nest {
     unsigned hungerSetpoint() const {
         return hungerSetpoint_;
     }
-    unsigned takeMealSurplusRaw() noexcept {
+    unsigned takeMealSurplus() noexcept {
         return std::exchange(yellowMealSurplus_, 0u);
     }
     bool takePlayerNestMeal() noexcept {

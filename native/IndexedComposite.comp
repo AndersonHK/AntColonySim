@@ -6,6 +6,8 @@ layout(set = 0, binding = 0, std430) readonly buffer CompositeInput {
     uint words[];
 } layers;
 
+#include "IndexedPixels.glsl"
+
 layout(set = 0, binding = 1, std430) writeonly buffer CompositeOutput {
     uint colors[];
 } result;
@@ -39,14 +41,13 @@ void main() {
         color = layers.words[pixel];
     } else {
         uint pixels = width * height;
-        uint worldStart = (pixels + 3) / 4;
-        uint index = (layers.words[pixel / 4] >> (8 * (pixel % 4))) & 255;
-        color = layers.words[worldStart + pixels + index];
+        uint index = uiToken(pixel);
+        color = shadeUi(pixels, index, ivec2(sourceX, sourceY));
         if (index == placement.worldIndex) {
             int x = int(sourceX) - placement.worldLeft;
             int y = int(sourceY) - placement.worldTop;
             if (x >= 0 && x < int(width) && y >= 0 && y < int(height)) {
-                color = layers.words[worldStart + uint(y) * width + uint(x)];
+                color = shadeWorld(pixels, uint(y) * width + uint(x));
             }
         }
     }

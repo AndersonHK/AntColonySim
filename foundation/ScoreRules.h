@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Nourishment.h"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -58,18 +60,29 @@ struct ScoreResult {
 [[nodiscard]] inline ScoreResult evaluateScore(const ScoreRules &rules, std::span<const int, 8> measures,
                                                unsigned health, std::uint64_t turns,
                                                bool full, bool lost) noexcept {
-    std::uint64_t points = health;
+    constexpr auto unit = Nourishment::unitsPerPoint;
+    std::uint64_t scoreUnits = health;
     for (std::size_t i = 0; i < measures.size(); ++i)
-        points += static_cast<std::uint64_t>(measures[i]) * rules.weights[i] * rules.statMultiplier;
+        scoreUnits += static_cast<std::uint64_t>(measures[i]) * rules.weights[i] * rules.statMultiplier;
+
+    // Split the integer and fractional portions before applying the multipliers.
+    // The imported rule words can make the fully scaled raw total exceed 64 bits.
+    std::uint64_t points = scoreUnits / unit, fraction = scoreUnits % unit;
+    const auto scale = [&](std::uint64_t multiplier, std::uint64_t divisor) {
+        const auto remainder = (points % divisor) * multiplier;
+        const auto fractional = ((remainder % divisor) * unit + fraction * multiplier) / divisor;
+        points = (points / divisor) * multiplier + remainder / divisor + fractional / unit;
+        fraction = fractional % unit;
+    };
 
     if (!full)
-        points = points * rules.quickMultiplier / rules.quickDivisor;
+        scale(rules.quickMultiplier, rules.quickDivisor);
     const std::uint64_t rampSteps = full ? rules.fullRampSteps : rules.quickRampSteps;
     const auto elapsedSteps = std::max<std::uint64_t>(1, turns / rules.turnsPerStep);
     if (turns < rampSteps * rules.turnsPerStep)
-        points = points * elapsedSteps / rampSteps;
+        scale(elapsedSteps, rampSteps);
     if (full)
-        points *= rules.fullMultiplier;
+        scale(rules.fullMultiplier, 1);
 
     const auto overall = turns + points;
     const auto rated = full ? overall / rules.fullRatingDivisor : overall;

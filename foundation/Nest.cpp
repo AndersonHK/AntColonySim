@@ -651,7 +651,7 @@ bool Nest::handleFood(Position from, Position target)
         }
         if (hungry) {
             playerNestMeal_ = yellow_.underground;
-            yellowMealSurplus_ += body_.healthRaw();
+            yellowMealSurplus_ += body_.health();
             body_.eatMeal();
         } else {
             body_.takeRation();

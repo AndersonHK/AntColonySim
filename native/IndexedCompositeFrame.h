@@ -1,11 +1,13 @@
 #pragma once
 
 #include "Opening.h"
+#include "IndexedDisplayData.h"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -28,6 +30,8 @@ struct IndexedCompositeFrame {
     std::uint8_t worldIndex;
     int frameWidth = width;
     int frameHeight = height;
+    std::span<const std::uint16_t> displayUi{};
+    const IndexedDisplayData *display{};
 
     [[nodiscard]] static constexpr bool validExtent(int w, int h) noexcept {
         return w > 0 && w <= maxWidth && h > 0 && h <= maxHeight;
@@ -39,7 +43,8 @@ struct IndexedCompositeFrame {
 
     [[nodiscard]] bool valid() const noexcept {
         const auto count = pixelsFor(frameWidth, frameHeight);
-        return count != 0 && ui.size() == count && world.size() == count;
+        return count != 0 && ui.size() == count && world.size() == count &&
+               (displayUi.empty() || (display && displayUi.size() == count));
     }
 
     [[nodiscard]] int clippedWorldLeft() const noexcept {
@@ -60,43 +65,26 @@ class IndexedFrameSnapshot {
             throw std::invalid_argument("Invalid indexed composite snapshot");
         ui_.assign(frame.ui.begin(), frame.ui.end());
         world_.assign(frame.world.begin(), frame.world.end());
+        displayUi_.assign(frame.displayUi.begin(), frame.displayUi.end());
+        if (frame.display)
+            display_ = *frame.display;
         std::ranges::copy(frame.palette, palette_.begin());
     }
 
     [[nodiscard]] IndexedCompositeFrame view() const noexcept {
-        return {ui_, world_, palette_, left_, top_, worldIndex_, width_, height_};
+        return {ui_, world_, palette_, left_, top_, worldIndex_, width_, height_, displayUi_,
+                display_ ? &*display_ : nullptr};
     }
 
   private:
     std::vector<std::uint8_t> ui_;
     std::vector<std::uint32_t> world_;
+    std::vector<std::uint16_t> displayUi_;
+    std::optional<IndexedDisplayData> display_;
     std::array<std::uint32_t, 256> palette_{};
     int left_, top_;
     std::uint8_t worldIndex_;
     int width_, height_;
 };
-
-inline void composeIndexedFrame(const IndexedCompositeFrame &frame,
-                                std::span<std::uint32_t> output) {
-    if (!frame.valid() || output.size() != frame.ui.size()) {
-        throw std::invalid_argument("Invalid indexed composite frame size");
-    }
-    const int width = frame.frameWidth;
-    const int height = frame.frameHeight;
-    const int left = frame.clippedWorldLeft();
-    const int top = frame.clippedWorldTop();
-    for (int y = 0; y < height; ++y) {
-        const int worldY = y - top;
-        for (int x = 0; x < width; ++x) {
-            const auto pixel = static_cast<std::size_t>(y * width + x);
-            const auto index = frame.ui[pixel];
-            const int worldX = x - left;
-            output[pixel] = (index == frame.worldIndex && worldX >= 0 && worldX < width &&
-                             worldY >= 0 && worldY < height)
-                                ? frame.world[static_cast<std::size_t>(worldY * width + worldX)]
-                                : frame.palette[index];
-        }
-    }
-}
 
 } // namespace antcolonysim

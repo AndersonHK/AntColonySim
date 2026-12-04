@@ -70,7 +70,8 @@ ColonyStatusScore QuickGame::statusScore() const {
     const auto &reds = colony.census(Side::Red);
     const int scale = scoreRules_ ? scoreRules_->percentScale : 100;
     const auto percent = [scale](std::uint64_t value, std::uint64_t total, int empty) {
-        return total ? static_cast<int>(static_cast<unsigned>(scale) * value / total) : empty;
+        const int points = total ? static_cast<int>(static_cast<unsigned>(scale) * value / total) : empty;
+        return points * static_cast<int>(Nourishment::unitsPerPoint);
     };
 
     ColonyStatusScore result;
@@ -80,14 +81,14 @@ ColonyStatusScore QuickGame::statusScore() const {
     const auto capacity = static_cast<unsigned>(history.size());
     const auto historyLimit = scoreRules_ ? scoreRules_->historySamples : capacity;
     const auto count = std::min({total, capacity, historyLimit});
-    std::uint64_t health = 0, blackFood = 0, redFood = 0;
+    std::uint64_t healthSum = 0, blackFood = 0, redFood = 0;
     for (unsigned t = total - count; t < total; ++t) {
         const auto &sample = history[t % history.size()];
-        health += sample[4];
+        healthSum += sample[ColonySimulation::blackQueenReserveHistoryColumn];
         blackFood += sample[2];
         redFood += sample[3];
     }
-    scores[0] = count ? static_cast<int>(health / count) : 0;
+    scores[0] = count ? static_cast<int>(healthSum / count) : 0;
     scores[1] = percent(blackFood, blackFood + redFood, 0);
     scores[2] = percent(black.laid - std::min(black.laid, black.broodLost), black.laid, scale);
     // DOS CalcScore uses BlackLost / (BlackLost + RedLost) under the Fights Won label.
@@ -719,5 +720,9 @@ void QuickGame::renderViewport(std::span<std::uint32_t> frame, int frameWidth, i
                                bool firstBrood) const {
     worldRenderer_->render(*this, frame, frameWidth, frameHeight, view_.columns(), view_.rows(),
                            yellowEggStage, scentLayer, pose, firstBrood);
+}
+
+std::span<const std::uint8_t, 4096> QuickGame::heatTileIndices() const noexcept {
+    return worldRenderer_->heatTileIndices();
 }
 } // namespace antcolonysim

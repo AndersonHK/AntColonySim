@@ -367,7 +367,7 @@ void checkTraversal(const antcolonysim::Resources& resources) {
                 "Unable to prepare two food pieces");
         const auto stock = nest.foodUnits(a.colony);
         require(nest.command(a.x, a.y, true) && nest.step() == Nest::StepResult::FoodHandled &&
-                    nest.nourishment().health() == 100 && !nest.yellow().carryingFood,
+                    nest.nourishment().health() == Nourishment::maximumReserve && !nest.yellow().carryingFood,
                 "Hungry pickup did not consume exactly one meal");
         require(nest.command(a.x, a.y, true) && nest.step() == Nest::StepResult::FoodHandled &&
                     nest.yellow().carryingFood && nest.foodUnits(a.colony) == stock - 2,

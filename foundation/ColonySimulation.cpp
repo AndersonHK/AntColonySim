@@ -217,7 +217,9 @@ void ColonySimulation::setAllocation(bool caste, Weights weights, bool automatic
         automaticNursing_ = automatic;
 }
 void ColonySimulation::depositAlarm(GridPoint at) {
-    alarmScent_.dose(at, 50, 200);
+    constexpr int alarmDose = 100;
+    constexpr SurfaceScentField::Concentration alarmCeiling = 400;
+    alarmScent_.dose(at, alarmDose, alarmCeiling);
 }
 
 void ColonySimulation::playerFoodStep(bool fresh) {
@@ -225,10 +227,14 @@ void ColonySimulation::playerFoodStep(bool fresh) {
     if (!ant.carryingFood || ant.underground)
         return;
 
-    constexpr unsigned loadedCharge = 200, remainingCharge = 10;
-    const unsigned dose = fresh ? loadedCharge : playerFoodScent_;
-    playerFoodScent_ = dose - (!fresh && dose > remainingCharge);
-    colonies_[index(Side::Black)].scent[1].raise({ant.x, ant.y}, static_cast<std::uint8_t>(dose));
+    constexpr SurfaceScentField::Concentration retainedCharge = 20;
+    const auto dose = fresh ? trailStartingCharge : playerFoodScent_;
+    playerFoodScent_ = dose;
+    if (!fresh && dose > retainedCharge) {
+        const auto remaining = static_cast<SurfaceScentField::Concentration>(dose - trailStepLoss);
+        playerFoodScent_ = std::max(retainedCharge, remaining);
+    }
+    colonies_[index(Side::Black)].scent[1].raise({ant.x, ant.y}, dose);
 }
 void ColonySimulation::rebuildSurfaceRoutes() {
     targets_.clear();
@@ -295,8 +301,8 @@ void ColonySimulation::move(Worker &ant, Side c, GridPoint to, bool inside, int 
     mark(to, inside, ant.nestSide,
          static_cast<std::uint8_t>(color(c) + ant.caste + (ant.carrying ? 8 : 0) + direction));
     if (!inside && ant.scentStrength > 0) {
-        colonies_[index(c)].scent[ant.carrying ? 1 : 0].raise(
-            to, static_cast<std::uint8_t>(ant.scentStrength--));
+        colonies_[index(c)].scent[ant.carrying ? 1 : 0].raise(to, ant.scentStrength);
+        ant.scentStrength -= std::min(ant.scentStrength, trailStepLoss);
     }
 }
 void ColonySimulation::assignWorkerJob(Side side, Worker &ant, bool foodDeposit) {
@@ -326,7 +332,7 @@ void ColonySimulation::work(Colony &g, Side side, Worker &ant, bool &vacantNurse
         return ate;
     };
     if (ant.inside && ant.nestSide == side && ant.body.wantsFood()) {
-        if (ant.body.carriedRaw() && !ant.body.hasWholeRation())
+        if (ant.body.carriedFood() && !ant.body.hasWholeRation())
             (void)ant.body.eatCarried();
         if (ant.body.wantsFood() && nest_.foodUnits(side) && !eat(ant.at)) {
             for (const auto direction : clockwiseDirections) {
@@ -382,7 +388,7 @@ void ColonySimulation::work(Colony &g, Side side, Worker &ant, bool &vacantNurse
             g.census.depositDepthSum += ant.at.y;
             g.census.deepestDeposit =
                 std::max(g.census.deepestDeposit, static_cast<unsigned>(ant.at.y));
-            if (rng.draw(100) * queenUnit > g.queenReserveRaw)
+            if (rng.draw(100) * queenUnit > g.census.queenReserve)
                 (void)eat(ant.at);
             assignWorkerJob(side, ant, /*foodDeposit=*/true);
             if (ant.dutyTurns) vacantNursery = false;
@@ -401,13 +407,13 @@ void ColonySimulation::work(Colony &g, Side side, Worker &ant, bool &vacantNurse
         const bool assigned = ant.nestTask == 2 && ant.dutyTurns;
         const bool available = vacantNursery && ant.caste == 0x10 && !ant.dutyTurns &&
             !ant.carryingDirt && !ant.migrating && ant.raid == RaidPhase::Idle;
-        if ((assigned || available) && nurseBrood(g, side, ant, !assigned)) {
+        if ((assigned || available) && nurseBrood(g, side, ant)) {
             if (!assigned) {
                 vacantNursery = false;
                 ant.nestTask = 2;
                 ant.dutyTurns = 16;
             }
-            if (g.queenReserveRaw < queenMaximum && !(cycle_ & 7))
+            if (g.census.queenReserve < queenMaximum && !(cycle_ & 7))
                 (void)eat(ant.at);
             return;
         }
@@ -516,7 +522,7 @@ void ColonySimulation::work(Colony &g, Side side, Worker &ant, bool &vacantNurse
             return;
         const auto d = clockwiseDirections[rng.draw(8)];
         const auto next = gridNeighbor(ant.at, d);
-        if (ant.nestTask == 2 && g.queenReserveRaw < queenMaximum && !(cycle_ & 7))
+        if (ant.nestTask == 2 && g.census.queenReserve < queenMaximum && !(cycle_ & 7))
             (void)eat(ant.at);
         if (!inGrid(next, true) || occupant(next, true, side) ||
             (next.y == 1 && surface_.entranceX(side == Side::Red, next.x)) ||
@@ -555,7 +561,7 @@ void ColonySimulation::work(Colony &g, Side side, Worker &ant, bool &vacantNurse
         const auto next = gridNeighbor(ant.at, d);
         if (ant.inside && next.y == 0 && next.x >= 0 && next.x < 64 && field.distance(next) == 0) {
             if (const auto exit = exitTile(side, next.x)) {
-                ant.scentStrength = 200;
+                ant.scentStrength = trailStartingCharge;
                 move(ant, side, exit->first, false, static_cast<int>(exit->second));
                 return;
             }
@@ -596,14 +602,17 @@ bool ColonySimulation::feed(Colony &g, Side side, Worker &ant, GridPoint at) {
     g.eatCount += 5;
     if (g.eatCount > ((g.populationSnapshot + g.census.soldiers) >> 4)) {
         g.eatCount = 0;
-        setQueenReserve(g, g.queenReserveRaw + queenUnit);
+        setQueenReserve(g, g.census.queenReserve + queenUnit);
     }
     return true;
 }
 void ColonySimulation::reproduce(Colony &g, Side side) {
     matureBrood(g, side);
+    const auto beforeFoodSearch = g.head;
     if (renewQueen(g, side))
-        layBrood(g, side);
+        layBrood(g, side, g.head != beforeFoodSearch);
+    else
+        g.queenEggReady = false;
 }
 
 std::optional<GridPoint> ColonySimulation::hatchSite(GridPoint layingSite, Side side) const {
@@ -645,7 +654,7 @@ void ColonySimulation::matureBrood(Colony &g, Side side) {
             if (const auto cell = hatchSite(egg->at, side)) {
                 const int caste = black ? blackCaste : redHatchCaste(
                     mode_, 8 * redOptions[redStrategy_][rng.draw(8)], s,
-                    g.census.queenAlive && g.queenReserveRaw >= redBreederHealth * queenUnit);
+                    g.census.queenAlive && g.census.queenReserve >= redBreederHealth * queenUnit);
                 newWorker(g, side, *cell, caste, 2, true);
                 assignWorkerJob(side, g.ants.back());
                 tallyAdult(s, caste);
@@ -667,12 +676,8 @@ bool ColonySimulation::renewQueen(Colony &g, Side side) {
     if (!s.queenAlive)
         return false;
     const bool renewalTurn = surface_.random().draw(64) == 0;
-    if (seekQueenFood(g, side) || !renewalTurn)
+    if (seekQueenFood(g, side) || !renewalTurn || g.census.queenReserve)
         return true;
-    if (g.queenReserveRaw) {
-        moveQueen(g, side);
-        return true;
-    }
     mark(g.head, true, side, 0);
     mark(g.tail, true, side, 0);
     s.queenAlive = false;
@@ -690,34 +695,37 @@ bool ColonySimulation::hasGroundBrood(Side side, GridPoint at) const {
 }
 
 bool ColonySimulation::canLayAt(Side side, GridPoint at, std::optional<GridPoint> vacated) const {
-    return inGrid(at, true) && !nest_.flooded(at.y) && nest_.tile(at.x, at.y, side) < 0x10 &&
+    return inGrid(at, true) && !nest_.flooded(at.y) && nest_.tile(at.x, at.y, side) <= 0x13 &&
            (vacated == at || !occupant(at, true, side)) && !hasGroundBrood(side, at);
 }
 
-void ColonySimulation::layBrood(Colony &g, Side side) {
+void ColonySimulation::layBrood(Colony &g, Side side, bool queenMoved) {
     constexpr unsigned layingPeriod = 16;
-    if (cycle_ % layingPeriod != 0)
-        return;
-    auto &s = g.census;
-    const int layingRoll = surface_.random().draw(128);
-    if (layingRoll * queenUnit > g.queenReserveRaw || !g.queenReserveRaw ||
-        g.ants.size() + g.brood.size() + 2 >= nestCapacity)
-        return;
-    const auto layingSite = [&] {
-        return gridNeighbor(g.tail, clockwiseDirections[(g.queenDirection + 4) % 8]);
-    };
-    auto at = layingSite();
-    if (!canLayAt(side, at)) {
-        moveQueen(g, side, true);
-        at = layingSite();
-        if (!canLayAt(side, at))
+    if (!g.census.queenReserve)
+        g.queenEggReady = false;
+    const bool atCapacity = g.ants.size() + g.brood.size() + 2 >= nestCapacity;
+    if (!g.queenEggReady) {
+        if (cycle_ % layingPeriod != 0)
             return;
+        const int layingRoll = surface_.random().draw(128);
+        if (layingRoll * queenUnit > g.census.queenReserve || !g.census.queenReserve || atCapacity)
+            return;
+        g.queenEggReady = true;
+    }
+    if (queenMoved || atCapacity)
+        return;
+    const auto at = gridNeighbor(g.tail, clockwiseDirections[(g.queenDirection + 4) % 8]);
+    if (!canLayAt(side, at)) {
+        if (g.census.queenReserve > Nourishment::movementCostPerStep)
+            moveQueenForLaying(g, side);
+        return;
     }
     g.brood.push_back({at, 1});
-    ++s.laid;
+    g.queenEggReady = false;
+    ++g.census.laid;
     if (--g.eatCount < 0) {
         g.eatCount = g.populationSnapshot >> 5;
-        setQueenReserve(g, g.queenReserveRaw - queenUnit);
+        setQueenReserve(g, g.census.queenReserve - queenUnit);
     }
 }
 void ColonySimulation::count(Colony &g, Side side) {
@@ -759,7 +767,7 @@ void ColonySimulation::step() {
     if (++cycle_ > 0x1000)
         cycle_ = 0;
     for (auto &g : colonies_)
-        setQueenReserve(g, g.queenReserveRaw - Nourishment::basalRawPerTurn);
+        setQueenReserve(g, g.census.queenReserve - Nourishment::basalCostPerTurn);
     if (!(cycle_ & 63)) {
         if (mode_ != GameMode::Experimental && surface_.foodUnits() < nextFeed_) {
             surface_.replenishFood(sine_);
@@ -791,7 +799,7 @@ void ColonySimulation::step() {
             for (int y = 0; y < 64; ++y) {
                 const int x = surface_.entranceX(side == Side::Red, y);
                 if (x)
-                    g.scent[0].replace({x, y}, 255);
+                    g.scent[0].replace({x, y}, SurfaceScentField::maximum);
             }
         }
         if (!(turns_ & 7) || turns_ == 1)
@@ -823,8 +831,8 @@ void ColonySimulation::step() {
                                                 r.adults(),
                                                 b.food,
                                                 r.food,
-                                                b.health,
-                                                r.health,
+                                                b.queenReserve,
+                                                r.queenReserve,
                                                 surface_.foodUnits(),
                                                 static_cast<int>(b.eaten + r.eaten),
                                                 int(!b.queenAlive) + int(!r.queenAlive),

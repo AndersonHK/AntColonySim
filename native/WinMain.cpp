@@ -109,12 +109,6 @@ class GameWindow {
             if (const auto dir = legacySaveDirectory(); !dir.empty())
                 legacyAutosaves_.emplace(dir);
         }
-        bitmap_.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bitmap_.bmiHeader.biWidth = Opening::width;
-        bitmap_.bmiHeader.biHeight = -Opening::height;
-        bitmap_.bmiHeader.biPlanes = 1;
-        bitmap_.bmiHeader.biBitCount = 32;
-        bitmap_.bmiHeader.biCompression = BI_RGB;
         buildId_ = executableSha256();
 #ifdef _DEBUG
         desktop_.setBuildLabel("Debug x64   " + buildId_.substr(0, 12));
@@ -122,16 +116,16 @@ class GameWindow {
         desktop_.setBuildLabel("Release x64   " + buildId_.substr(0, 12));
 #endif
         audio_.player().setVolumePercent(volume_);
-        opening_.render(pixels_);
     }
     void startGraphics(HWND hwnd) {
         try {
             vulkan_.emplace(makeWin32VulkanSurface(hwnd), !reportPath_.empty());
             verifiedDepthFrames_ = vulkan_->verifiedDepthFrames();
             device_ = vulkan_->deviceName();
-            fallbackReason_.clear();
         } catch (const std::exception &error) {
-            fallbackReason_ = error.what();
+            throw std::runtime_error(std::string("Unable to start hardware Vulkan. "
+                                                 "A compatible GPU and Vulkan driver are required.\n") +
+                                     error.what());
         }
         previous_ = Clock::now();
     }
@@ -145,7 +139,7 @@ class GameWindow {
         report << "yard_mode=" << desktop_.visibleYardMode() << '\n';
         report << "autosaves_written=" << autosavesWritten_ << '\n';
         report << "build_sha256=" << buildId_ << '\n';
-        report << "renderer=" << (fallbackReason_.empty() ? "Vulkan" : "GDI") << '\n'
+        report << "renderer=Vulkan\n"
                << "depth_readback=" << verifiedDepthFrames_ << '\n'
                << "indexed_shader=" << indexedPresented_ << '\n'
                << "device=" << device_ << '\n'
@@ -157,7 +151,6 @@ class GameWindow {
                << "windowed_maximized=" << lastWindowedMaximized_ << '\n'
                << "player_exits=" << playerExits_ << '\n'
                << "player_returns=" << playerReturns_ << '\n'
-               << "fallback=" << fallbackReason_ << '\n'
                << "dig_events=" << audio_.digEvents() << '\n'
                << "dig_voices_started=" << audio_.digStarts() << '\n';
         const auto &black =
@@ -172,8 +165,7 @@ class GameWindow {
         report << "frame_width=" << lastLayout_.width << "\nframe_height=" << lastLayout_.height
                << "\nframe_left=" << lastLayout_.target.left << "\nframe_top=" << lastLayout_.target.top
                << "\nframe_pixel_width=" << lastLayout_.target.width
-               << "\nframe_pixel_height=" << lastLayout_.target.height
-               << "\nsoftware_frames=" << softwareFrames_ << '\n';
+               << "\nframe_pixel_height=" << lastLayout_.target.height << '\n';
         report << "audio_device_opens=" << audio_.player().deviceOpenAttempts() << "\n";
         for (const auto [channel, key] :
              {std::pair{AudioChannel::Music, "music"}, std::pair{AudioChannel::Ambient, "ambient"},
@@ -206,16 +198,22 @@ class GameWindow {
             game = static_cast<GameWindow *>(reinterpret_cast<CREATESTRUCTW *>(l)->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(game));
         }
+        if (!game)
+            return DefWindowProcW(hwnd, message, w, l);
         try {
-            if (game)
-                return game->handle(hwnd, message, w, l);
+            return game->handle(hwnd, message, w, l);
         } catch (const std::exception &error) {
             KillTimer(hwnd, 1);
-            showProblem(hwnd, error.what(), game && game->interactiveAudio_);
-            PostQuitMessage(1);
+            game->closing_ = true;
+            game->failed_ = true;
+            game->vulkan_.reset();
+            showProblem(hwnd, error.what(), game->interactiveAudio_);
+            if (message == WM_CREATE)
+                return -1;
+            if (message == WM_DESTROY || !DestroyWindow(hwnd))
+                PostQuitMessage(1);
             return 0;
         }
-        return DefWindowProcW(hwnd, message, w, l);
     }
     RECT windowSize(UINT dpi) const {
         const int percent = displayPercent(dpi);
@@ -306,10 +304,7 @@ class GameWindow {
     unsigned sessions_{}, foodEvents_{};
     ColonyCensus lastBlack_{}, lastRed_{};
     std::vector<std::uint32_t> pixels_;
-    BITMAPINFO bitmap_{};
     DisplayLayout lastLayout_{};
-    NearestDisplayBuffer nearestPixels_;
-    std::uint64_t softwareFrames_{};
     Clock::time_point previous_ = Clock::now();
     std::optional<std::uint16_t> seed_;
     std::optional<VulkanPresenter> vulkan_;
@@ -327,9 +322,8 @@ class GameWindow {
     std::uint64_t indexedPresented_{};
     unsigned verifiedDepthFrames_{};
     bool redrawPending_ = true;
-    bool sizing_{};
-    bool closing_{};
-    std::string device_, fallbackReason_;
+    bool closing_{}, failed_{};
+    std::string device_;
     unsigned playerExits_{}, playerReturns_{};
     std::uint64_t presented_{}, maximizedPresented_{}, fullscreenPresented_{};
     unsigned fullscreenToggles_{};
@@ -480,50 +474,29 @@ class GameWindow {
             break;
         }
     }
-    void collectPresentation() {
-        if (!vulkan_)
-            return;
-        auto report = vulkan_->takePresentation();
+    void recordPresentation(const VulkanPresentation &report) {
         presented_ += report.frames;
         indexedPresented_ += report.indexed;
         fullscreenPresented_ += report.fullscreen;
         maximizedPresented_ += report.maximized;
-        if (!report.error.empty()) {
-            fallbackReason_ = std::move(report.error);
-            vulkan_.reset();
-            redrawPending_ = true;
-        }
+        if (!report.error.empty())
+            throw std::runtime_error("Hardware Vulkan presentation failed.\n" + report.error);
+    }
+    void collectPresentation() {
+        if (vulkan_)
+            recordPresentation(vulkan_->takePresentation());
     }
     void stopGraphics() {
-        if (!vulkan_) return;
+        if (!vulkan_)
+            return;
         vulkan_->finish();
-        collectPresentation();
+        const auto report = vulkan_->takePresentation();
         vulkan_.reset();
-    }
-    void drawPixels(DisplayLayout frame) {
-        ++softwareFrames_;
-        pixels_.resize(static_cast<std::size_t>(frame.width) * frame.height);
-        bitmap_.bmiHeader.biWidth = frame.width;
-        bitmap_.bmiHeader.biHeight = -frame.height;
-        if (session_) {
-            desktop_.render(*session_, pixels_);
-        } else {
-            opening_.render(pixels_);
-            if (opening_.scene() != OpeningScene::Logo)
-                desktop_.renderOpening(pixels_);
-        }
-    }
-    void paintPixels(HDC dc, DisplayLayout frame) {
-        const auto &target = frame.target;
-        const auto raster = nearestPixels_.raster(pixels_, frame);
-        SetStretchBltMode(dc, COLORONCOLOR);
-        auto bitmap = bitmap_;
-        bitmap.bmiHeader.biWidth = raster.width;
-        bitmap.bmiHeader.biHeight = -raster.height;
-        StretchDIBits(dc, target.left, target.top, target.width, target.height, 0, 0, raster.width,
-                      raster.height, raster.pixels.data(), &bitmap, DIB_RGB_COLORS, SRCCOPY);
+        recordPresentation(report);
     }
     void render(HWND hwnd) {
+        if (!vulkan_)
+            return;
         collectPresentation();
         lastWindowedMaximized_ = presentation_.windowedMaximized(hwnd);
         const auto frame = layout(hwnd);
@@ -532,14 +505,13 @@ class GameWindow {
         lastLayout_ = frame;
         const bool fullscreen = presentation_.fullscreen();
         const bool maximized = !fullscreen && IsZoomed(hwnd);
-        if (session_ && vulkan_ && !sizing_ && vulkan_->supportsIndexedComposite()) {
+        if (session_) {
             vulkan_->submit(desktop_.snapshot(*session_), frame.target, maximized, fullscreen);
         } else {
-            drawPixels(frame);
-            if (vulkan_ && !sizing_)
-                vulkan_->submit(pixels_, frame.width, frame.height, frame.target, maximized, fullscreen);
-            else
-                InvalidateRect(hwnd, nullptr, FALSE);
+            opening_.render(pixels_);
+            if (opening_.scene() != OpeningScene::Logo)
+                desktop_.renderOpening(pixels_);
+            vulkan_->submit(pixels_, frame.width, frame.height, frame.target, maximized, fullscreen);
         }
         redrawPending_ = false;
     }
@@ -765,7 +737,6 @@ class GameWindow {
                 vulkan_->invalidate();
             redrawPending_ = true;
             presentation_.resized(hwnd);
-            if (sizing_) render(hwnd);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         case WM_DISPLAYCHANGE:
@@ -775,14 +746,7 @@ class GameWindow {
             presentation_.displayChanged(hwnd);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
-        case WM_ENTERSIZEMOVE:
-            if (vulkan_)
-                vulkan_->invalidate();
-            sizing_ = true;
-            render(hwnd);
-            return 0;
         case WM_EXITSIZEMOVE:
-            sizing_ = false;
             redrawPending_ = true;
             presentation_.save(hwnd);
             return 0;
@@ -843,23 +807,10 @@ class GameWindow {
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
-        case WM_PAINT: {
-            const auto frame = layout(hwnd);
-            if ((!vulkan_ || sizing_) && frame.width &&
-                (bitmap_.bmiHeader.biWidth != frame.width || bitmap_.bmiHeader.biHeight != -frame.height))
-                drawPixels(frame);
-            PAINTSTRUCT paint{};
-            auto dc = BeginPaint(hwnd, &paint);
-            if (vulkan_ && !sizing_) {
-                EndPaint(hwnd, &paint);
-                return 0;
-            }
-            const auto position = frame.target;
-            FillRect(dc, &paint.rcPaint, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-            if (position.width > 0 && position.height > 0) paintPixels(dc, frame);
-            EndPaint(hwnd, &paint);
+        case WM_PAINT:
+            ValidateRect(hwnd, nullptr);
+            render(hwnd);
             return 0;
-        }
         case WM_ERASEBKGND:
             return 1;
         case WM_CLOSE:
@@ -876,7 +827,7 @@ class GameWindow {
             commitVolume();
             KillTimer(hwnd, 1);
             stopGraphics();
-            PostQuitMessage(0);
+            PostQuitMessage(failed_ ? 1 : 0);
             return 0;
         }
         return DefWindowProcW(hwnd, msg, w, l);
@@ -923,7 +874,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         const RECT actual = game.windowSize(GetDpiForWindow(hwnd));
         SetWindowPos(hwnd, nullptr, 0, 0, actual.right - actual.left, actual.bottom - actual.top,
                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        game.startGraphics(hwnd);
+        try {
+            game.startGraphics(hwnd);
+        } catch (...) {
+            DestroyWindow(hwnd);
+            throw;
+        }
         const bool hidden = show == SW_HIDE || ((startup.dwFlags & STARTF_USESHOWWINDOW) &&
                                                 startup.wShowWindow == SW_HIDE);
         game.show(hwnd, hidden ? SW_HIDE : show);

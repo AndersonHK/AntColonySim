@@ -108,20 +108,20 @@ bool ColonySimulation::exchange(Worker &w, bool offer) {
     if (me.plane != other.plane || separation(me.position, w.at) != 1)
         return false;
     auto playerBody = body, otherBody = w.body;
-    const bool openedSolid = !offer && w.carrying && otherBody.carriedRaw() == 0;
+    const bool openedSolid = !offer && w.carrying && otherBody.carriedFood() == 0;
     if (openedSolid)
         otherBody.takeRation();
-    const auto units = [](const Nourishment &food) { return food.healthRaw() + food.carriedRaw(); };
+    const auto units = [](const Nourishment &food) { return food.health() + food.carriedFood(); };
     const auto donorBefore = units(offer ? playerBody : otherBody),
                receiverBefore = units(offer ? otherBody : playerBody);
     FoodExchangeResult result{};
     if (offer) {
-        if (playerBody.carriedRaw())
+        if (playerBody.carriedFood())
             result = otherBody.receiveCarried(other, me, playerBody);
         else
             result = playerBody.donate(me, other, otherBody);
     } else {
-        if (otherBody.carriedRaw())
+        if (otherBody.carriedFood())
             result = playerBody.receiveCarried(me, other, otherBody);
         else
             result = otherBody.donate(other, me, playerBody);
@@ -185,7 +185,7 @@ void ColonySimulation::shareWithHungryNestmates(Colony &group, Side side) {
                 continue;
             auto &donor = group.ants[slot - 1];
             auto offered = donor.body;
-            const bool offerLoad = donor.carrying && offered.carriedRaw() == 0 &&
+            const bool offerLoad = donor.carrying && offered.carriedFood() == 0 &&
                                    donor.raid == RaidPhase::Idle && group.queenCourier != donor.id;
             if (offerLoad)
                 offered.takeRation();
@@ -263,7 +263,7 @@ void ColonySimulation::selectRedStrategy() {
     const auto &black = colonies_[0];
     auto &random = battleRandom_;
     const RaidObservation observation{
-        red.populationSnapshot, black.populationSnapshot, red.queenReserveRaw / queenUnit,
+        red.populationSnapshot, black.populationSnapshot, red.census.queenReserve,
         nest_.excavatedCells(Side::Red), black.census.queenAlive, red.census.queenAlive, attackTurns_,
     };
     const auto decision = assessRaid(observation, raidPolicy_, [&](int range) { return random.draw(range); });
@@ -289,15 +289,15 @@ void ColonySimulation::selectRedStrategy() {
 void ColonySimulation::advanceEncounters() {
     if (nest_.playerActive()) {
         auto &black = colonies_[0];
-        const auto surplus = nest_.takeMealSurplusRaw();
+        const auto surplus = nest_.takeMealSurplus();
         if (black.populationSnapshot > 1 && surplus) {
             const auto others = static_cast<unsigned>(black.populationSnapshot - 1);
-            setQueenReserve(black, black.queenReserveRaw + static_cast<int>(surplus / others));
+            setQueenReserve(black, black.census.queenReserve + static_cast<int>(surplus / others));
         }
         auto &body = nest_.nourishment();
         body.advanceTurn();
         // An existing physical load stays in the mandibles until dropped or shared.
-        if (nest_.wantsFood() && !body.hasWholeRation() && body.carriedRaw())
+        if (nest_.wantsFood() && !body.hasWholeRation() && body.carriedFood())
             (void)body.eatCarried();
         emptyHealthTurns_ = body.alive() ? 0 : emptyHealthTurns_ + 1;
         if (emptyHealthTurns_ >= starvationGraceTurns && !defeatedPlayer_) {

@@ -11,11 +11,11 @@ namespace antcolonysim {
 class Nourishment {
   public:
     static constexpr unsigned maximumHealth = 100;
-    static constexpr unsigned rawPerUnit = 256;
-    static constexpr unsigned maximumRaw = maximumHealth * rawPerUnit;
+    static constexpr unsigned unitsPerPoint = 256;
+    static constexpr unsigned maximumReserve = maximumHealth * unitsPerPoint;
     // Each exact Q8.8 debit is 50% of the 0.1.4 rate.
-    static constexpr int basalRawPerTurn = 2;
-    static constexpr int movementRawPerStep = 64;
+    static constexpr int basalCostPerTurn = 2;
+    static constexpr int movementCostPerStep = 64;
     static constexpr unsigned rationUnits = 100;
     static constexpr unsigned hungerThreshold = 30;
     static constexpr unsigned urgentHungerThreshold = 10;
@@ -24,20 +24,13 @@ class Nourishment {
 
     explicit Nourishment(unsigned initial = maximumHealth);
 
-    [[nodiscard]] static constexpr unsigned wholePoints(unsigned raw) noexcept {
-        return raw / rawPerUnit + (raw % rawPerUnit >= rawPerUnit / 2);
-    }
-    [[nodiscard]] unsigned health() const noexcept {
-        const unsigned points = wholePoints(health_);
-        return points == 0 && alive() ? 1 : points;
-    }
-    [[nodiscard]] std::uint16_t healthRaw() const noexcept { return health_; }
+    [[nodiscard]] std::uint16_t health() const noexcept { return health_; }
     [[nodiscard]] bool alive() const noexcept { return health_ != 0; }
     [[nodiscard]] bool aboveHealth(unsigned threshold) const noexcept {
-        return threshold < maximumHealth && health_ > threshold * rawPerUnit;
+        return threshold < maximumHealth && health_ > threshold * unitsPerPoint;
     }
     [[nodiscard]] bool wantsFood(unsigned threshold = hungerThreshold) const noexcept {
-        return threshold > maximumHealth || health_ < threshold * rawPerUnit;
+        return threshold > maximumHealth || health_ < threshold * unitsPerPoint;
     }
     void advanceTurn() noexcept;
     void successfulStep() noexcept;
@@ -47,11 +40,8 @@ class Nourishment {
     [[nodiscard]] bool hasWholeRation() const noexcept {
         return wholeRation_;
     }
-    [[nodiscard]] unsigned carriedUnits() const noexcept {
-        return wholePoints(carriedRaw());
-    }
-    [[nodiscard]] unsigned carriedRaw() const noexcept {
-        return (wholeRation_ ? rationUnits * rawPerUnit : 0u) + fluid_;
+    [[nodiscard]] unsigned carriedFood() const noexcept {
+        return (wholeRation_ ? rationUnits * unitsPerPoint : 0u) + fluid_;
     }
     // EatMyFood consumes the entire piece, even if the ant needs less than one ration.
     void eatMeal() noexcept;
@@ -87,8 +77,8 @@ class Nourishment {
     void debitFood(unsigned raw) noexcept;
     [[nodiscard]] FoodExchangeResult donateReserve(const FoodParticipant &self,
                                                    const FoodParticipant &recipientActor,
-                                                   Nourishment &recipientBody, unsigned requestedRaw,
-                                                   unsigned reserveRaw) noexcept;
+                                                   Nourishment &recipientBody, unsigned requestedReserve,
+                                                   unsigned reserve) noexcept;
 };
 
 } // namespace antcolonysim

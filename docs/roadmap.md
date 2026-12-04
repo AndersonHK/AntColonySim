@@ -1,5 +1,15 @@
 # Gameplay roadmap
 
+## After 0.1.7
+
+**0.1.7 is the playtested baseline.** Red workers were able to discover food and return loads even with a small workforce. Repeated circuits on irregular home-scent patterns remain an open surface-foraging issue.
+
+**0.1.8 is optional.** First trace a worker through a repeated circuit and record its heading, legal steps, and local food and home scent at each choice. If the loop occurs on flat or weak scent, try one local change: retain the current heading more often while the gradient is weak. Compare repeated laps, first discovery and successful deliveries on an established trail against 0.1.7. Skip this milestone if a simple rule cannot reduce loops while preserving useful trails.
+
+**0.2 — Parallel yard simulation and versioned saves.** Keep every patch alive as a real simulated patch and advance patches in parallel. Exchange migrants and other cross-patch events in a deterministic order at tick boundaries. Verify that changing thread scheduling produces the same yard state. The native save stores all patches and can resume a game while the player is elsewhere. Loading a DOS save converts its representable state into the new model; DOS cannot load a 0.2+ native save.
+
+**0.3 — Player symmetry and multiplayer (proposed).** Give red the same colony controls and simulation rules as black, with AI issuing commands through the player interface. Start multiplayer validation with two local game instances: one hosts a saved yard, the other joins through a lobby, and each controls a colony. Compare both views of the world after orders and after saving and resuming the session.
+
 These proposals describe how AntColonySim could grow beyond the DOS game. They are design candidates. Each needs a playable acceptance case, a save compatibility decision, and a maintainer decision before implementation.
 
 | Feature | Playable outcome | First design question or dependency |

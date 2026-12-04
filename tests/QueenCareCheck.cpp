@@ -79,7 +79,7 @@ void verifyQueenCare(Side side, QueenCare situation) {
     nest.readDos(save);
     ColonySimulation colony(world, nest, {}, GameMode::Experimental);
     colony.readDos(save);
-    require(colony.census(side).queenAlive && colony.census(side).health == 2,
+    require(colony.census(side).queenAlive && colony.census(side).queenReserve == 2 * Nourishment::unitsPerPoint,
             "Queen care fixture lost the queen before the test");
     world.random() = GameRandom(0);
     if (situation == QueenCare::CarryingBrood) {
@@ -116,7 +116,8 @@ void verifyQueenCare(Side side, QueenCare situation) {
     if (supplied) {
         const unsigned fetched = situation == QueenCare::Carrying ? 0u : (situation == QueenCare::Lost ? 2u : 1u);
         require(rescueTurn && outcome.queenAlive && outcome.queenMeals == 1 && outcome.eaten == 1 &&
-                    outcome.health > 2 && outcome.health <= 12 &&
+                    outcome.queenReserve > 2 * Nourishment::unitsPerPoint &&
+                    outcome.queenReserve <= 12 * Nourishment::unitsPerPoint &&
                     outcome.queenRationsFetched == fetched &&
                     outcome.food == 2 - static_cast<int>(fetched) + static_cast<int>(outcome.delivered),
                 "Queen delivery did not preserve physical ration custody and credit a single meal");
@@ -147,6 +148,7 @@ void checkQueenBasalCost(Side side) {
     std::ranges::fill(map, std::uint8_t{0x2e});
     for (int x = 30; x <= 35; ++x)
         map[static_cast<std::size_t>(x * Nest::height + 9)] = 0;
+    map[36 * Nest::height + 9] = 0x30; // Keep this fixture stationary to isolate basal cost.
     nest.readDos(save);
     ColonySimulation colony(world, nest, {}, GameMode::Experimental);
     colony.readDos(save);
@@ -159,12 +161,19 @@ void checkQueenBasalCost(Side side) {
     const auto &census = colony.census(side);
     const auto laid = census.laid;
     const int expected = 42 - static_cast<int>(laid);
+    const auto expectedReserve = expected * Nourishment::unitsPerPoint - 64 * Nourishment::basalCostPerTurn;
     colony.writeDos(save);
-    require(census.queenAlive && laid && census.health == expected && save.get(health) == expected,
+    require(census.queenAlive && laid && census.queenReserve == expectedReserve && save.get(health) == expected,
             "Resident queen spent too much basal reserve before the DOS rounding boundary");
+    const auto column = red ? ColonySimulation::redQueenReserveHistoryColumn
+                            : ColonySimulation::blackQueenReserveHistoryColumn;
+    require(colony.historySamples() == 4 && colony.history()[3][column] == static_cast<int>(expectedReserve) &&
+                save.get(red ? "H_RHeal" : "H_BHeal", 3) == expected,
+            "Queen history lost a fraction before serialization or changed its DOS value");
     colony.step();
     colony.writeDos(save);
-    require(census.queenAlive && census.laid == laid && census.health == expected - 1 &&
+    require(census.queenAlive && census.laid == laid &&
+                census.queenReserve == expectedReserve - Nourishment::basalCostPerTurn &&
                 save.get(health) == expected - 1,
             "Resident queen spent too little basal reserve across the DOS rounding boundary");
 }
@@ -198,7 +207,9 @@ void checkMealThreshold(Side side, int initial) {
     colony.step();
     const auto &census = colony.census(side);
     const unsigned meals = initial <= 90 ? 1 : 0;
-    require(census.queenAlive && census.health == initial + static_cast<int>(10 * meals) &&
+    require(census.queenAlive &&
+                census.queenReserve == (static_cast<unsigned>(initial) + 10 * meals) *
+                    Nourishment::unitsPerPoint - 2 * Nourishment::basalCostPerTurn &&
                 census.queenMeals == meals && census.eaten == meals &&
                 census.queenRationsFetched == meals && census.food == 2 - static_cast<int>(meals),
             "Queen meal eligibility, dose, cap or physical ration debit differed");
@@ -227,7 +238,8 @@ void checkSeeking(Side side, int initial, bool sealed, bool flooded) {
     const bool shouldSeek = initial <= 30 && !sealed && !flooded;
     GridPoint head = queenHead, tail = queenTail;
     unsigned moves = 0;
-    for (int turn = 0; turn < 12 && !census.queenMeals; ++turn) {
+    int turns = 0;
+    for (; turns < 12 && !census.queenMeals; ++turns) {
         world.random() = GameRandom(1); // A routine renewal draw cannot cause the directed move.
         colony.step();
         const auto next = colony.queen(side);
@@ -244,10 +256,43 @@ void checkSeeking(Side side, int initial, bool sealed, bool flooded) {
         tail = head;
         head = next;
     }
+    const auto reserve = (initial + (shouldSeek ? 10 : 0)) * static_cast<int>(Nourishment::unitsPerPoint) -
+                         turns * Nourishment::basalCostPerTurn -
+                         static_cast<int>(moves) * Nourishment::movementCostPerStep;
     require(census.queenAlive && census.queenMeals == (shouldSeek ? 1u : 0u) &&
                 census.food == (shouldSeek ? 0 : 1) &&
-                (shouldSeek ? moves >= 2 && census.health == initial + 10 : !moves),
+                (shouldSeek ? moves >= 2 : !moves) &&
+                census.queenReserve == reserve,
             "Queen seeking failed on connected, sealed or flooded food");
+}
+
+void checkLayingOnFood(Side side, unsigned pieces) {
+    SurfaceWorld world(42);
+    Nest nest(world, Nest::Start{0, 0, false});
+    DosSimSave save;
+    prepareQueen(save, side, 100);
+    auto map = save.record(side == Side::Red ? "MapR" : "MapB");
+    const auto index = [](GridPoint cell) { return cell.x * Nest::height + cell.y; };
+    constexpr GridPoint site{33, 9};
+    std::ranges::fill(map, std::uint8_t{0x2e});
+    map[index(queenHead)] = map[index(queenTail)] = 0;
+    map[index(site)] = static_cast<std::uint8_t>(0x0f + pieces);
+    nest.readDos(save);
+    ColonySimulation colony(world, nest, {}, GameMode::Experimental);
+    colony.readDos(save);
+    world.random() = GameRandom(0);
+    for (unsigned turn = 0; turn < 48; ++turn) {
+        colony.step();
+        require(colony.queen(side) == queenHead && nest.foodUnits(side) == static_cast<int>(pieces) &&
+                    colony.groundBroodAt(side, site) == (turn < 15 ? 0u : 1u),
+                "Laying on food moved the queen, changed the pile, or stacked a second egg");
+    }
+    colony.writeDos(save);
+    nest.writeDos(save);
+    nest.readDos(save);
+    colony.readDos(save);
+    require(nest.foodUnits(side) == static_cast<int>(pieces) && colony.groundBroodAt(side, site) == 1,
+            "DOS restore lost the egg or its underlying food");
 }
 
 void checkFractionalSurplus() {
@@ -279,19 +324,21 @@ void checkFractionalSurplus() {
     world.random() = GameRandom(0);
     colony.step();
     const auto &live = colony.census(Side::Black);
-    require(live.queenAlive && live.health == 1 && !live.queenMeals,
+    require(live.queenAlive && live.queenReserve > 0 &&
+                live.queenReserve < Nourishment::unitsPerPoint / 2 && !live.queenMeals,
             "A fractional food surplus was discarded or confused with a whole meal");
     DosSimSave roundtrip;
     colony.writeDos(roundtrip);
-    require(roundtrip.get("HealthB") == 1, "DOS health should store the rounded whole-unit projection");
+    require(roundtrip.get("HealthB") == 1, "A positive subpoint queen reserve must save alive");
     for (unsigned i = 1; i < 15; ++i)
         colony.step();
-    require(live.queenAlive && live.health == 1 && !live.laid,
+    require(live.queenAlive && live.queenReserve > 0 &&
+                live.queenReserve < Nourishment::unitsPerPoint / 2 && !live.laid,
             "Basal cost killed the queen before her scheduled laying turn");
     colony.step();
-    require(live.laid == 1 && live.health == 0, "Laying failed to spend the remaining queen reserve");
+    require(live.laid == 1 && live.queenReserve == 0, "Laying failed to spend the remaining queen reserve");
     colony.step();
-    require(!live.queenAlive && live.health == 0, "A fractional reserve prevented genuine starvation");
+    require(!live.queenAlive && live.queenReserve == 0, "A fractional reserve prevented genuine starvation");
 }
 
 } // namespace
@@ -300,6 +347,8 @@ void checkQueenCare() {
     checkFractionalSurplus();
     for (const auto side : {Side::Black, Side::Red}) {
         checkQueenBasalCost(side);
+        for (unsigned pieces = 1; pieces <= 4; ++pieces)
+            checkLayingOnFood(side, pieces);
         for (const int initial : {89, 90, 91})
             checkMealThreshold(side, initial);
         checkSeeking(side, 30, false, false);

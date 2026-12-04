@@ -20,6 +20,7 @@ SNAPSHOT_MESSAGE = 0x8003
 CANVAS_WIDTH, CANVAS_HEIGHT = 640, 480
 QUICK_POINT = (370, 165)
 WM_CLOSE = 0x0010
+WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE = 0x0231, 0x0232
 WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
 WM_LBUTTONDOWN, WM_LBUTTONUP = 0x0201, 0x0202
 VK_RETURN, VK_ESCAPE = 0x0D, 0x1B
@@ -277,7 +278,7 @@ def isolated_directory(parent):
         shutil.rmtree(target)
 
 
-def smoke(candidate, data, report, require_vulkan, require_audio, forage, verifier=None,
+def smoke(candidate, data, report, require_audio, forage, verifier=None,
           require_depth=False, responsive=False):
     api = WindowApi()
     display_before = api.display_configuration() if verifier else None
@@ -310,11 +311,15 @@ def smoke(candidate, data, report, require_vulkan, require_audio, forage, verifi
         return api.click(process, window, (x,y), double, state())
 
     def resize(width, height):
-        metric = "presented" if state()["renderer"] == "Vulkan" else "software_frames"
-        previous = int(state()[metric])
-        api.resize_client(process, window, width, height)
+        result = ctypes.c_size_t()
+
+        def sizing(message):
+            if not api.owned(process, window) or not api.send_timeout(
+                    window, message, 0, 0, 2, 2000, ctypes.byref(result)):
+                raise RuntimeError("The game did not answer the resize message")
+
         def ready(snap):
-            if api.client_size(window) != (width, height) or int(snap[metric]) <= previous:
+            if api.client_size(window) != (width, height) or int(snap["indexed_shader"]) < previous + 2:
                 return False
             shown_width, shown_height = int(snap["frame_pixel_width"]), int(snap["frame_pixel_height"])
             source_width, source_height = int(snap["frame_width"]), int(snap["frame_height"])
@@ -323,7 +328,14 @@ def smoke(candidate, data, report, require_vulkan, require_audio, forage, verifi
             if abs(shown_width * source_height - shown_height * source_width) > max(source_width, source_height):
                 raise RuntimeError("The resized image stretched one axis")
             return True
-        until(f"rendered {width}x{height} resize", ready)
+        sizing(WM_ENTERSIZEMOVE)
+        try:
+            previous = int(state()["indexed_shader"])
+            api.resize_client(process, window, width, height)
+            until(f"Vulkan presentation during {width}x{height} resize", ready)
+        finally:
+            if process.poll() is None:
+                sizing(WM_EXITSIZEMOVE)
         snap = state()
         print(f"Rendered {width}x{height} with logical frame {snap['frame_width']}x{snap['frame_height']} "
               f"and local viewport {snap['view_width']}x{snap['view_height']} ({snap['renderer']}).")
@@ -371,8 +383,8 @@ def smoke(candidate, data, report, require_vulkan, require_audio, forage, verifi
             old_frames=int(state()["presented"])
             click(112,8)
             click(112,25+15*row)
-            until("rendered yard mode "+mode, lambda s: s["yard_mode"]==mode and
-                  (s["renderer"]!="Vulkan" or int(s["presented"])>old_frames))
+            until("rendered yard mode " + mode, lambda s: s["yard_mode"] == mode and
+                  int(s["presented"]) > old_frames)
         click(65,8)
         click(65,25)
         until("back to local view",lambda s:s["yard_mode"]=="-1")
@@ -424,9 +436,9 @@ def smoke(candidate, data, report, require_vulkan, require_audio, forage, verifi
         expected_hash=hashlib.sha256(candidate.read_bytes()).hexdigest()
         if final["build_sha256"]!=expected_hash:
             raise RuntimeError("Running executable identity differs from candidate on disk")
-        if require_vulkan and (final["renderer"]!="Vulkan" or int(final["presented"])<2):
-            raise RuntimeError(f"Vulkan check failed: {final}")
-        if require_depth and (final["renderer"]!="Vulkan" or int(final.get("depth_readback", "0")) < 10):
+        if final["renderer"] != "Vulkan" or int(final["presented"]) < 2 or int(final["indexed_shader"]) < 1:
+            raise RuntimeError(f"Hardware Vulkan presentation and indexed composition are required: {final}")
+        if require_depth and int(final.get("depth_readback", "0")) < 10:
             raise RuntimeError(f"Vulkan depth and cutout readback failed: {final}")
         if int(final["audio_device_opens"]) != 0:
             raise RuntimeError("A headless game attempted to open the system audio endpoint")
@@ -583,7 +595,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path, help="native Windows candidate EXE")
     parser.add_argument("--data", type=Path, help="external game directory passed to the candidate")
-    parser.add_argument("--require-vulkan", action="store_true", help="require native Vulkan windowed presentation")
     parser.add_argument("--require-depth", action="store_true", help="check ordered and reversed Vulkan depth readback")
     parser.add_argument("--require-audio", action="store_true", help="require silent PCM submissions on all three independent channels")
     parser.add_argument("--responsive", action="store_true", help="verify hidden wide and narrow gameplay presentation and clicks")
@@ -614,8 +625,8 @@ def main():
             if args.scale_transition:
                 smoke_scale_transition(candidate, data, directory)
             else:
-                smoke(candidate, data, directory / "runtime.txt", args.require_vulkan,
-                      args.require_audio, args.forage, verifier, args.require_depth, args.responsive)
+                smoke(candidate, data, directory / "runtime.txt", args.require_audio,
+                      args.forage, verifier, args.require_depth, args.responsive)
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"smoke_window: {exc}", file=sys.stderr)
         return 1

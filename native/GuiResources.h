@@ -100,12 +100,27 @@ class Canvas {
     [[nodiscard]] int width() const noexcept { return width_; }
     [[nodiscard]] int height() const noexcept { return height_; }
     [[nodiscard]] Rect bounds() const noexcept { return {{0, 0, width_, height_}}; }
+    [[nodiscard]] std::span<const std::uint16_t> displayData() const noexcept { return displayPixels_; }
+
+    void fillDisplay(Rect rectangle, std::uint16_t sample, Byte base) {
+        rectangle = intersect(rectangle, bounds());
+        if (rectangle.left() >= rectangle.right() || rectangle.top() >= rectangle.bottom())
+            return;
+        if (displayPixels_.empty())
+            displayPixels_.assign(pixels_.begin(), pixels_.end());
+        for (int y = rectangle.top(); y < rectangle.bottom(); ++y) {
+            const auto at = pixelOffset(rectangle.left(), y);
+            const auto length = rectangle.right() - rectangle.left();
+            std::fill_n(pixels_.data() + at, length, base);
+            std::fill_n(displayPixels_.data() + at, length, sample);
+        }
+    }
 
     void fill(Rect rectangle, Byte color, Byte alternate) {
         rectangle = intersect(rectangle, bounds());
         for (int y = rectangle.top(); y < rectangle.bottom(); ++y) {
             for (int x = rectangle.left(); x < rectangle.right(); ++x) {
-                pixels_[pixelOffset(x, y)] = ((x ^ y) & 1) == 0 ? color : alternate;
+                write(x, y, ((x ^ y) & 1) == 0 ? color : alternate);
             }
         }
     }
@@ -115,8 +130,11 @@ class Canvas {
         if (rectangle.left() >= rectangle.right())
             return;
         for (int y = rectangle.top(); y < rectangle.bottom(); ++y) {
-            const auto row = pixels_.begin() + pixelOffset(rectangle.left(), y);
-            std::fill_n(row, rectangle.right() - rectangle.left(), color);
+            const auto at = pixelOffset(rectangle.left(), y);
+            const auto length = rectangle.right() - rectangle.left();
+            std::fill_n(pixels_.data() + at, length, color);
+            if (!displayPixels_.empty())
+                std::fill_n(displayPixels_.data() + at, length, color);
         }
     }
 
@@ -138,7 +156,7 @@ class Canvas {
                     static_cast<std::size_t>(row - y) * static_cast<std::size_t>(image.width) +
                     static_cast<std::size_t>(column - x);
                 if (image.opaque.empty() || image.opaque[source] != 0) {
-                    pixels_[pixelOffset(column, row)] = image.pixels[source];
+                    write(column, row, image.pixels[source]);
                 }
             }
         }
@@ -146,7 +164,7 @@ class Canvas {
 
     void pixel(int x, int y, Byte color) {
         if (bounds().contains(x, y)) {
-            pixels_[pixelOffset(x, y)] = color;
+            write(x, y, color);
         }
     }
 
@@ -158,11 +176,18 @@ class Canvas {
     }
 
   private:
+    void write(int x, int y, Byte color) {
+        const auto at = pixelOffset(x, y);
+        pixels_[at] = color;
+        if (!displayPixels_.empty())
+            displayPixels_[at] = color;
+    }
     std::size_t pixelOffset(int x, int y) const noexcept {
         return static_cast<std::size_t>(y) * width_ + static_cast<std::size_t>(x);
     }
     int width_, height_;
     std::vector<Byte> pixels_;
+    std::vector<std::uint16_t> displayPixels_;
 };
 
 // The supplied fonts are Macintosh bitmap strikes. DOS starts drawing at the

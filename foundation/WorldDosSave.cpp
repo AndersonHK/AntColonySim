@@ -75,7 +75,7 @@ void Nest::writeDos(DosSimSave &save) const {
     save.set("MePlane", yellow_.underground ? (yellow_.colony == Colony::Red ? 3 : 2) : 1);
     save.set("MeMode", !playerActive_ ? 2 : body_.alive() ? 0 : 1);
     // DOS stores only whole points. A positive native reserve keeps at least one point.
-    save.set("MeHealth", static_cast<std::int32_t>(body_.health()));
+    save.set("MeHealth", encodeDOSHealth(body_.health()));
     const bool egg = controlledCaste_ == Caste::Egg;
     save.set("MeType", egg ? 0 : controlledType());
     if (egg)

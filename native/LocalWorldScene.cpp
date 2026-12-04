@@ -23,17 +23,6 @@ TileSprite ambient(Bank bank, int marker) {
     return {static_cast<std::uint8_t>(marker & 0x7f), bank, inversion};
 }
 
-std::uint8_t terrainColor(const QuickGame &game, GridPoint at, bool underground, int scentLayer) {
-    if (underground || scentLayer < 0 || scentLayer > 4)
-        return static_cast<std::uint8_t>(game.groundAt(at.x, at.y) + (underground ? 0x90u : 0u));
-
-    const auto &colony = game.simulation();
-    const int value = scentLayer == 0 ? colony.alarmScent(at)
-                                     : colony.scent(scentLayer >= 3 ? Side::Red : Side::Black,
-                                                    scentLayer == 2 || scentLayer == 4, at.x, at.y);
-    return value > 16 ? static_cast<std::uint8_t>(240 + (value >> 4)) : 0;
-}
-
 bool contains(const LocalWorldScene &scene, GridPoint at) {
     return at.x >= scene.origin.x && at.x - scene.origin.x < scene.columns &&
            at.y >= scene.origin.y && at.y - scene.origin.y < scene.rows;
@@ -63,13 +52,21 @@ void describeLocalWorld(const QuickGame &game, LocalWorldScene &scene, int eggSt
     const GridPoint replace = showPose ? GridPoint{pose->position.x, pose->position.y}
                                        : GridPoint{-1, -1};
     const bool showEgg = underground && eggStage >= 1 && eggStage <= 7;
+    const bool showScent = !underground && scentLayer >= 0 && scentLayer <= 4;
     const auto battle = ambient(bank, fightBase + static_cast<int>(colony.turns() % fightFrames));
 
     for (int row = 0; row < scene.rows; ++row) {
         for (int col = 0; col < scene.columns; ++col) {
             const GridPoint at{scene.origin.x + col, scene.origin.y + row};
             auto &cell = scene.cells[row * scene.columns + col];
-            cell = {terrainColor(game, at, underground, scentLayer), {}};
+            cell = {};
+            if (showScent) {
+                cell.scent = scentLayer == 0 ? colony.alarmScent(at)
+                    : colony.scent(scentLayer >= 3 ? Side::Red : Side::Black,
+                                   scentLayer == 2 || scentLayer == 4, at.x, at.y);
+            } else {
+                cell.ground = static_cast<std::uint8_t>(game.groundAt(at.x, at.y) + (underground ? 0x90u : 0u));
+            }
             const auto life = game.lifeAt(at.x, at.y);
             if (showPose && at == replace) {
                 cell.sprite = pose->fighting ? ambient(bank, fightBase + pose->direction)
@@ -99,7 +96,9 @@ void describeLocalWorld(const QuickGame &game, LocalWorldScene &scene, int eggSt
                 game.lifeAt(at.x, at.y) == ColonySimulation::caterpillarMarker) {
                 const auto tile = caterpillarTiles::segment(body, animal->heading(), part,
                                                             part + 1 == body.size());
-                cellAt(scene, at).ground = caterpillarTiles::encode(tile);
+                auto &cell = cellAt(scene, at);
+                cell.ground = caterpillarTiles::encode(tile);
+                cell.scent.reset();
             }
         }
     }

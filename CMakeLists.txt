@@ -16,7 +16,6 @@ endif()
 
 option(ANTCOLONYSIM_BUILD_HOST "Build the interactive platform host" ON)
 option(ANTCOLONYSIM_BUILD_IMPORTER "Build the external data importer" ON)
-option(ANTCOLONYSIM_SDL_SHARED_VULKAN "Enable the shared Vulkan presenter in the SDL host when the SDK is available" ON)
 set(ANTCOLONYSIM_TEST_DATA "" CACHE PATH "Prepared or original external asset directory for the full tests")
 if(WIN32)
     option(ANTCOLONYSIM_USE_SDL_HOST "Build the SDL3 host in place of the native Windows host" OFF)
@@ -55,7 +54,7 @@ function(antcolonysim_vulkan target)
         add_custom_command(OUTPUT "${shader}"
             COMMAND Vulkan::glslc --target-env=vulkan1.0 -Os -mfmt=c
                     -o "${shader}" "${CMAKE_CURRENT_SOURCE_DIR}/native/${source}"
-            DEPENDS "native/${source}" VERBATIM)
+            DEPENDS "native/${source}" native/IndexedPixels.glsl VERBATIM)
         list(APPEND shaders "${shader}")
     endforeach()
     target_sources(${target} PRIVATE native/VulkanPresenter.cpp ${shaders})
@@ -142,14 +141,9 @@ if(ANTCOLONYSIM_BUILD_HOST)
         set_target_properties(antcolonysim PROPERTIES MACOSX_BUNDLE_BUNDLE_NAME "AntColonySim"
                               MACOSX_BUNDLE_GUI_IDENTIFIER "org.antcolonysim.engine"
                               MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
-        if(ANTCOLONYSIM_SDL_SHARED_VULKAN)
-            find_package(Vulkan QUIET COMPONENTS glslc)
-            if(Vulkan_FOUND)
-                antcolonysim_vulkan(antcolonysim)
-                target_sources(antcolonysim PRIVATE platform/sdl/VulkanSurface.cpp)
-                target_compile_definitions(antcolonysim PRIVATE ANTCOLONYSIM_SDL_SHARED_VULKAN=1)
-            endif()
-        endif()
+        find_package(Vulkan REQUIRED COMPONENTS glslc)
+        antcolonysim_vulkan(antcolonysim)
+        target_sources(antcolonysim PRIVATE platform/sdl/VulkanSurface.cpp)
     else()
         find_package(Vulkan REQUIRED COMPONENTS glslc)
         add_executable(antcolonysim WIN32 native/WinMain.cpp native/SessionDialog.cpp

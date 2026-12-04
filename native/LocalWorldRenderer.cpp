@@ -37,6 +37,7 @@ void LocalWorldRenderer::cacheGroundTiles() {
     const auto &bank = activeTiles();
     for (unsigned tile = 0; tile < groundImages_.size(); ++tile)
         bank.draw(groundImages_[tile], static_cast<std::uint8_t>(tile));
+    heatIndices_ = bank.buildHeatIndices();
 }
 
 void LocalWorldRenderer::render(const QuickGame &game, std::span<std::uint32_t> frame,
@@ -61,7 +62,10 @@ void LocalWorldRenderer::render(const QuickGame &game, std::span<std::uint32_t> 
         for (int col = 0; col < columns; ++col) {
             const auto &cell = scene.cells[row * columns + col];
             const auto *image = &groundImages_[cell.ground];
-            if (cell.sprite) {
+            if (cell.scent) {
+                bank.packScent(composed, *cell.scent, cell.sprite);
+                image = &composed;
+            } else if (cell.sprite) {
                 bank.compose(composed, cell.ground, cell.sprite);
                 image = &composed;
             }

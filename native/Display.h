@@ -2,9 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <span>
 #include <utility>
-#include <vector>
 
 namespace antcolonysim {
 
@@ -83,39 +81,6 @@ struct DisplayLayout {
     [[nodiscard]] constexpr bool logicalPoint(int &x, int &y) const {
         return target.logicalPoint(x, y, width, height);
     }
-};
-
-struct DisplayPixels {
-    std::span<const std::uint32_t> pixels;
-    int width, height;
-};
-
-class NearestDisplayBuffer {
-  public:
-    DisplayPixels raster(std::span<const std::uint32_t> source, DisplayLayout frame) {
-        const auto &target = frame.target;
-        if (target.width % frame.width == 0 && target.height % frame.height == 0)
-            return {source, frame.width, frame.height};
-
-        // Graphics APIs may choose either source texel on a fractional-scale tie.
-        // Resolve those ties here with the same pixel-center rule as input.
-        const auto pitch = static_cast<std::size_t>(target.width);
-        pixels_.resize(pitch * target.height);
-        columns_.resize(pitch);
-        for (int x = 0; x < target.width; ++x)
-            columns_[x] = FramePlacement::sample(x, frame.width, target.width);
-        for (int y = 0; y < target.height; ++y) {
-            const auto row = static_cast<std::size_t>(FramePlacement::sample(y, frame.height, target.height)) * frame.width;
-            const auto dest = static_cast<std::size_t>(y) * pitch;
-            for (int x = 0; x < target.width; ++x)
-                pixels_[dest + x] = source[row + columns_[x]];
-        }
-        return {pixels_, target.width, target.height};
-    }
-
-  private:
-    std::vector<std::uint32_t> pixels_;
-    std::vector<int> columns_;
 };
 
 // The drawable and hit-test rectangle are always identical. A single scale is used

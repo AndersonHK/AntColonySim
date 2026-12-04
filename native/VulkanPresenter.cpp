@@ -37,7 +37,7 @@ constexpr std::size_t pixelCount(VkExtent2D extent) noexcept {
 }
 
 constexpr std::size_t paddedIndexBytes(std::size_t pixels) noexcept {
-    return (pixels + 3) & ~std::size_t{3};
+    return (pixels * sizeof(std::uint16_t) + 3) & ~std::size_t{3};
 }
 
 constexpr std::size_t colorBytes(VkExtent2D extent) noexcept {
@@ -45,7 +45,8 @@ constexpr std::size_t colorBytes(VkExtent2D extent) noexcept {
 }
 
 constexpr std::size_t compositeBytes(VkExtent2D extent) noexcept {
-    return paddedIndexBytes(pixelCount(extent)) + colorBytes(extent) + 256 * sizeof(std::uint32_t);
+    return paddedIndexBytes(pixelCount(extent)) + colorBytes(extent) +
+           256 * sizeof(std::uint32_t) + sizeof(IndexedDisplayData);
 }
 
 constexpr bool fits(VkExtent2D extent, VkExtent2D available) noexcept {
@@ -94,11 +95,6 @@ struct ComputePlacement {
 static_assert(sizeof(CompositePlacement) == 6 * sizeof(std::uint32_t));
 static_assert(sizeof(DepthPlacement) == 7 * sizeof(std::uint32_t));
 static_assert(sizeof(ComputePlacement) == 11 * sizeof(std::uint32_t));
-
-struct QueueChoice {
-    std::uint32_t family;
-    bool compute;
-};
 
 class VulkanFailure : public std::runtime_error {
 public:
@@ -257,7 +253,6 @@ struct VulkanPresenter::State {
     VkDevice device = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
     std::uint32_t queueFamily = 0;
-    bool computeQueue = false;
     std::string name;
     VkFormat sourceFormat = VK_FORMAT_UNDEFINED;
     VkPhysicalDeviceMemoryProperties memoryProperties{};
@@ -321,7 +316,7 @@ struct VulkanPresenter::State {
     void verifyDepth();
     [[nodiscard]] VkSemaphore createSemaphore();
     [[nodiscard]] std::optional<VkSurfaceFormatKHR> findFormat(VkPhysicalDevice candidate, bool useSrgb);
-    [[nodiscard]] std::optional<QueueChoice> findQueue(VkPhysicalDevice candidate);
+    [[nodiscard]] std::optional<std::uint32_t> findQueue(VkPhysicalDevice candidate);
     [[nodiscard]] std::uint32_t memoryType(std::uint32_t types, VkMemoryPropertyFlags required,
                                            VkMemoryPropertyFlags preferred) const;
     [[nodiscard]] VkDeviceMemory allocate(VkMemoryRequirements requirements, std::uint32_t type);
@@ -329,7 +324,6 @@ struct VulkanPresenter::State {
     [[nodiscard]] bool recreateSwapchain(VkExtent2D client);
     [[nodiscard]] bool recoverableSurfaceError(VkResult result);
     void upload(std::span<const std::uint32_t> pixels);
-    void uploadScaled(std::span<const std::uint32_t> pixels, VkExtent2D source, VkExtent2D target);
     void upload(const IndexedCompositeFrame &frame);
     void flushUpload();
     void transition(VkImage image, VkImageLayout from, VkImageLayout to,
@@ -418,7 +412,7 @@ void VulkanPresenter::State::initialize(std::unique_ptr<VulkanSurface> target)
               0, &source), "vkGetPhysicalDeviceImageFormatProperties for the source image");
     sourceLimit = {std::min(source.maxExtent.width, static_cast<std::uint32_t>(IndexedCompositeFrame::maxWidth)),
                    std::min(source.maxExtent.height, static_cast<std::uint32_t>(IndexedCompositeFrame::maxHeight))};
-    if (computeQueue && sourceFormat == VK_FORMAT_B8G8R8A8_UNORM &&
+    if (sourceFormat == VK_FORMAT_B8G8R8A8_UNORM &&
         vkGetPhysicalDeviceImageFormatProperties(physicalDevice, sourceFormat, VK_IMAGE_TYPE_2D,
             VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
               VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, 0, &color) ==
@@ -437,11 +431,9 @@ void VulkanPresenter::State::initialize(std::unique_ptr<VulkanSurface> target)
         };
     }
     createCommandResources();
-    if (computeQueue) {
-        createCompositeResources();
-        if (depthLimit.width != 0 && depthLimit.height != 0)
-            createDepthPipeline();
-    }
+    createCompositeResources();
+    if (depthLimit.width != 0 && depthLimit.height != 0)
+        createDepthPipeline();
     ensureSourceResources(openingExtent);
 }
 
@@ -450,25 +442,19 @@ void VulkanPresenter::State::createSurface()
     surface = platform->create(instance);
 }
 
-std::optional<QueueChoice> VulkanPresenter::State::findQueue(VkPhysicalDevice candidate) {
+std::optional<std::uint32_t> VulkanPresenter::State::findQueue(VkPhysicalDevice candidate) {
     std::uint32_t count = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(candidate, &count, nullptr);
     std::vector<VkQueueFamilyProperties> families(count);
     vkGetPhysicalDeviceQueueFamilyProperties(candidate, &count, families.data());
-    std::optional<QueueChoice> graphics;
+    constexpr auto required = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
     for (std::uint32_t index = 0; index < count; ++index) {
         VkBool32 support = VK_FALSE;
-        if (families[index].queueCount != 0 && (families[index].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0 &&
-            vkGetPhysicalDeviceSurfaceSupportKHR(candidate, index, surface, &support) == VK_SUCCESS && support) {
-            if ((families[index].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0) {
-                return QueueChoice{index, true};
-            }
-            if (!graphics) {
-                graphics = QueueChoice{index, false};
-            }
-        }
+        if (families[index].queueCount != 0 && (families[index].queueFlags & required) == required &&
+            vkGetPhysicalDeviceSurfaceSupportKHR(candidate, index, surface, &support) == VK_SUCCESS && support)
+            return index;
     }
-    return graphics;
+    return std::nullopt;
 }
 
 std::optional<VkSurfaceFormatKHR> VulkanPresenter::State::findFormat(VkPhysicalDevice candidate, bool useSrgb)
@@ -505,6 +491,14 @@ void VulkanPresenter::State::chooseDevice()
     for (const auto candidate : devices) {
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(candidate, &props);
+        constexpr VkExtent2D maximum{IndexedCompositeFrame::maxWidth, IndexedCompositeFrame::maxHeight};
+        const auto &limits = props.limits;
+        if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ||
+            limits.maxStorageBufferRange < compositeBytes(maximum) ||
+            limits.maxPerStageDescriptorStorageBuffers < 2 || limits.maxDescriptorSetStorageBuffers < 2 ||
+            limits.maxComputeWorkGroupInvocations < compositeGroupSize ||
+            limits.maxComputeWorkGroupSize[0] < compositeGroupSize || limits.maxPushConstantsSize < sizeof(ComputePlacement))
+            continue;
         const int score = deviceScore(props.deviceType);
         if (score <= best) {
             continue;
@@ -540,8 +534,7 @@ void VulkanPresenter::State::chooseDevice()
                 continue;
             }
             physicalDevice = candidate;
-            queueFamily = family->family;
-            computeQueue = family->compute;
+            queueFamily = *family;
             portabilitySubset = subset;
             sourceFormat = format;
             name = props.deviceName;
@@ -550,7 +543,8 @@ void VulkanPresenter::State::chooseDevice()
         }
     }
     if (physicalDevice == VK_NULL_HANDLE) {
-        throw std::runtime_error("No Vulkan device supports a compatible transfer swapchain");
+        throw std::runtime_error("No hardware Vulkan adapter supports the required indexed compositor and display. "
+                                 "Install an up-to-date Vulkan graphics driver and select a hardware graphics adapter.");
     }
 }
 
@@ -613,11 +607,8 @@ void VulkanPresenter::State::ensureSourceResources(VkExtent2D source)
                       std::min(round(source.height), limit.height)};
 
     auto buffer = structure<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
-    buffer.size = computeQueue ? compositeBytes(sourceCapacity) : colorBytes(sourceCapacity);
-    buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-    if (computeQueue) {
-        buffer.usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    }
+    buffer.size = compositeBytes(sourceCapacity);
+    buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     check(vkCreateBuffer(device, &buffer, nullptr, &stagingBuffer), "vkCreateBuffer");
 
@@ -648,7 +639,7 @@ void VulkanPresenter::State::ensureSourceResources(VkExtent2D source)
     sourceMemory = allocate(requirements, memoryType(requirements.memoryTypeBits, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT));
     check(vkBindImageMemory(device, sourceImage, sourceMemory, 0), "vkBindImageMemory");
 
-    if (computeQueue) {
+    {
         buffer.size = colorBytes(sourceCapacity);
         buffer.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         check(vkCreateBuffer(device, &buffer, nullptr, &compositedBuffer),
@@ -1076,15 +1067,79 @@ void VulkanPresenter::State::verifyDepth() {
         ensureSourceResources(source);
         const auto count = pixelCount(source);
         std::vector<std::uint8_t> ui(count);
+        std::vector<std::uint16_t> tags(count);
         std::vector<std::uint32_t> world(count), expected(count);
         for (std::size_t i = 0; i < world.size(); ++i) {
             const auto x = i % source.width, y = i / source.width;
             ui[i] = (x / 16 + y / 24) % 3 == 0 ? cutout : static_cast<std::uint8_t>(i % 255);
             world[i] = static_cast<std::uint32_t>((x * 0x4003 + y * 0x503) & 0x00ffffff);
         }
+        std::ranges::copy(ui, tags.begin());
+        for (std::size_t i = 0; i < world.size(); ++i) {
+            const auto x = i % source.width + 37;
+            const int y = static_cast<int>(i / source.width) - 29;
+            expected[i] = ui[i] == cutout && x < source.width && y >= 0
+                              ? world[static_cast<std::size_t>(y) * source.width + x]
+                              : colors[ui[i]];
+        }
+        IndexedDisplayData display;
+        const auto at = [source](unsigned x, unsigned y) {
+            return static_cast<std::size_t>(y) * source.width + x;
+        };
+        const auto probe = [&](unsigned x, unsigned y, std::uint16_t tag, unsigned color) {
+            tags[at(x, y)] = tag;
+            expected[at(x, y)] = colors.at(color);
+        };
+        constexpr unsigned almostFull = 99 * 256 + 128;
+        display.meters[0] = {almostFull, 0, 200, 7 | (9 << 8)};
+        display.meters[1] = {almostFull, 230, 200, 10 | (11 << 8) | (1 << 16)};
+        probe(198, 2, meterTag, 7);
+        probe(199, 2, meterTag, 9);
+        probe(198, 32, meterTag + 1, 10);
+        probe(198, 31, meterTag + 1, 11);
+        probe(198, 33, 6, 6); // A higher opaque UI pixel covers the meter.
+
+        constexpr std::array overviewSamples{0u, 1u, 2u, 257u, 258u, 511u};
+        constexpr std::array overviewColors{15u, 15u, 2u, 2u, 8u, 8u};
+        for (std::size_t i = 0; i < overviewSamples.size(); ++i)
+            probe(static_cast<unsigned>(i), 5, static_cast<std::uint16_t>(overviewScentTag | overviewSamples[i]),
+                  overviewColors[i]);
+
+        constexpr std::array worldSamples{33u, 34u, 63u, 64u, 511u};
+        constexpr std::array authoredBand{0u, 1u, 1u, 2u, 15u};
+        constexpr unsigned tilePixel = 47;
+        for (std::size_t i = 0; i < worldSamples.size(); ++i) {
+            const auto x = static_cast<unsigned>(i);
+            display.heatTiles[authoredBand[i] * 256u + tilePixel] = static_cast<std::uint8_t>(1u + authoredBand[i]);
+            world[at(x + 37, 7)] = worldScentTag | worldSamples[i] | (tilePixel << 9u) | (3u << 22u);
+            probe(x, 36, cutout, (1u + authoredBand[i]) ^ 3u);
+        }
+        world[at(42, 7)] = worldScentTag | 511u | (tilePixel << 9u) | (1u << 17u) |
+                           (8u << 18u) | (2u << 22u);
+        probe(5, 36, cutout, 10);
+        world[at(43, 7)] = world[at(42, 7)];
+        probe(6, 36, 8, 8); // An opaque indexed overlay hides tagged world scent.
+
+        display.history.left = 20;
+        display.history.baseline = 225;
+        display.history.width = 119;
+        display.history.height = 200;
+        display.history.upperBound = 100 * 256;
+        display.history.samples = 2;
+        display.history.seriesCount = 1;
+        display.history.paper = 15;
+        display.history.colors[0] = 12;
+        display.history.values[0][0] = almostFull;
+        display.history.values[0][1] = almostFull;
+        probe(20, 25, historyTag, 15);
+        probe(20, 26, historyTag, 12);
+        probe(21, 26, historyTag, 12);
+        probe(22, 26, historyTag, 15);
+        probe(21, 27, historyTag, 15);
+
         const IndexedCompositeFrame frame{ui, world, colors, -37, 29, cutout,
-                                           static_cast<int>(source.width), static_cast<int>(source.height)};
-        composeIndexedFrame(frame, expected);
+                                           static_cast<int>(source.width), static_cast<int>(source.height),
+                                           tags, &display};
         upload(frame);
         flushUpload();
         compare(frame, expected, source, false, false);
@@ -1220,31 +1275,23 @@ void VulkanPresenter::State::upload(std::span<const std::uint32_t> pixels)
     }
 }
 
-void VulkanPresenter::State::uploadScaled(std::span<const std::uint32_t> pixels, VkExtent2D source,
-                                         VkExtent2D target) {
-    auto *destination = static_cast<std::uint32_t *>(staging);
-    std::vector<int> columns(target.width);
-    for (std::uint32_t x = 0; x < target.width; ++x) {
-        columns[x] = FramePlacement::sample(x, static_cast<int>(source.width), static_cast<int>(target.width));
-    }
-    const auto alpha = needsAlpha ? 0xff000000U : 0U;
-    for (std::uint32_t y = 0; y < target.height; ++y) {
-        const auto row = FramePlacement::sample(y, static_cast<int>(source.height), static_cast<int>(target.height));
-        const auto input = pixels.subspan(static_cast<std::size_t>(row) * source.width, source.width);
-        for (const int column : columns) {
-            *destination++ = input[static_cast<std::size_t>(column)] | alpha;
-        }
-    }
-}
-
 void VulkanPresenter::State::upload(const IndexedCompositeFrame &frame) {
     auto *bytes = static_cast<std::byte *>(staging);
-    const auto uiBytes = frame.ui.size_bytes();
-    const auto worldOffset = paddedIndexBytes(uiBytes);
-    std::memcpy(bytes, frame.ui.data(), uiBytes);
+    const auto uiBytes = frame.ui.size() * sizeof(std::uint16_t);
+    const auto worldOffset = paddedIndexBytes(frame.ui.size());
+    if (frame.displayUi.empty())
+        std::ranges::copy(frame.ui, static_cast<std::uint16_t *>(staging));
+    else
+        std::memcpy(bytes, frame.displayUi.data(), uiBytes);
     std::memset(bytes + uiBytes, 0, worldOffset - uiBytes);
     std::memcpy(bytes + worldOffset, frame.world.data(), frame.world.size_bytes());
-    std::memcpy(bytes + worldOffset + frame.world.size_bytes(), frame.palette.data(), frame.palette.size_bytes());
+    const auto paletteOffset = worldOffset + frame.world.size_bytes();
+    std::memcpy(bytes + paletteOffset, frame.palette.data(), frame.palette.size_bytes());
+    const auto displayOffset = paletteOffset + frame.palette.size_bytes();
+    if (frame.display)
+        std::memcpy(bytes + displayOffset, frame.display, sizeof(IndexedDisplayData));
+    else
+        std::memset(bytes + displayOffset, 0, sizeof(IndexedDisplayData));
 }
 
 void VulkanPresenter::State::flushUpload() {
@@ -1372,7 +1419,7 @@ void VulkanPresenter::State::placeSource(VkImage target, VkFormat targetFormat, 
     // Work in row bands so fractional DPI scales need no drawable-sized staging allocation.
     // Sampling at each destination pixel center exactly matches FramePlacement::sample.
     const auto bandRows = static_cast<std::uint32_t>(pixelCount(sourceCapacity) / shown.width);
-    if (bandRows == 0 || !computeQueue ||
+    if (bandRows == 0 ||
         std::uint64_t{2} * shown.width * source.width > std::numeric_limits<std::uint32_t>::max() ||
         std::uint64_t{2} * shown.height * source.height > std::numeric_limits<std::uint32_t>::max()) {
         throw std::runtime_error("The destination exceeds the Vulkan fractional scaling limits");
@@ -1418,10 +1465,7 @@ bool VulkanPresenter::State::present(std::span<const std::uint32_t> pixels,
         return false;
     }
     check(waited, "vkWaitForFences");
-    const auto shown = placementExtent(placement);
-    const bool scaleInUpload = !computeQueue && !integralScale(source, shown);
-    const auto uploadExtent = scaleInUpload ? shown : source;
-    ensureSourceResources(uploadExtent);
+    ensureSourceResources(source);
     if (desiredGeneration.load(std::memory_order_acquire) != generation)
         return false;
 
@@ -1436,13 +1480,11 @@ bool VulkanPresenter::State::present(std::span<const std::uint32_t> pixels,
     }
     if (layers) {
         upload(*layers);
-    } else if (scaleInUpload) {
-        uploadScaled(pixels, source, shown);
     } else {
         upload(pixels);
     }
     flushUpload();
-    record(backbuffers.at(index), layers, uploadExtent, placement);
+    record(backbuffers.at(index), layers, source, placement);
     check(vkResetFences(device, 1, &submitted), "vkResetFences");
 
     constexpr VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -1676,8 +1718,8 @@ void VulkanPresenter::submit(std::span<const std::uint32_t> pixels, int sourceWi
 void VulkanPresenter::submit(IndexedFrameSnapshot frame, FramePlacement placement, bool maximized,
                              bool fullscreen) {
     const auto layers = frame.view();
-    if (!supportsIndexedComposite() || !layers.valid())
-        throw std::invalid_argument("Vulkan compositing requires a supported device and logical frame");
+    if (!layers.valid())
+        throw std::invalid_argument("Vulkan compositing requires a valid logical frame");
     const auto source = sourceExtent(layers);
     worker_->submit({std::move(frame), source, placement, maximized, fullscreen},
                     state_->platform->drawableExtent());
@@ -1693,10 +1735,6 @@ void VulkanPresenter::finish() noexcept {
 
 VulkanPresentation VulkanPresenter::takePresentation() {
     return worker_->takePresentation();
-}
-
-bool VulkanPresenter::supportsIndexedComposite() const noexcept {
-    return state_->compositePipeline != VK_NULL_HANDLE;
 }
 
 unsigned VulkanPresenter::verifiedDepthFrames() const noexcept {

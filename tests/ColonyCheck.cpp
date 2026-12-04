@@ -228,8 +228,8 @@ ColonyRun runColony(std::uint16_t seed, const std::vector<std::uint8_t> &sine,
                 const auto &s = current[side];
                 requireSide(observed.nestFood == nest.foodUnits(sides[side]), side, turn,
                             "census food differs from the actual nest tiles");
-                requireSide(observed.broodCount <= s.eggs && s.hatched <= s.laid && s.health >= 0 &&
-                                s.health <= 100,
+                requireSide(observed.broodCount <= s.eggs && s.hatched <= s.laid &&
+                                s.queenReserve <= Nourishment::maximumReserve,
                             side, turn,
                             "visible brood or health differs from the live colony state");
                 if (s.queenAlive) {
@@ -248,7 +248,8 @@ ColonyRun runColony(std::uint16_t seed, const std::vector<std::uint8_t> &sine,
                 witness[side].physicalDeposit |=
                     deliveries > 0 && observed.nestFood > foodBefore[side];
                 witness[side].localMeal |=
-                    s.eaten > previous[side].eaten && s.health >= previous[side].health &&
+                    s.eaten > previous[side].eaten &&
+                    s.queenReserve >= previous[side].queenReserve &&
                     observed.nestFood - foodBefore[side] < static_cast<int>(deliveries);
             }
         }
@@ -305,7 +306,7 @@ void verifyAdultMeals(Side side, int adults, bool adjacent) {
 
     // Automatic feeding begins below 30 points.
     constexpr unsigned turnsToMeal = (Nourishment::maximumHealth - Nourishment::hungerThreshold) *
-                                     Nourishment::rawPerUnit / Nourishment::basalRawPerTurn + 1;
+                                     Nourishment::unitsPerPoint / Nourishment::basalCostPerTurn + 1;
     const auto checkStock = [&](int mealsPerAdult) {
         const auto &census = colony.census(side);
         const auto eaten = mealsPerAdult * adults;
@@ -334,7 +335,7 @@ void verifyNestmateSharing(Side side) {
     ColonySimulation colony(world, nest, {}, GameMode::Experimental);
     require(colony.addAnt({5, 8}, true, side, side), "Could not place hungry adult");
     // Leave the isolated adult near nine reserve points before introducing a donor.
-    constexpr unsigned idleTurns = 91 * Nourishment::rawPerUnit / Nourishment::basalRawPerTurn;
+    constexpr unsigned idleTurns = 91 * Nourishment::unitsPerPoint / Nourishment::basalCostPerTurn;
     for (unsigned turn = 0; turn < idleTurns; ++turn)
         colony.step();
     nest.excavate(6, 9, side);
@@ -465,9 +466,35 @@ void verifyRemoteFoodIsolation(const std::vector<std::uint8_t> &sine,
         world.advanceSowBugs();
     }
     const auto &colony = simulation.census(Side::Black);
-    require(colony.health < 100 && colony.eaten == 0 &&
+    require(colony.queenReserve < Nourishment::maximumReserve && colony.eaten == 0 &&
                 nest.tile(remote.x, remote.y, Side::Black) == 0x10,
             "A queen or worker consumed an isolated tile without reaching it");
+}
+
+void verifyFreshRedBrood(const Resources &resources) {
+    for (const auto mode : {GameMode::Quick, GameMode::Full}) {
+        bool continued = false;
+        for (const auto seed : {std::uint16_t{1}, std::uint16_t{32}}) {
+            QuickGame game(resources, seed, mode);
+            for (unsigned turn = 0; turn < 512; ++turn)
+                game.update(125ms);
+            const auto &red = game.simulation().census(Side::Red);
+            require(red.queenAlive && red.laid > 0 && red.eggs > 0,
+                    "The fresh red queen never established brood");
+            continued |= red.laid >= 2;
+            int placed = 0;
+            for (int y = 1; y < Nest::height; ++y) {
+                for (int x = 0; x < Nest::width; ++x) {
+                    const auto eggs = game.simulation().groundBroodAt(Side::Red, {x, y});
+                    require(eggs <= 1, "The fresh red queen stacked ground brood");
+                    placed += eggs != 0;
+                }
+            }
+            require(placed + red.carriedBrood == red.eggs,
+                    "Fresh red brood was missing from the physical nest or nurse");
+        }
+        require(continued, "Neither fresh red colony continued to lay after its first egg");
+    }
 }
 
 void verifyRedWorkforce(const Resources &resources) {
@@ -483,7 +510,7 @@ void verifyRedWorkforce(const Resources &resources) {
             QuickGame game(resources, seed, mode);
             const auto &red = game.simulation().census(Side::Red);
             require(red.workers == 5 && red.soldiers == 1 && !red.breeders && red.adults() == 7 &&
-                        red.queenAlive && red.health == 100 && !red.food &&
+                        red.queenAlive && red.queenReserve == Nourishment::maximumReserve && !red.food &&
                         game.simulation().countedAdults(Side::Red) == 7,
                     "The first-frame red census differs from five workers, one soldier, and the queen");
             require(!game.simulation().census(Side::Black).breeders &&
@@ -753,6 +780,7 @@ void checkColony(const antcolonysim::Resources &resources) {
         require(queenMoved, "Expected queen movement was never observed in the profiled competition fixtures");
     verifyQueenMovement(*sine, policy);
     verifyRemoteFoodIsolation(*sine, policy);
+    verifyFreshRedBrood(resources);
     verifyRedWorkforce(resources);
     verifyRedBreederFloor(resources);
     verifyCasteCohort(*sine, policy);

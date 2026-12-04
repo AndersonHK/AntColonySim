@@ -19,7 +19,7 @@ REVIEW_FIELDS = ("path", "disposition", "sha256", "evidence")
 DISPOSITIONS = {"include", "candidate", "hold", "replace", "local-only", "exclude", "manifest"}
 TEXT_SUFFIXES = {
     ".c", ".cmake", ".comp", ".cpp", ".h", ".hpp", ".inc", ".in", ".json", ".manifest",
-    ".frag", ".md", ".ps1", ".py", ".props", ".rc", ".sh", ".sln", ".toml", ".tsv", ".txt", ".vert",
+    ".frag", ".glsl", ".md", ".ps1", ".py", ".props", ".rc", ".sh", ".sln", ".toml", ".tsv", ".txt", ".vert",
     ".vcxproj", ".xml", ".yaml", ".yml",
 }
 TEXT_NAMES = {".clang-format", ".gitignore", ".gitattributes", "CMakeLists.txt", "LICENSE", "VERSION"}

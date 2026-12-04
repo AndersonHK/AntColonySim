@@ -131,6 +131,7 @@ struct GameDesktop::State {
     YardPanel yardPanel;
     ColonyStatusPanel statusPanel;
     Canvas canvas{desktopBackground};
+    IndexedDisplayData display;
     std::vector<std::uint32_t> worldFrame =
         std::vector<std::uint32_t>(Opening::width * Opening::height);
     std::map<unsigned, std::vector<WindowObject>> layouts;
@@ -736,12 +737,15 @@ struct GameDesktop::State {
                                      : (life    ? colors.LTab.at(life >> 3)
                                         : house ? colors.HTab.at(t)
                                                 : colors.CTab.at(t));
+                const Rect area{map.cellBounds({x, y})};
                 if (!underground && scent && !life) {
-                    const int strength = g.simulation().scent(scent >= 3 ? Side::Red : Side::Black,
+                    const auto strength = g.simulation().scent(scent >= 3 ? Side::Red : Side::Black,
                                                               scent == 2 || scent == 4, x, y);
-                    c = strength > 128 ? 8 : strength > 0 ? 2 : 15;
+                    canvas.fillDisplay(area, static_cast<std::uint16_t>(overviewScentTag | strength),
+                                       static_cast<Byte>(c));
+                } else {
+                    canvas.fill(area, static_cast<Byte>(c));
                 }
-                canvas.fill({map.cellBounds({x, y})}, static_cast<Byte>(c));
             }
         if (!underground && mapCreatures) {
             const auto sp = g.simulation().spider().position;
@@ -751,6 +755,17 @@ struct GameDesktop::State {
         auto o = g.viewOrigin();
         canvas.outline({map.regionBounds({o[0], o[1], o[0] + g.viewColumns(), o[1] + g.viewRows()})},
                        1, 0);
+    }
+    void drawMeter(Rect r, std::size_t index, unsigned raw, Byte foreground, Byte background,
+                   bool vertical) {
+        auto &meter = display.meters.at(index);
+        const int length = vertical ? r.bottom() - r.top() : r.right() - r.left();
+        if (length <= 0)
+            return;
+        meter = {raw, vertical ? r.bottom() - 1 : r.left(), static_cast<unsigned>(length),
+                 static_cast<unsigned>(foreground) | (static_cast<unsigned>(background) << 8) |
+                     (vertical ? 0x1'0000u : 0u)};
+        canvas.fillDisplay(r, static_cast<std::uint16_t>(meterTag + index), background);
     }
     void renderMap(const QuickGame &g) {
         const auto mapArea = object(Map, 2);
@@ -766,10 +781,8 @@ struct GameDesktop::State {
             auto r1 = object(Map, 25 + i);
             canvas.fill(r1, paper);
             centered(r1, std::to_string(s.adults()));
-            auto health = object(Map, 27 + i);
-            canvas.fill(health, paper);
-            health.edges[2] = health.left() + s.health * (health.right() - health.left()) / 100;
-            canvas.fill(health, i ? red : ink);
+            drawMeter(object(Map, 27 + i), static_cast<std::size_t>(3 + i), s.queenReserve,
+                      i ? red : ink, paper, false);
             auto pop = object(Map, 29 + i);
             canvas.fill(pop, paper);
             const int maxPop = std::max(g.simulation().census(Side::Black).adults(),
@@ -807,25 +820,33 @@ struct GameDesktop::State {
     }
     void history(const QuickGame &g) {
         const auto r = object(History, 14);
-        canvas.fill(r, paper);
         const auto &sim = g.simulation();
         const auto &series = sim.history();
         const auto count = std::min<std::size_t>(sim.historySamples(), series.size());
-        int high = 1;
-        for (const auto &h : series)
-            for (int graph : graphs)
-                high = std::max(high, h[graph]);
+        const auto value = [](const auto &sample, std::size_t column) {
+            const auto raw = static_cast<std::uint32_t>(std::max(0, sample[column]));
+            return ColonySimulation::isQueenReserveHistoryColumn(column) ? raw : raw * Nourishment::unitsPerPoint;
+        };
         constexpr std::array<Byte, 10> colors{ink, red, 2, 4, 3, 13, 5, 10, 14, 9};
-        for (int side : graphs)
-            for (std::size_t i = 1; i < count; ++i) {
-                const auto first = sim.historySamples() - count;
-                const int a = series[(first + i - 1) % series.size()][side],
-                          b = series[(first + i) % series.size()][side];
-                const int xx = r.left() + static_cast<int>(i) * (r.right() - r.left() - 1) / 119;
-                line(canvas, r.left() + static_cast<int>(i - 1) * (r.right() - r.left() - 1) / 119,
-                     r.bottom() - 2 - a * (r.bottom() - r.top() - 8) / high, xx,
-                     r.bottom() - 2 - b * (r.bottom() - r.top() - 8) / high, colors[side]);
-            }
+        auto &plot = display.history;
+        plot.left = r.left();
+        plot.baseline = r.bottom() - 2;
+        plot.width = static_cast<unsigned>(std::max(0, r.right() - r.left() - 1));
+        plot.height = static_cast<unsigned>(std::max(0, r.bottom() - r.top() - 8));
+        plot.samples = static_cast<unsigned>(count);
+        plot.upperBound = Nourishment::unitsPerPoint;
+        plot.paper = paper;
+        plot.seriesCount = static_cast<unsigned>(graphs.size());
+        const auto first = sim.historySamples() - count;
+        for (std::size_t i = 0; i < graphs.size(); ++i) {
+            const auto column = static_cast<std::size_t>(graphs[i]);
+            plot.colors[i] = colors[column];
+            for (const auto &sample : series)
+                plot.upperBound = std::max(plot.upperBound, value(sample, column));
+            for (std::size_t j = 0; j < count; ++j)
+                plot.values[i][j] = value(series[(first + j) % series.size()], column);
+        }
+        canvas.fillDisplay(r, historyTag, paper);
         for (int graph : graphs)
             canvas.outline(object(History, 3 + graph), 1, colors[graph]);
     }
@@ -876,12 +897,10 @@ void GameDesktop::State::renderPanel(const QuickGame &g, const WindowState &w) {
     case Edit: {
         const auto v = viewport();
         canvas.fill(viewport(g), viewPixels);
-        const std::array levels{static_cast<int>(g.yellowHealth()), black.health, reds.health};
+        const std::array<unsigned, 3> levels{g.yellowHealth(), black.queenReserve, reds.queenReserve};
         for (int i = 0; i < 3; ++i) {
-            auto meter = object(Edit, 17 + i);
-            canvas.fill(meter, grey);
-            meter.edges[1] = meter.bottom() - levels[i] * (meter.bottom() - meter.top()) / 100;
-            canvas.fill(meter, static_cast<Byte>(i == 0 ? 1 : i == 1 ? ink : red));
+            drawMeter(object(Edit, 17 + i), static_cast<std::size_t>(i), levels[i],
+                      static_cast<Byte>(i == 0 ? 1 : i == 1 ? ink : red), grey, true);
         }
         const auto yellowMeter = object(Edit, 17);
         const int mark = yellowMeter.top() + (100 - static_cast<int>(g.hungerSetpoint())) *
@@ -1123,6 +1142,8 @@ IndexedCompositeFrame GameDesktop::State::layers(const QuickGame &g) {
             : &actionFrames[static_cast<std::size_t>(actionElapsed / actionInterval)];
     g.renderViewport(worldFrame, canvas.width(), canvas.height(), egg, editScent, pose,
                      firstWorker && egg > 0);
+    if (editScent >= 0 && !g.underground())
+        std::ranges::copy(g.heatTileIndices(), display.heatTiles.begin());
     canvas.fill(canvas.bounds(), desktopBackground);
     for (const auto &w : stack.windows())
         if (w.visible)
@@ -1144,7 +1165,7 @@ IndexedCompositeFrame GameDesktop::State::layers(const QuickGame &g) {
                  windowPrompts.at(firstWorker ? 25 : 24), 1);
     }
     return {canvas.data(), worldFrame, palette, v.left(), v.top(), viewPixels,
-            canvas.width(), canvas.height()};
+            canvas.width(), canvas.height(), canvas.displayData(), &display};
 }
 
 void GameDesktop::State::drawMenuBar() {
@@ -1679,9 +1700,6 @@ void GameDesktop::beginOpening() {
 std::vector<TimedDesktopCue> GameDesktop::takeCues() {
     state_->cueClock = {};
     return std::exchange(state_->cues, {});
-}
-void GameDesktop::render(const QuickGame &g, std::span<std::uint32_t> out) {
-    composeIndexedFrame(layers(g), out);
 }
 IndexedCompositeFrame GameDesktop::layers(const QuickGame &g) {
     return state_->layers(g);

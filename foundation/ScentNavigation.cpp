@@ -1,5 +1,4 @@
 #include "ScentNavigation.h"
-#include "SurfaceScentField.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -22,11 +21,28 @@ std::optional<GridDirection> steer(GridDirection heading, GridDirection desired,
     return selected;
 }
 
+GridDirection strongestBearing(const ScentSample &sample, SurfaceScentField::Concentration maximum,
+                               GameRandom &random) {
+    std::array<GridDirection, 8> tied{};
+    int count = 0;
+    for (std::size_t i = 0; i < sample.neighbors.size(); ++i)
+        if (sample.neighbors[i] == maximum)
+            tied[count++] = clockwiseDirections[i];
+    if (count == 1)
+        return tied[0];
+
+    // Map the generator's 65,535 nonzero states evenly onto the tied bearings.
+    constexpr int range = 65535;
+    const int limit = range - range % count;
+    int pick;
+    do { pick = random.draw(range); } while (pick >= limit);
+    return tied[pick % count];
+}
 } // namespace
 
 std::optional<GridDirection> forageDirection(GridDirection heading, const ScentSample &sample,
                                              GridDirection randomDirection,
-                                             const ScentTurnTable &turns) noexcept {
+                                             const ScentTurnTable &turns, GameRandom &random) noexcept {
     const auto strongest = std::ranges::max_element(sample.neighbors);
     if (*strongest == 0) {
         return steer(heading, randomDirection, turns);
@@ -34,8 +50,7 @@ std::optional<GridDirection> forageDirection(GridDirection heading, const ScentS
     if (sample.current > *strongest) {
         return std::nullopt;
     }
-    const auto bearing =
-        clockwiseDirections[static_cast<std::size_t>(strongest - sample.neighbors.begin())];
+    const auto bearing = strongestBearing(sample, *strongest, random);
     return steer(heading, bearing, turns);
 }
 
@@ -43,7 +58,7 @@ std::optional<GridDirection>
 exploreDirection(GridPoint at, const SurfaceScentField &home, const ScentSample &food,
                   std::span<const GridDirection> legal, GridDirection heading,
                   GridDirection ordinary, unsigned randomSample) noexcept {
-    if (food.current || std::ranges::any_of(food.neighbors, [](unsigned strength) { return strength != 0; }))
+    if (food.current || std::ranges::any_of(food.neighbors, [](auto strength) { return strength != 0; }))
         return std::nullopt;
 
     const auto currentCell = SurfaceScentField::cellOf(at);
@@ -77,13 +92,12 @@ exploreDirection(GridPoint at, const SurfaceScentField &home, const ScentSample 
 std::optional<GridDirection> homeDirection(GridDirection heading, const ScentSample &sample,
                                            GridDirection randomDirection,
                                            const ScentTurnTable &turns,
-                                           std::optional<GridDirection> homeBearing) noexcept {
+                                           GameRandom &random, std::optional<GridDirection> homeBearing) noexcept {
     const auto strongest = std::ranges::max_element(sample.neighbors);
     if (*strongest == 0 || sample.current > *strongest) {
         return steer(heading, homeBearing.value_or(randomDirection), turns);
     }
-    const auto bearing =
-        clockwiseDirections[static_cast<std::size_t>(strongest - sample.neighbors.begin())];
+    const auto bearing = strongestBearing(sample, *strongest, random);
     return steer(heading, bearing, turns);
 }
 

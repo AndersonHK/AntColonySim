@@ -14,10 +14,8 @@
 
 #include "Display.h"
 #include "DisplayScaleSettings.h"
-#ifdef ANTCOLONYSIM_SDL_SHARED_VULKAN
 #include "VulkanPresenter.h"
 #include "VulkanSurface.h"
-#endif
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -54,7 +52,6 @@ constexpr char launcher[] = "antcolonysim";
 struct Options {
     fs::path data, savedGame, settingsDirectory;
     std::optional<std::uint16_t> seed;
-    std::string renderer;
     bool offline{}, smoke{};
 };
 
@@ -71,7 +68,10 @@ Options parseOptions(int argc, char** argv) {
         else if (name == "--data" && i + 1 < argc) options.data = utf8Path(argv[++i]);
         else if (name == "--load" && i + 1 < argc) options.savedGame = utf8Path(argv[++i]);
         else if (name == "--settings-dir" && i + 1 < argc) options.settingsDirectory = utf8Path(argv[++i]);
-        else if (name == "--renderer" && i + 1 < argc) options.renderer = argv[++i];
+        else if (name == "--renderer" && i + 1 < argc) {
+            if (std::string_view(argv[++i]) != "vulkan")
+                throw std::invalid_argument("AntColonySim requires hardware Vulkan rendering.");
+        }
         else if (name == "--seed" && i + 1 < argc) {
             const std::string_view text(argv[++i]);
             unsigned seed{};
@@ -82,7 +82,7 @@ Options parseOptions(int argc, char** argv) {
         } else {
             throw std::invalid_argument(std::string("Usage: ") + launcher +
                                         " [--data directory] [--load save.ant] [--seed number]"
-                                        " [--settings-dir directory] [--renderer name] [--offline-audio]");
+                                        " [--settings-dir directory] [--offline-audio]");
         }
     }
     return options;
@@ -257,11 +257,7 @@ public:
           volume_(settings_.loadVolumePercent()), desktop_(resources_, volume_),
           pixels_(static_cast<std::size_t>(Opening::width) * Opening::height) {
         desktop_.setDisplayScalePercent(options.smoke && options.settingsDirectory.empty() ? 0 : displaySettings_.load());
-        auto flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-#ifdef ANTCOLONYSIM_SDL_SHARED_VULKAN
-        const bool sharedVulkan = options.renderer == "vulkan";
-        if (sharedVulkan) flags |= SDL_WINDOW_VULKAN;
-#endif
+        const auto flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_VULKAN;
         window_.reset(SDL_CreateWindow("AntColonySim", Opening::width, Opening::height, flags));
         sdl(static_cast<bool>(window_), "Create SDL game window");
         if (persistDisplay()) {
@@ -284,20 +280,8 @@ public:
             windowIcons_->apply(hwnd);
         }
 #endif
-#ifdef ANTCOLONYSIM_SDL_SHARED_VULKAN
-        if (sharedVulkan) {
-            vulkan_.emplace(makeSdlVulkanSurface(window_.get()));
-            if (options.smoke) std::cout << "Shared Vulkan presenter: " << vulkan_->deviceName() << '\n';
-        } else
-#endif
-        {
-            renderer_.reset(SDL_CreateRenderer(window_.get(), options.renderer.empty() ? nullptr : options.renderer.c_str()));
-            sdl(static_cast<bool>(renderer_), "Create SDL frame renderer");
-            const auto* name = SDL_GetRendererName(renderer_.get());
-            if (!options.renderer.empty() && (!name || std::string_view(name) != options.renderer))
-                throw std::runtime_error("SDL did not activate the requested renderer.");
-            if (options.smoke && name) std::cout << "SDL renderer: " << name << '\n';
-        }
+        vulkan_.emplace(makeSdlVulkanSurface(window_.get()));
+        if (options.smoke) std::cout << "Vulkan device: " << vulkan_->deviceName() << '\n';
         if (!options.smoke) sdl(SDL_ShowWindow(window_.get()), "Show SDL window");
         audio_.player().setVolumePercent(volume_);
         if (resources_.hasSoundArchive() && !options.offline && !SDL_InitSubSystem(SDL_INIT_AUDIO))
@@ -328,21 +312,15 @@ public:
             update(std::min(elapsed, 250ms));
             draw();
             if (options_.smoke && ++smokeFrames >= 4) {
-                bool pendingFrame = false;
-#ifdef ANTCOLONYSIM_SDL_SHARED_VULKAN
-                pendingFrame = vulkan_ && (vulkanFrames_ == 0 ||
-                    (vulkan_->supportsIndexedComposite() && indexedFrames_ == 0));
-#endif
+                const bool pendingFrame = vulkanFrames_ == 0 || indexedFrames_ == 0;
                 if (pendingFrame && smokeFrames < 250) {
                     SDL_Delay(8);
                     continue;
                 }
                 if (pendingFrame || !session_ || session_->turns() == 0 || audio_.player().deviceOpenAttempts() != 0)
                     throw std::runtime_error("SDL smoke did not advance the session silently.");
-#ifdef ANTCOLONYSIM_SDL_SHARED_VULKAN
-                if (vulkan_) std::cout << "Shared Vulkan frames: " << vulkanFrames_
+                std::cout << "Shared Vulkan frames: " << vulkanFrames_
                                        << ", indexed: " << indexedFrames_ << '\n';
-#endif
                 std::cout << "SDL logical frame " << lastLayout_.width << 'x' << lastLayout_.height
                           << ", presented " << lastLayout_.target.width << 'x' << lastLayout_.target.height << '\n';
                 break;
@@ -364,16 +342,11 @@ private:
     unsigned volume_;
     GameDesktop desktop_;
     std::vector<std::uint32_t> pixels_;
-    NearestDisplayBuffer nearestPixels_;
     DisplayLayout lastLayout_{};
-    bool softwareReadback_{};
 #ifdef _WIN32
     std::optional<win32::WindowIcons> windowIcons_;
 #endif
     std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window_{nullptr, SDL_DestroyWindow};
-    std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> renderer_{nullptr, SDL_DestroyRenderer};
-    std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> texture_{nullptr, SDL_DestroyTexture};
-    int textureWidth_{}, textureHeight_{};
     WindowedExtent windowedSize_{Opening::width, Opening::height, 100};
     std::pair<int, int> lastWindowedPoints_{};
     std::optional<std::pair<int, int>> pendingWindowedPoints_;
@@ -381,10 +354,8 @@ private:
     double windowedDensity_{};
     int windowedScale_{};
     bool normalWindow_{};
-#ifdef ANTCOLONYSIM_SDL_SHARED_VULKAN
     std::optional<VulkanPresenter> vulkan_;
     std::uint64_t vulkanFrames_{}, indexedFrames_{};
-#endif
     std::unique_ptr<QuickGame> session_;
     std::shared_ptr<DialogResult> dialog_;
     ImportProcess importer_{nullptr, SDL_DestroyProcess};
@@ -679,9 +650,7 @@ private:
                 break;
             case DesktopAction::DisplayScale:
                 if (persistDisplay()) static_cast<void>(displaySettings_.save(static_cast<int>(event->value)));
-#ifdef ANTCOLONYSIM_SDL_SHARED_VULKAN
-                if (vulkan_) vulkan_->invalidate();
-#endif
+                vulkan_->invalidate();
                 break;
             case DesktopAction::NewGame: leave(); break;
             case DesktopAction::Quit: running_ = false; break;
@@ -784,11 +753,9 @@ private:
         }
         if (event.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN || event.type == SDL_EVENT_WINDOW_RESTORED)
             normalWindow_ = false;
-#ifdef ANTCOLONYSIM_SDL_SHARED_VULKAN
-        if (vulkan_ && (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
-                        event.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED))
+        if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+                        event.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED)
             vulkan_->invalidate();
-#endif
         if (dialog_) return;
         switch (event.type) {
         case SDL_EVENT_KEY_DOWN: key(event.key); break;
@@ -858,70 +825,18 @@ private:
             (flags & SDL_WINDOW_MINIMIZED) != 0) return;
         const auto frame = layout(width, height);
         lastLayout_ = frame;
-#ifdef ANTCOLONYSIM_SDL_SHARED_VULKAN
-        if (vulkan_) {
-            const auto report = vulkan_->takePresentation();
-            vulkanFrames_ += report.frames;
-            indexedFrames_ += report.indexed;
-            if (!report.error.empty()) throw std::runtime_error(report.error);
-            const bool maximized = (flags & SDL_WINDOW_MAXIMIZED) != 0;
-            if (session_ && vulkan_->supportsIndexedComposite()) {
-                vulkan_->submit(desktop_.snapshot(*session_), frame.target, maximized, fullscreen_);
-            } else {
-                renderPixels(frame);
-                vulkan_->submit(pixels_, frame.width, frame.height, frame.target, maximized, fullscreen_);
-            }
-            return;
-        }
-#endif
-        renderPixels(frame);
-        const auto raster = nearestPixels_.raster(pixels_, frame);
-        if (textureWidth_ != raster.width || textureHeight_ != raster.height) {
-            texture_.reset(SDL_CreateTexture(renderer_.get(), SDL_PIXELFORMAT_XRGB8888,
-                                             SDL_TEXTUREACCESS_STREAMING, raster.width, raster.height));
-            sdl(static_cast<bool>(texture_), "Create SDL game texture");
-            sdl(SDL_SetTextureScaleMode(texture_.get(), SDL_SCALEMODE_NEAREST), "Set nearest-neighbor filtering");
-            textureWidth_ = raster.width;
-            textureHeight_ = raster.height;
-        }
-        sdl(SDL_UpdateTexture(texture_.get(), nullptr, raster.pixels.data(), raster.width * 4), "Update game frame");
-        sdl(SDL_SetRenderDrawColor(renderer_.get(), 0, 0, 0, 255), "Set letterbox color");
-        sdl(SDL_RenderClear(renderer_.get()), "Clear game frame");
-        const auto &target = frame.target;
-        const SDL_FRect rect{static_cast<float>(target.left), static_cast<float>(target.top),
-                             static_cast<float>(target.width), static_cast<float>(target.height)};
-        sdl(SDL_RenderTexture(renderer_.get(), texture_.get(), nullptr, &rect), "Draw game frame");
-        if (options_.smoke && !softwareReadback_) {
-            const SDL_Rect region{target.left, target.top, target.width, target.height};
-            using Surface = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>;
-            const Surface readback(SDL_RenderReadPixels(renderer_.get(), &region), SDL_DestroySurface);
-            sdl(static_cast<bool>(readback), "Read back SDL presentation");
-            const Surface rgb(SDL_ConvertSurface(readback.get(), SDL_PIXELFORMAT_XRGB8888), SDL_DestroySurface);
-            sdl(static_cast<bool>(rgb), "Convert SDL presentation readback");
-            if (rgb->w != target.width || rgb->h != target.height)
-                throw std::runtime_error("SDL presentation readback has incorrect dimensions.");
-            const auto *bytes = static_cast<const std::uint8_t *>(rgb->pixels);
-            for (int y = 0; y < target.height; ++y) {
-                const auto *row = reinterpret_cast<const std::uint32_t *>(bytes + y * rgb->pitch);
-                const auto sourceY = static_cast<std::size_t>(FramePlacement::sample(y, raster.height, target.height));
-                for (int x = 0; x < target.width; ++x) {
-                    const auto sourceX = FramePlacement::sample(x, raster.width, target.width);
-                    if (((row[x] ^ raster.pixels[sourceY * raster.width + sourceX]) & 0xffffffU) != 0)
-                        throw std::runtime_error("SDL presentation readback did not match the intended texels.");
-                }
-            }
-            softwareReadback_ = true;
-            std::cout << "SDL raster texels match the display layout.\n";
-        }
-        sdl(SDL_RenderPresent(renderer_.get()), "Present game frame");
-    }
-
-    void renderPixels(DisplayLayout frame) {
-        pixels_.resize(static_cast<std::size_t>(frame.width) * frame.height);
-        if (session_) desktop_.render(*session_, pixels_);
-        else {
+        const auto report = vulkan_->takePresentation();
+        if (!report.error.empty()) throw std::runtime_error(report.error);
+        vulkanFrames_ += report.frames;
+        indexedFrames_ += report.indexed;
+        const bool maximized = (flags & SDL_WINDOW_MAXIMIZED) != 0;
+        if (session_) {
+            vulkan_->submit(desktop_.snapshot(*session_), frame.target, maximized, fullscreen_);
+        } else {
+            pixels_.resize(static_cast<std::size_t>(frame.width) * frame.height);
             opening_.render(pixels_);
             if (opening_.scene() != OpeningScene::Logo) desktop_.renderOpening(pixels_);
+            vulkan_->submit(pixels_, frame.width, frame.height, frame.target, maximized, fullscreen_);
         }
     }
 };
@@ -929,8 +844,10 @@ private:
 } // namespace
 
 int main(int argc, char** argv) {
+    bool interactive = true;
     try {
         auto options = parseOptions(argc, argv);
+        interactive = !options.smoke && !options.offline;
         sdl(SDL_SetAppMetadata("AntColonySim", nullptr, "org.antcolonysim.engine"),
             "Set SDL application identity");
         sdl(SDL_Init(SDL_INIT_VIDEO), "Initialize SDL video");
@@ -948,6 +865,8 @@ int main(int argc, char** argv) {
         return app.run();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
+        if (interactive)
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "AntColonySim", error.what(), nullptr);
         return 1;
     }
 }

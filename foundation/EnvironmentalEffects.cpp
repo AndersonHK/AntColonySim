@@ -48,7 +48,7 @@ bool ColonySimulation::wetSurfaceCell(GridPoint at, unsigned homeLoss) noexcept 
     return true;
 }
 
-int ColonySimulation::alarmScent(GridPoint at) const noexcept {
+SurfaceScentField::Concentration ColonySimulation::alarmScent(GridPoint at) const noexcept {
     return alarmScent_.sample(at);
 }
 

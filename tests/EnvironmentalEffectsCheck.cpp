@@ -1,4 +1,5 @@
 #include "ColonySimulation.h"
+#include "DosSimSave.h"
 
 #include <limits>
 #include <stdexcept>
@@ -27,15 +28,42 @@ void checkRain() {
             "Rain accepted a point outside the surface");
     require(colony.wetSurfaceCell(sameCell), "Rain rejected a playable surface point");
     for (const auto side : {Side::Black, Side::Red}) {
-        require(colony.scent(side, false, target.x, target.y) == 76 &&
+        require(colony.scent(side, false, target.x, target.y) == 152 &&
                     colony.scent(side, true, target.x, target.y) == 0 &&
-                    colony.scent(side, true, adjacentCell.x, adjacentCell.y) == 96,
+                    colony.scent(side, true, adjacentCell.x, adjacentCell.y) == 192,
                 "Rain did not wash the intended half-resolution scent cell");
     }
-    require(colony.alarmScent(target) == 0 && colony.alarmScent(adjacentCell) == 96 &&
+    require(colony.alarmScent(target) == 0 && colony.alarmScent(adjacentCell) == 192 &&
                 colony.wetSurfaceCell(target, std::numeric_limits<unsigned>::max()) &&
                 colony.scent(Side::Black, false, target.x, target.y) == 0,
             "Rain did not clear alarm scent or saturate home scent at zero");
+}
+
+void checkNativeScentReadout() {
+    SurfaceWorld world(seed);
+    Nest nest(world, Nest::Start{0, 0, false});
+    ColonySimulation colony(world, nest, {}, GameMode::Experimental);
+    constexpr GridPoint target{20, 20}, neighbor{22, 20};
+    const auto scentOffset = [](GridPoint at) {
+        const auto cell = SurfaceScentField::cellOf(at);
+        return static_cast<std::size_t>(cell.x * SurfaceScentField::height + cell.y);
+    };
+    DosSimSave save;
+    save.set("PherMapBN", 255, scentOffset(target));
+    colony.readDos(save);
+    require(colony.scent(Side::Black, false, target.x, target.y) == 511,
+            "A saturated DOS byte did not restore native full scale at runtime");
+
+    for (int pulse = 0; pulse < 3; ++pulse)
+        colony.depositAlarm(target);
+    require(colony.alarmScent(target) == 300, "Alarm release did not add its native dose");
+    for (int turn = 0; turn < 32; ++turn)
+        colony.step();
+    require(colony.scent(Side::Black, false, target.x, target.y) == 509 && colony.alarmScent(neighbor) == 37,
+            "The runtime scent readouts lost odd levels after evaporation or diffusion");
+    colony.writeDos(save);
+    require(save.get("PherMapBN", scentOffset(target)) == 254 && save.get("PherMapA", scentOffset(neighbor)) == 18,
+            "The DOS boundary did not encode the native odd levels in their compatible byte bins");
 }
 
 void checkFlood() {
@@ -139,6 +167,7 @@ void checkSurfaceImpacts() {
 
 void checkEnvironmentalEffects() {
     checkRain();
+    checkNativeScentReadout();
     checkFlood();
     checkSurfaceImpacts();
 }

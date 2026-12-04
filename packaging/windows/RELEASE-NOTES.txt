@@ -1,4 +1,24 @@
-AntColonySim 0.1.6 — Windows x64 playtest
+AntColonySim 0.1.7 — Windows x64 playtest
+
+Resident queens move to reach food or open a legal egg-laying site.
+Each successful step spends 1/4 of a reserve point and takes its own
+turn. A ready egg waits until the queen is stationary on a later turn.
+A food pile and one egg can occupy the same tile. Queens can lay and
+nurses can set down brood there without consuming the food.
+
+Nurses prioritize the queen's next laying tile and can move a freshly
+laid egg into available nursery space. Older DOS saves can still load
+brood stacks and nurses can redistribute them.
+
+Surface scent has 512 internal strength levels. When several bearings
+share the strongest scent, each bearing has an equal chance of being
+chosen. DOS .ANT files keep their original 256 scent values on disk.
+
+Interactive play requires a Vulkan-capable GPU and driver. The HUD
+receives full-precision reserve and scent values, and the shaders
+scale them into meters, history plots and scent colors.
+
+Features introduced in 0.1.6
 
 Ants spend 1/128 of a reserve point per turn and 1/4 of a point per
 successful step. Both costs are 50% of the 0.1.4 rates. Resident queens

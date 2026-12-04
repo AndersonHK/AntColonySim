@@ -1,6 +1,7 @@
 #pragma once
 
-#include "DistanceField.h"
+#include "GameRandom.h"
+#include "SurfaceScentField.h"
 
 #include <array>
 #include <optional>
@@ -9,8 +10,8 @@
 namespace antcolonysim {
 
 struct ScentSample {
-    unsigned current{};
-    std::array<unsigned, clockwiseDirections.size()> neighbors{};
+    SurfaceScentField::Concentration current{};
+    std::array<SurfaceScentField::Concentration, clockwiseDirections.size()> neighbors{};
 };
 
 // Indexed by current heading, then by desired bearing. Each entry gives
@@ -18,15 +19,13 @@ struct ScentSample {
 using ScentTurnTable =
     std::array<std::array<GridDirection, clockwiseDirections.size()>, clockwiseDirections.size()>;
 
-// Positive neighbors are ranked clockwise from North for equal strengths.
+// Equally strong positive neighbors share one seeded choice.
 // A strictly higher current cell asks the caller to re-evaluate. With no
 // positive neighbor, the caller-supplied search direction is used.
 [[nodiscard]] std::optional<GridDirection> forageDirection(GridDirection heading,
                                                            const ScentSample &sample,
                                                            GridDirection randomDirection,
-                                                           const ScentTurnTable &turns) noexcept;
-
-class SurfaceScentField;
+                                                           const ScentTurnTable &turns, GameRandom &random) noexcept;
 
 // Look for a legal step into a weaker home-scent tile when food scent is absent.
 // A null result retains the caller's ordinary wander.
@@ -39,6 +38,7 @@ exploreDirection(GridPoint at, const SurfaceScentField &home, const ScentSample 
 // there is no useful scent to follow, including at a local maximum.
 [[nodiscard]] std::optional<GridDirection>
 homeDirection(GridDirection heading, const ScentSample &sample, GridDirection randomDirection,
-              const ScentTurnTable &turns, std::optional<GridDirection> homeBearing = {}) noexcept;
+              const ScentTurnTable &turns, GameRandom &random,
+              std::optional<GridDirection> homeBearing = {}) noexcept;
 
 } // namespace antcolonysim

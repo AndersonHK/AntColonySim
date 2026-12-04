@@ -14,6 +14,7 @@ struct YellowPose;
 struct LocalWorldCell {
     std::uint8_t ground{};
     std::optional<TileSprite> sprite;
+    std::optional<SurfaceScentField::Concentration> scent;
 };
 
 struct LocalSpiderPose {

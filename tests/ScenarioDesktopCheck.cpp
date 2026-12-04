@@ -1,4 +1,5 @@
 #include "GameDesktop.h"
+#include "IndexedFrameOracle.h"
 #include "GameAudio.h"
 #include "FoundingSiteFixture.h"
 #include "GuiResources.h"
@@ -142,14 +143,14 @@ void checkDesktopTutorial(const Resources &resources, GameDesktop &desktop, Open
                           const std::filesystem::path &path) {
     auto game = choose(resources, desktop, opening, 6, OpeningChoice::Tutorial, GameMode::Tutorial);
     Frame welcome(QuickGame::width * QuickGame::height), next(welcome.size());
-    desktop.render(*game, welcome);
+    antcolonysim::test::renderDesktop(desktop, *game, welcome);
     require(game->mode() == GameMode::Tutorial &&
                 game->tutorial().lesson() == TutorialLesson::Welcome,
             "The Tutorial desktop started beyond the welcome lesson");
     require(desktop.key(*game, 13), "Tutorial desktop did not handle the acknowledgment key");
     require(game->tutorial().lesson() == TutorialLesson::Dig,
             "Tutorial acknowledgment did not advance the lesson");
-    desktop.render(*game, next);
+    antcolonysim::test::renderDesktop(desktop, *game, next);
     require(welcome != next, "Tutorial did not redraw guidance after acknowledgment");
     const auto player = game->yellow();
     clickWorld(desktop, *game, {player.x, player.y + 2}, true);
@@ -303,11 +304,11 @@ void chooseFounderDig(const Resources &resources, GameDesktop &desktop, QuickGam
     const auto picture = resources.picture(4502);
     Frame frame(QuickGame::width * QuickGame::height);
     desktop.advancePresentation(329ms);
-    desktop.render(game, frame);
+    antcolonysim::test::renderDesktop(desktop, game, frame);
     require(!matchesPicture(resources, frame, picture, point),
             "A short primary press opened the founder menu before six DOS ticks");
     desktop.advancePresentation(1ms);
-    desktop.render(game, frame);
+    antcolonysim::test::renderDesktop(desktop, game, frame);
     require(matchesPicture(resources, frame, picture, point),
             "The founder menu did not draw its installed Dig Hole, Start Brood and Help artwork");
     const auto dig = center(objects.at(2).rect);
@@ -329,7 +330,7 @@ void checkDesktopFounderHandoff(const Resources &resources, const std::filesyste
             start.get("MeNestStarted") == 0 && !game->simulation().census(Side::Black).queenAlive,
         "Full Game did not begin with a controllable winged founder and no resident black queen");
     Frame frame(QuickGame::width * QuickGame::height);
-    desktop.render(*game, frame);
+    antcolonysim::test::renderDesktop(desktop, *game, frame);
     requireFullOpeningLayout(resources, desktop, frame);
     const auto startup = desktop.snapshot(*game);
     const GridPoint initialAt{initial.x, initial.y};
@@ -347,7 +348,7 @@ void checkDesktopFounderHandoff(const Resources &resources, const std::filesyste
     const int workerDirection = founder.direction ^ 4;
     const auto opposite = clockwiseDirections[static_cast<std::size_t>(workerDirection)];
     const auto birth = gridNeighbor(gridNeighbor(oldHead, opposite), opposite);
-    desktop.render(*game, frame);
+    antcolonysim::test::renderDesktop(desktop, *game, frame);
     require(game->toDos().get("MeType") == 0x40 &&
                 visibleTile(frame, desktop, *game, oldHead) ==
                     originalSprite(tiles, *game, oldHead,
@@ -391,7 +392,7 @@ void checkDesktopFounderHandoff(const Resources &resources, const std::filesyste
         !game->foundingQueen() && game->simulation().census(Side::Black).queenAlive &&
             game->simulation().queen(Side::Black) == oldHead && worker.underground &&
             GridPoint{worker.x, worker.y} == birth && worker.direction == workerDirection &&
-            game->yellowHealth() == 100 && savedBirth.get("MeType") == 0x10 &&
+            game->yellowHealth() == Nourishment::maximumReserve && savedBirth.get("MeType") == 0x10 &&
             savedBirth.get("MeNestStarted") == 1,
         "Start Brood did not keep the established queen and hand control to its separate worker");
 
@@ -401,7 +402,7 @@ void checkDesktopFounderHandoff(const Resources &resources, const std::filesyste
     int eggStage = 0;
     bool showedBirth = false;
     for (int t = 0; t < 120 && !showedBirth; ++t) {
-        desktop.render(*game, frame);
+        antcolonysim::test::renderDesktop(desktop, *game, frame);
         showedBirth = matchesPicture(resources, frame, dialog, origin);
         if (!showedBirth) {
             const auto sprite = visibleTile(frame, desktop, *game, birth);
@@ -427,10 +428,10 @@ void checkDesktopFounderHandoff(const Resources &resources, const std::filesyste
         eggStage == 7 && showedBirth,
         "First worker birth did not render all seven original egg stages and the birth picture");
     Frame retained(frame.size());
-    composeIndexedFrame(startup.view(), retained);
+    antcolonysim::test::composeFrame(startup.view(), retained);
     requireFullOpeningLayout(resources, desktop, retained);
     require(desktop.key(*game, 13), "The first worker birth picture could not be dismissed");
-    desktop.render(*game, frame);
+    antcolonysim::test::renderDesktop(desktop, *game, frame);
     require(visibleTile(frame, desktop, *game, birth) ==
                 originalSprite(tiles, *game, birth,
                                TileSprite{static_cast<std::uint8_t>(0x10 + worker.direction),
@@ -444,7 +445,7 @@ void checkDesktopFounderHandoff(const Resources &resources, const std::filesyste
             "The worker could not move under desktop control after the birth sequence");
 
     const auto restored = roundTrip(resources, desktop, *game, path);
-    desktop.render(*restored, frame);
+    antcolonysim::test::renderDesktop(desktop, *restored, frame);
     require(
         restored->toDos().get("MeType") == 0x10 && restored->yellow().y == step.y &&
             restored->simulation().queen(Side::Black) == oldHead,
@@ -474,12 +475,12 @@ void checkYardViews(const Resources &resources) {
     openYard(desktop, game);
     const auto layout = ui::readWindow(resources, 25);
     Frame previous(QuickGame::width * QuickGame::height), current(previous.size());
-    desktop.render(game, previous);
+    antcolonysim::test::renderDesktop(desktop, game, previous);
     constexpr std::array controls{std::pair{8, 1}, std::pair{9, 2}, std::pair{10, 3}, std::pair{8, 0}};
     for (const auto [control, mode] : controls) {
         const auto at = center(layout.at(control).rect);
         click(desktop, game, at.x, at.y);
-        desktop.render(game, current);
+        antcolonysim::test::renderDesktop(desktop, game, current);
         require(desktop.visibleYardMode() == mode && current != previous,
                 "A Yard view hotspot did not update the selected view and artwork");
 
@@ -501,7 +502,7 @@ void selectStrategicPatch(const Resources &resources, GameDesktop &desktop, Quic
     click(desktop, game, 112, 55);
     require(desktop.visibleYardMode() == 2, "View > Strategic did not open the strategic yard");
     Frame frame(QuickGame::width * QuickGame::height);
-    desktop.render(game, frame);
+    antcolonysim::test::renderDesktop(desktop, game, frame);
     const auto view = ui::readWindow(resources, 25).at(2).rect;
     const GridPoint origin{view.left(), view.top()};
     const auto offset = yardPatchOffset(origin, target);
@@ -531,7 +532,7 @@ void requireSeededRocks(QuickGame &game, std::uint16_t worldSeed) {
 void requireYardPrompt(const Resources &resources, GameDesktop &desktop, QuickGame &game,
                        ui::Rect box, std::string_view message) {
     Frame frame(static_cast<std::size_t>(desktop.width()) * desktop.height());
-    desktop.render(game, frame);
+    antcolonysim::test::renderDesktop(desktop, game, frame);
     const ui::BitmapFont font(resources.fontFile(3));
     ui::Canvas textMask(0, desktop.width(), desktop.height());
     const int x =
@@ -568,7 +569,7 @@ void checkYardMatingControls(const Resources &resources) {
     const auto palette = resources.palette();
     const auto requireBevel = [&](QuickGame &session, ui::Rect button, bool pressed) {
         Frame picture(static_cast<std::size_t>(desktop.width()) * desktop.height());
-        desktop.render(session, picture);
+        antcolonysim::test::renderDesktop(desktop, session, picture);
         const int x = center(button).x;
         const auto pixel = [&](int row) { return picture[static_cast<std::size_t>(row) * desktop.width() + x]; };
         require(pixel(button.top()) == palette[pressed ? 15 : 0] &&
@@ -1006,7 +1007,7 @@ void checkGroundArtwork(GameDesktop &desktop, QuickGame &game, const Tiles &bank
                         GridPoint centerAt, std::initializer_list<GroundTile> expectedTiles) {
     game.centerAt(centerAt.x, centerAt.y);
     Frame frame(QuickGame::width * QuickGame::height);
-    desktop.render(game, frame);
+    antcolonysim::test::renderDesktop(desktop, game, frame);
     for (const auto &[at, tile] : expectedTiles) {
         require(game.groundAt(at.x, at.y) == tile && game.lifeAt(at.x, at.y) == 0,
                 "A room fixture did not expose its source-layout ground tile");

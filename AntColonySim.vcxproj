@@ -42,17 +42,18 @@
     <None Include="branding\engine.ico" />
     <ClInclude Include="native\IndexedCompositeFrame.h" />
     <None Include="native\IndexedComposite.comp" />
+    <None Include="native\IndexedPixels.glsl" />
     <None Include="native\IndexedDepth.vert" />
     <None Include="native\IndexedDepth.frag" />
     <ClInclude Include="native\Display.h" />
     <ProjectReference Include="AntColonySimCore.vcxproj"><Project>{4E2C0C41-AC3B-4613-AD88-16458084CF06}</Project></ProjectReference>
   </ItemGroup>
-  <Target Name="CompileCompositeShader" BeforeTargets="ClCompile" Inputs="native\IndexedComposite.comp" Outputs="$(IntDir)IndexedCompositeSpirv.inc">
+  <Target Name="CompileCompositeShader" BeforeTargets="ClCompile" Inputs="native\IndexedPixels.glsl;native\IndexedComposite.comp" Outputs="$(IntDir)IndexedCompositeSpirv.inc">
     <MakeDir Directories="$(IntDir)" />
     <Exec Command="&quot;$(VULKAN_SDK)\Bin\glslc.exe&quot; --target-env=vulkan1.0 -Os -mfmt=c -o &quot;$(IntDir)IndexedCompositeSpirv.inc&quot; &quot;$(MSBuildProjectDirectory)\native\IndexedComposite.comp&quot;" />
   </Target>
   <Target Name="CompileDepthShaders" BeforeTargets="ClCompile"
-          Inputs="native\IndexedDepth.vert;native\IndexedDepth.frag"
+          Inputs="native\IndexedPixels.glsl;native\IndexedDepth.vert;native\IndexedDepth.frag"
           Outputs="$(IntDir)IndexedDepthVertexSpirv.inc;$(IntDir)IndexedDepthFragmentSpirv.inc">
     <MakeDir Directories="$(IntDir)" />
     <Exec Command="&quot;$(VULKAN_SDK)\Bin\glslc.exe&quot; --target-env=vulkan1.0 -Os -mfmt=c -o &quot;$(IntDir)IndexedDepthVertexSpirv.inc&quot; &quot;$(MSBuildProjectDirectory)\native\IndexedDepth.vert&quot;" />

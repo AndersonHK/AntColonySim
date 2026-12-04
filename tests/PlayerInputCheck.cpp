@@ -141,14 +141,16 @@ void checkHungrySurfaceFood(const Resources &resources) {
         player.click(at, false, Side::Black);
         require(player.reaches(at, false, Side::Black), "Could not walk the seeded surface route");
     }
-    require(game.yellowHealth() < Nourishment::hungerThreshold && !game.yellow().carryingFood,
+    require(game.yellowHealth() < Nourishment::hungerThreshold * Nourishment::unitsPerPoint &&
+                !game.yellow().carryingFood,
             "The surface route did not leave the ant hungry and empty-handed");
-    const auto spent = Nourishment::basalRawPerTurn * game.turns() + Nourishment::movementRawPerStep * player.successfulSteps;
-    require(spent < Nourishment::maximumRaw, "The recorded walk should leave a positive reserve");
-    const auto expected = Nourishment::wholePoints(Nourishment::maximumRaw - static_cast<unsigned>(spent));
+    const auto spent = Nourishment::basalCostPerTurn * game.turns() + Nourishment::movementCostPerStep * player.successfulSteps;
+    require(spent < Nourishment::maximumReserve, "The recorded walk should leave a positive reserve");
+    const unsigned expectedReserve = Nourishment::maximumReserve - static_cast<unsigned>(spent);
+    const auto expectedDOS = encodeDOSHealth(expectedReserve);
     const auto worn = game.toDos();
-    require(game.yellowHealth() == expected && worn.get("MeHealth") == static_cast<int>(expected) &&
-                QuickGame::fromDos(resources, worn)->yellowHealth() == expected,
+    require(game.yellowHealth() == expectedReserve && worn.get("MeHealth") == expectedDOS &&
+                QuickGame::fromDos(resources, worn)->yellowHealth() == decodeDOSHealth(expectedDOS),
             "The player route did not apply both movement and turn costs through the DOS health boundary");
 
     constexpr GridPoint pile{59, 43};
@@ -156,7 +158,7 @@ void checkHungrySurfaceFood(const Resources &resources) {
     require(pieces >= 2, "The surface fixture did not have two pieces on the selected tile");
     player.click(pile, false, Side::Black, true);
     player.waitForFoodHandling(160);
-    require(game.yellowHealth() == Nourishment::maximumHealth && !game.yellow().carryingFood &&
+    require(game.yellowHealth() == Nourishment::maximumReserve && !game.yellow().carryingFood &&
                 foodUnits(game.groundAt(pile.x, pile.y), 0x48) == pieces - 1,
             "The hungry ant did not consume exactly one piece from the surface pile");
     const auto mealTurn = game.turns();
@@ -202,7 +204,7 @@ void checkNestMealAccounting(const Resources &resources, Side side) {
     };
     act();
     const auto afterMeal = game->simulation().census(side);
-    require(game->yellowHealth() == Nourishment::maximumHealth && !game->yellow().carryingFood &&
+    require(game->yellowHealth() == Nourishment::maximumReserve && !game->yellow().carryingFood &&
                 afterMeal.food == before.food - 1 && afterMeal.eaten == before.eaten + 1 &&
                 game->simulation().census(other).eaten == otherMeals,
             "A yellow ant's physical meal did not credit only the nest that supplied it");

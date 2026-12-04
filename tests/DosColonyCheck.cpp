@@ -78,7 +78,7 @@ void checkWorkerStarvation() {
 
     // The first empty tick counts toward the 100-tick grace period.
     constexpr unsigned turnsUntilEmpty =
-        (Nourishment::maximumRaw + Nourishment::basalRawPerTurn - 1) / Nourishment::basalRawPerTurn;
+        (Nourishment::maximumReserve + Nourishment::basalCostPerTurn - 1) / Nourishment::basalCostPerTurn;
     constexpr unsigned deadline = turnsUntilEmpty + 99;
     for (unsigned tick = 1; tick < deadline; ++tick)
         colony.step();
@@ -142,7 +142,7 @@ void verifyLife(const World &world) {
     require(world.surface.life(30, 20) == 4 && world.surface.life(50, 20) == 0x62 &&
                 world.surface.life(49, 20) == 0x6a,
             "Unmanaged surface life did not restore as visible legacy records");
-    require(world.colony.scent(Side::Black, false, 12, 8) == 207 &&
+    require(world.colony.scent(Side::Black, false, 12, 8) == 414 &&
                 world.colony.automaticNursing() &&
                 world.colony.allocation(false) == ColonySimulation::Weights{100, 0, 0},
             "DOS colony controls or column-major scent layout were misread");
@@ -296,6 +296,12 @@ void checkDosColony() {
     save.set("HealthR", 76);
     save.set("ModeAuto", 1);
     save.set("modeLevels", 0xffff, 0);
+    constexpr std::array fields{"PherMapA", "PherMapBN", "PherMapBT", "PherMapRN", "PherMapRT"};
+    for (std::size_t channel = 0; channel < fields.size(); ++channel) {
+        auto raw = save.record(fields[channel]);
+        for (std::size_t i = 0; i < raw.size(); ++i)
+            raw[i] = static_cast<std::uint8_t>((i + 37 * channel) % 256);
+    }
     save.set("PherMapBN", 207, 6 * 32 + 4);
     save.set("TotalEggsLaidB", 4);
     slot(save, "Alist", 0, {30, 20}, 4, 8);
@@ -317,6 +323,9 @@ void checkDosColony() {
     verifyLife(first);
     DosSimSave compact;
     first.colony.writeDos(compact);
+    for (const auto field : fields)
+        require(std::ranges::equal(save.record(field), compact.record(field)),
+                "A DOS pheromone channel changed bytes on load and save");
     require(compact.get("ListIndexA") == 4 && compact.get("ListIndexB") == 7,
             "Export retained dead holes or lost live entries at the capacity boundary");
 

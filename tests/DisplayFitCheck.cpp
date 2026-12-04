@@ -78,10 +78,4 @@ void checkDisplayFit() {
     if (narrow.logicalPoint(x, y))
         throw std::runtime_error("The remainder gutter in a narrow window accepted a click");
 
-    const std::array<std::uint32_t, 4> source{0, 1, 2, 3};
-    const std::array<std::uint32_t, 5> expected{0, 1, 2, 2, 3};
-    antcolonysim::NearestDisplayBuffer nearest;
-    const auto raster = nearest.raster(source, {4, 1, {0, 0, 5, 1}});
-    if (raster.width != 5 || raster.height != 1 || !std::ranges::equal(raster.pixels, expected))
-        throw std::runtime_error("Fractional software scaling disagreed with input on a texel tie");
 }

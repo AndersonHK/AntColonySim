@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Nourishment.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -26,7 +28,7 @@ struct RaidTiming {
 };
 
 struct RaidPolicy {
-    int criticalHealth, urgentHealth, recoveryHealth;
+    int criticalHealth, urgentHealth, recoveryHealth; // Whole points in the imported table.
     int emergencyDivisor, expansionMultiplier;
     int maturePopulation, matureDivisor, probePopulation;
     RaidTiming timing;
@@ -56,7 +58,7 @@ inline constexpr std::size_t raidPolicyBytes = 24;
 }
 
 struct RaidObservation {
-    int population, opponentPopulation, health, space;
+    int population, opponentPopulation, queenReserve, space;
     bool opponentLeaderAlive, leaderAlive;
     int activeTurns;
 };
@@ -92,9 +94,12 @@ template<class Draw>
 template<class Draw>
 [[nodiscard]] RaidDecision assessRaid(const RaidObservation &state,
                                       const std::optional<RaidPolicy> &profile, Draw &&draw) {
+    const auto below = [&state](int points) {
+        return state.queenReserve < points * static_cast<int>(Nourishment::unitsPerPoint);
+    };
     if (!profile) {
-        const auto upkeep = state.health < 25 ? ColonyNeed::UrgentRecovery
-                          : state.health < 60 ? ColonyNeed::Recovery
+        const auto upkeep = below(25) ? ColonyNeed::UrgentRecovery
+                          : below(60) ? ColonyNeed::Recovery
                           : state.space < state.population ? ColonyNeed::Crowding
                                                           : ColonyNeed::None;
         if (state.activeTurns > 0)
@@ -103,15 +108,15 @@ template<class Draw>
     }
 
     const auto &policy = *profile;
-    const auto health = state.health < policy.urgentHealth ? ColonyNeed::UrgentRecovery
-                      : state.health < policy.recoveryHealth ? ColonyNeed::Recovery
+    const auto health = below(policy.urgentHealth) ? ColonyNeed::UrgentRecovery
+                      : below(policy.recoveryHealth) ? ColonyNeed::Recovery
                                                            : ColonyNeed::None;
     const auto space = state.space < state.population ? ColonyNeed::Crowding
                      : state.space < std::int64_t{policy.expansionMultiplier} * state.population
                          ? ColonyNeed::Expansion : ColonyNeed::None;
     const bool hasOpponent = state.opponentPopulation > 0 && state.opponentLeaderAlive;
     return chooseRaid({health, space,
-        state.health < policy.criticalHealth && hasOpponent &&
+        below(policy.criticalHealth) && hasOpponent &&
             state.population / policy.emergencyDivisor > state.opponentPopulation,
         state.population > policy.maturePopulation && hasOpponent &&
             state.population / policy.matureDivisor > state.opponentPopulation,

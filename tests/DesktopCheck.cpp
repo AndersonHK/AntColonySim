@@ -1,5 +1,6 @@
 #include "CardViewer.h"
 #include "GameDesktop.h"
+#include "IndexedFrameOracle.h"
 #include "GuiResources.h"
 #include "InfoCard.h"
 #include "QuickGame.h"
@@ -116,7 +117,7 @@ void closeArchiveWindow(const Resources &resources, GameDesktop &desktop, QuickG
 Frame draw(GameDesktop &desktop, QuickGame &game) {
     Frame result(QuickGame::width * QuickGame::height, 0xfefefefeU);
     desktop.observe(game);
-    desktop.render(game, result);
+    antcolonysim::test::renderDesktop(desktop, game, result);
     require(std::ranges::all_of(result, [](auto pixel) { return pixel <= 0xffffffU; }),
             "Desktop did not fill the 640x480 RGB frame");
     return result;
@@ -237,7 +238,7 @@ void checkResponsiveViewport(const Resources &resources) {
     const auto snapshot = desktop.snapshot(game);
     const auto layers = snapshot.view();
     Frame pixels(layers.ui.size(), 0xfefefefeU);
-    composeIndexedFrame(layers, pixels);
+    antcolonysim::test::composeFrame(layers, pixels);
     const auto shown = static_cast<std::size_t>(top + 9) * 1440 + left + 800;
     require(layers.valid() && layers.frameWidth == 1440 && layers.frameHeight == 768 &&
                 layers.ui[shown] == layers.worldIndex && pixels[shown] == layers.world[9 * 1440 + 800] &&
@@ -289,6 +290,41 @@ void checkResponsiveViewport(const Resources &resources) {
     desktop.observe(game);
     require(desktop.viewBounds() == classic && game.viewColumns() == 22 && game.viewRows() == 20,
             "Returning to the classic desktop did not restore original Local View geometry");
+}
+
+void checkPrecisionDisplayInputs(const Resources &resources) {
+    QuickGame game(resources, testSeed);
+    GameDesktop desktop(resources, 30);
+    desktop.begin(game);
+    game.update(125ms);
+    const auto raw = game.yellowHealth();
+    require(raw % Nourishment::unitsPerPoint != 0, "HUD fixture did not consume fractional nourishment");
+    const auto snapshot = desktop.snapshot(game);
+    const auto frame = snapshot.view();
+    require(frame.display && frame.display->meters[0].level == raw &&
+                std::ranges::find(frame.displayUi, meterTag) != frame.displayUi.end(),
+            "Local View did not submit the raw player reserve for a visible meter");
+    const auto &sim = game.simulation();
+    require(frame.display->meters[1].level == sim.census(Side::Black).queenReserve &&
+                frame.display->meters[2].level == sim.census(Side::Red).queenReserve,
+            "Local View did not submit the two raw queen reserves");
+
+    require(desktop.openMenu(L'W') && desktop.key(game, 40) && desktop.key(game, 13),
+            "Could not open the overview for its raw nourishment meters");
+    const auto overview = desktop.layers(game);
+    require(overview.display->meters[3].level == sim.census(Side::Black).queenReserve &&
+                overview.display->meters[4].level == sim.census(Side::Red).queenReserve,
+            "Overview window did not submit the raw queen reserves");
+    require(snapshot.view().display->meters[0].level == raw,
+            "Repainting desktop input invalidated an owned Vulkan snapshot");
+
+    ui::Canvas canvas(1, 10, 8);
+    canvas.fillDisplay({{2, 2, 6, 6}}, static_cast<std::uint16_t>(overviewScentTag | 257), 1);
+    canvas.fill({{3, 2, 5, 5}}, 1);
+    canvas.pixel(5, 4, 1);
+    const auto samples = canvas.displayData();
+    require(samples[22] == (overviewScentTag | 257) && samples[23] == 1 && samples[45] == 1,
+            "Opaque painting did not clear obscured scent tags of matching background color");
 }
 
 void checkWindowCommands(const Resources &resources) {
@@ -603,7 +639,7 @@ void checkDisplayScaleControls(const Resources &resources) {
     desktop.observe(game);
     const auto compactFrame = [&] {
         Frame frame(static_cast<std::size_t>(desktop.width()) * desktop.height());
-        desktop.render(game, frame);
+        antcolonysim::test::renderDesktop(desktop, game, frame);
         return frame;
     };
     const auto previousSystem = compactFrame();
@@ -975,9 +1011,9 @@ class SaveFixture {
 };
 
 auto censusFields(const ColonyCensus &census) {
-    return std::tuple{census.workers,   census.soldiers, census.breeders,   census.eggs,
-                      census.food,      census.health,   census.queenAlive, census.pickedUp,
-                      census.delivered, census.eaten,    census.laid,       census.hatched};
+    return std::tuple{census.workers, census.soldiers, census.breeders, census.eggs,
+                      census.food, census.queenAlive, census.pickedUp, census.delivered,
+                      census.eaten, census.laid, census.hatched};
 }
 
 void requireSameWorld(QuickGame &first, QuickGame &second) {
@@ -994,9 +1030,11 @@ void requireSameWorld(QuickGame &first, QuickGame &second) {
         for (const auto side : sides) {
             first.showPlane(below, side);
             second.showPlane(below, side);
-            require(censusFields(first.simulation().census(side)) ==
-                        censusFields(second.simulation().census(side)),
-                    "The DOS restore changed a colony census");
+            const auto &original = first.simulation().census(side);
+            const auto &restored = second.simulation().census(side);
+            require(censusFields(original) == censusFields(restored), "The DOS restore changed a colony census");
+            require(restored.queenReserve == decodeDOSHealth(encodeDOSHealth(original.queenReserve)),
+                    "The DOS restore did not apply the queen reserve's whole-point wire projection");
             const int width = below ? Nest::width : SurfaceWorld::width;
             for (int x = 0; x < width; ++x) {
                 for (int y = 0; y < Nest::height; ++y) {
@@ -1060,6 +1098,7 @@ void checkDesktop(const antcolonysim::Resources &resources) {
     checkWindowAnchorDecoding();
     checkDefaultViewport(resources);
     checkResponsiveViewport(resources);
+    checkPrecisionDisplayInputs(resources);
     checkWindowCommands(resources);
     {
         QuickGame editor(resources, testSeed, GameMode::Experimental);

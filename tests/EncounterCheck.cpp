@@ -1,6 +1,7 @@
 #include "Tiles.h"
 #include "EditionProfile.h"
 #include "GameDesktop.h"
+#include "IndexedFrameOracle.h"
 #include "QuickGame.h"
 #include "Resources.h"
 
@@ -401,7 +402,7 @@ bool checkSharingSeed(const Resources &resources, std::uint16_t seed) {
                 "Food sharing failed to debit and credit the same amount in two bodies");
         if (!requested || after.gave)
             continue;
-        std::cout << "Encounter seed " << seed << " received " << after.amount << '/' << Nourishment::rawPerUnit
+        std::cout << "Encounter seed " << seed << " received " << after.amount << '/' << Nourishment::unitsPerPoint
                   << " conserved food points at " << turn << ".\n";
         return true;
     }
@@ -466,7 +467,7 @@ std::array<std::uint32_t, 256> playerTile(const IndexedCompositeFrame &frame,
 std::vector<std::uint32_t> desktopFrame(GameDesktop &desktop, QuickGame &game) {
     std::vector<std::uint32_t> frame(IndexedCompositeFrame::pixelCount);
     desktop.observe(game);
-    desktop.render(game, frame);
+    antcolonysim::test::renderDesktop(desktop, game, frame);
     return frame;
 }
 
@@ -586,7 +587,8 @@ void verifyCaptureAndRebirth(const Resources &resources) {
         }
         if (captureTurn && after.rebirths > before.rebirths) {
             const auto player = game.yellow();
-            require(player.underground && player.colony == Side::Black && game.yellowHealth() > 90,
+            require(player.underground && player.colony == Side::Black &&
+                        game.yellowHealth() > 90 * Nourishment::unitsPerPoint,
                     "A captured player did not return to the black nest in good health");
             show(game, CombatPlane::BlackNest);
             require(game.lifeAt(player.x, player.y) == 0xff,
@@ -614,7 +616,7 @@ void checkRaidPolicy() {
         5, 0, 9, 0, 12, 0, 40, 0,
     };
     const std::optional policy{decodeRaidPolicy(bytes)};
-    RaidObservation observation{60, 30, 80, 180, true, true, 0};
+    RaidObservation observation{60, 30, 80 * Nourishment::unitsPerPoint, 180, true, true, 0};
     std::vector<int> ranges;
     const auto draw = [&](int range) {
         ranges.push_back(range);
@@ -632,10 +634,16 @@ void checkRaidPolicy() {
             "The imported floor requirement failed to defer a raid");
 
     observation.population = 150;
-    observation.health = 40;
+    observation.queenReserve = 40 * Nourishment::unitsPerPoint;
     const auto defensive = assessRaid(observation, {}, draw);
     require(defensive.priority == ColonyNeed::Recovery && defensive.window == RaidWindow::None &&
                 ranges.empty(), "Defensive fallback opened a raid or drew RNG");
+    observation.queenReserve = 25 * Nourishment::unitsPerPoint - 1;
+    require(assessRaid(observation, {}, draw).priority == ColonyNeed::UrgentRecovery,
+            "A subpoint shortage was ignored at the raid recovery boundary");
+    ++observation.queenReserve;
+    require(assessRaid(observation, {}, draw).priority == ColonyNeed::Recovery,
+            "Equality was counted as a shortage at the raid recovery boundary");
     observation.activeTurns = 3;
     const auto resumed = assessRaid(observation, {}, draw);
     require(resumed.window == RaidWindow::Existing && resumed.turns == 2 && ranges.empty(),

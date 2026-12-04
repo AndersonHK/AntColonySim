@@ -1,5 +1,4 @@
 #include "ColonySimulation.h"
-#include "ChamberSteering.h"
 #include "LocalTables.h"
 #include "NestDepth.h"
 #include "ScentNavigation.h"
@@ -200,7 +199,7 @@ void ColonySimulation::surfaceForage(Colony &g, Side side, Worker &ant,
                 ++g.census.surfaceMeals;
             } else {
                 ant.carrying = true;
-                ant.scentStrength = 200;
+                ant.scentStrength = trailStartingCharge;
                 ++g.census.pickedUp;
             }
             move(ant, side, ant.at, false, static_cast<int>(direction));
@@ -232,8 +231,8 @@ void ColonySimulation::surfaceForage(Colony &g, Side side, Worker &ant,
         GridPoint{surface_.entranceX(targetSide == Side::Red, holeColumn), holeColumn};
     const auto homeBearing =
         home.x ? std::optional{clockwiseDirections[directionTo(ant.at, home)]} : std::nullopt;
-    auto direction = outbound ? forageDirection(heading, sample, wander, turnTable())
-                              : homeDirection(heading, sample, wander, turnTable(), homeBearing);
+    auto direction = outbound ? forageDirection(heading, sample, wander, turnTable(), rng)
+                              : homeDirection(heading, sample, wander, turnTable(), rng, homeBearing);
     if (direction && std::ranges::find(legal, *direction) == legal.end())
         direction.reset();
     if (!outbound) {
@@ -266,7 +265,7 @@ void ColonySimulation::growNest(Colony &g, Side side, Worker &ant) {
             ant.dutyTurns = 0;
             ant.nestTask = 0;
             assignWorkerJob(side, ant);
-            ant.scentStrength = 200;
+            ant.scentStrength = trailStartingCharge;
             move(ant, side, exit->first, false, static_cast<int>(exit->second));
             return;
         }
@@ -315,41 +314,31 @@ void ColonySimulation::growNest(Colony &g, Side side, Worker &ant) {
         move(ant, side, gridNeighbor(ant.at, d), true, static_cast<int>(d));
     }
 }
-void ColonySimulation::moveQueen(Colony &g, Side side, bool layingBlocked) {
+bool ColonySimulation::moveQueenForLaying(Colony &g, Side side) {
     const auto center = nest_.chamberCenter(side);
     const GridPoint target = center ? GridPoint{center->x, center->y} : g.head;
-    ChamberSteps open{};
-    for (const auto direction : clockwiseDirections) {
-        open[static_cast<std::size_t>(direction)] = queenCanStep(g, side, direction);
-    }
-    if (layingBlocked) {
-        const auto distance = [&](GridPoint at) {
-            const int dx = at.x - target.x, dy = at.y - target.y;
-            return dx * dx + dy * dy;
-        };
-        std::optional<GridDirection> best;
-        for (const auto direction : clockwiseDirections) {
-            const auto i = static_cast<std::size_t>(direction);
-            const auto newLaying = gridNeighbor(g.head, clockwiseDirections[(i + 4) % 8]);
-            if (open[i] && canLayAt(side, newLaying, g.tail) &&
-                (!best || distance(gridNeighbor(g.head, direction)) < distance(gridNeighbor(g.head, *best))))
-                best = direction;
-        }
-        if (best) {
-            stepQueen(g, side, *best);
-            return;
-        }
-        // When no immediate site is possible, make only genuine progress toward the chamber.
-        const auto towardCenter = chooseChamberStep(g.head, target, g.head.y < 3, open,
-                                                     [] { return GridDirection::North; });
-        if (towardCenter && distance(gridNeighbor(g.head, *towardCenter)) < distance(g.head))
-            stepQueen(g, side, *towardCenter);
-        return;
-    }
-    const auto drawDirection = [&] {
-        return clockwiseDirections[surface_.random().draw(static_cast<int>(open.size()))];
+    const auto distance = [&](GridPoint at) {
+        const int dx = at.x - target.x, dy = at.y - target.y;
+        return dx * dx + dy * dy;
     };
-    if (const auto heading = chooseChamberStep(g.head, target, g.head.y < 3, open, drawDirection))
-        stepQueen(g, side, *heading);
+    std::optional<GridDirection> best;
+    int bestDistance = 0;
+    for (const auto direction : clockwiseDirections) {
+        const auto opposite = clockwiseDirections[(static_cast<std::size_t>(direction) + 4) % 8];
+        const auto newLaying = gridNeighbor(g.head, opposite);
+        if (!queenCanStep(g, side, direction))
+            continue;
+        if (!canLayAt(side, newLaying, g.tail))
+            continue;
+        const int nextDistance = distance(gridNeighbor(g.head, direction));
+        if (!best || nextDistance < bestDistance) {
+            best = direction;
+            bestDistance = nextDistance;
+        }
+    }
+    if (!best)
+        return false;
+    stepQueen(g, side, *best);
+    return true;
 }
 } // namespace antcolonysim

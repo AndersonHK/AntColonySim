@@ -1,4 +1,5 @@
 #include "DosSimSave.h"
+#include "Nourishment.h"
 
 #include "../platform/SaveFiles.h"
 
@@ -11,6 +12,20 @@
 #include <system_error>
 
 namespace antcolonysim {
+
+std::uint16_t decodeDOSHealth(std::int32_t points) noexcept {
+    return static_cast<std::uint16_t>(std::clamp(points, 0, static_cast<int>(Nourishment::maximumHealth)) *
+                                      static_cast<int>(Nourishment::unitsPerPoint));
+}
+
+std::int32_t encodeDOSHealth(unsigned reserve) noexcept {
+    if (reserve == 0)
+        return 0;
+    constexpr unsigned unit = Nourishment::unitsPerPoint;
+    const auto points = reserve / unit + (reserve % unit >= unit / 2);
+    return static_cast<std::int32_t>(std::clamp(points, 1u, Nourishment::maximumHealth));
+}
+
 namespace {
 namespace fs = std::filesystem;
 

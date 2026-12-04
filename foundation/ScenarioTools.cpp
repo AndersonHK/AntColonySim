@@ -99,7 +99,8 @@ bool ColonySimulation::editScent(GridPoint at, unsigned channel, bool erase) {
     if (!valid(at, false) || channel > 4)
         return false;
     auto &grid = channel == 4 ? alarmScent_ : colonies_[channel / 2].scent[channel % 2];
-    return grid.dose(at, erase ? -64 : 96);
+    constexpr int scentAddition = 192, scentRemoval = 128;
+    return grid.dose(at, erase ? -scentRemoval : scentAddition);
 }
 
 bool ColonySimulation::breederFlightReady(Side side, unsigned swarm) const {

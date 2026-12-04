@@ -6,7 +6,7 @@
 namespace antcolonysim {
 namespace {
 
-constexpr unsigned rationRaw = Nourishment::rationUnits * Nourishment::rawPerUnit;
+constexpr unsigned rationReserve = Nourishment::rationUnits * Nourishment::unitsPerPoint;
 
 } // namespace
 
@@ -14,7 +14,7 @@ Nourishment::Nourishment(unsigned initial) {
     if (initial > maximumHealth) {
         throw std::invalid_argument("Initial nourishment exceeds capacity");
     }
-    health_ = static_cast<std::uint16_t>(initial * rawPerUnit);
+    health_ = static_cast<std::uint16_t>(initial * unitsPerPoint);
 }
 
 void Nourishment::spend(unsigned raw) noexcept {
@@ -22,11 +22,11 @@ void Nourishment::spend(unsigned raw) noexcept {
 }
 
 void Nourishment::advanceTurn() noexcept {
-    spend(basalRawPerTurn);
+    spend(basalCostPerTurn);
 }
 
 void Nourishment::successfulStep() noexcept {
-    spend(movementRawPerStep);
+    spend(movementCostPerStep);
 }
 
 bool Nourishment::takeRation() noexcept {
@@ -46,7 +46,7 @@ bool Nourishment::dropWholeRation() noexcept {
 }
 
 void Nourishment::eatMeal() noexcept {
-    health_ = maximumRaw;
+    health_ = maximumReserve;
     wholeRation_ = false;
 }
 void Nourishment::debitFood(unsigned amount) noexcept {
@@ -56,12 +56,12 @@ void Nourishment::debitFood(unsigned amount) noexcept {
     }
     const unsigned fromRation = amount - fluid_;
     wholeRation_ = false;
-    fluid_ = static_cast<std::uint16_t>(rationRaw - fromRation);
+    fluid_ = static_cast<std::uint16_t>(rationReserve - fromRation);
 }
 
 unsigned Nourishment::eatCarried(unsigned requested) noexcept {
-    const auto amount = std::min({std::min(requested, rationUnits) * rawPerUnit,
-                                  carriedRaw(), maximumRaw - health_});
+    const auto amount = std::min({std::min(requested, rationUnits) * unitsPerPoint,
+                                  carriedFood(), maximumReserve - health_});
     if (amount != 0) {
         health_ = static_cast<std::uint16_t>(health_ + amount);
         debitFood(amount);
@@ -76,10 +76,10 @@ FoodExchangeResult Nourishment::receiveCarried(const FoodParticipant &self,
     if (&donorBody == this) {
         return {FoodExchangeStatus::SelfExchange, 0};
     }
-    FoodStock offered{donorBody.carriedRaw(), 2 * rationRaw};
-    FoodStock receiver{health_, maximumRaw};
+    FoodStock offered{donorBody.carriedFood(), 2 * rationReserve};
+    FoodStock receiver{health_, maximumReserve};
     const auto result = shareFood(donorActor, offered, self, receiver,
-                                  std::min(requested, rationUnits) * rawPerUnit);
+                                  std::min(requested, rationUnits) * unitsPerPoint);
     if (result.transferred != 0) {
         health_ = static_cast<std::uint16_t>(receiver.units);
         donorBody.debitFood(result.transferred);
@@ -91,18 +91,18 @@ FoodExchangeResult Nourishment::donate(const FoodParticipant &self,
                                        const FoodParticipant &recipientActor,
                                        Nourishment &recipientBody, unsigned requested) noexcept {
     return donateReserve(self, recipientActor, recipientBody,
-                         std::min(requested, donationLimit) * rawPerUnit, donorReserve * rawPerUnit);
+                         std::min(requested, donationLimit) * unitsPerPoint, donorReserve * unitsPerPoint);
 }
 
 FoodExchangeResult Nourishment::donateReserve(const FoodParticipant &self,
                                               const FoodParticipant &recipientActor,
-                                              Nourishment &recipientBody, unsigned requestedRaw,
-                                              unsigned reserveRaw) noexcept {
+                                              Nourishment &recipientBody, unsigned requestedReserve,
+                                              unsigned reserve) noexcept {
     if (&recipientBody == this) {
         return {FoodExchangeStatus::SelfExchange, 0};
     }
-    FoodStock donor{health_, maximumRaw}, recipient{recipientBody.health_, maximumRaw};
-    const auto result = shareFood(self, donor, recipientActor, recipient, requestedRaw, reserveRaw);
+    FoodStock donor{health_, maximumReserve}, recipient{recipientBody.health_, maximumReserve};
+    const auto result = shareFood(self, donor, recipientActor, recipient, requestedReserve, reserve);
     health_ = static_cast<std::uint16_t>(donor.units);
     recipientBody.health_ = static_cast<std::uint16_t>(recipient.units);
     return result;
@@ -113,10 +113,10 @@ unsigned Nourishment::feedHungryNestmate(const FoodParticipant &self,
                                          Nourishment &recipientBody) noexcept {
     if (this == &recipientBody || !recipientBody.wantsFood(urgentHungerThreshold))
         return 0;
-    if (carriedRaw())
+    if (carriedFood())
         return recipientBody.receiveCarried(recipientActor, self, *this, donationLimit).transferred;
-    return donateReserve(self, recipientActor, recipientBody, donationLimit * rawPerUnit,
-                         hungerThreshold * rawPerUnit).transferred;
+    return donateReserve(self, recipientActor, recipientBody, donationLimit * unitsPerPoint,
+                         hungerThreshold * unitsPerPoint).transferred;
 }
 
 } // namespace antcolonysim
