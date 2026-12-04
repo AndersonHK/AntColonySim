@@ -4,6 +4,8 @@ AntColonySim is an unofficial native C++20 fan remake of **SimAnt**, the 1991 ga
 
 The original game provides a playable baseline. Our aim is to keep the engine native, modernize it, and expand the simulation over time. The current build supports Quick Game, Full Game, Experimental, and Tutorial. New species and expanded game modes are future work. [Gameplay roadmap](docs/roadmap.md)
 
+**[Download the Windows or Linux playtest](#download-and-install)**
+
 ![Widescreen Full Game showing black and red ants foraging around nest entrances, rocks and caterpillars](docs/screenshots/full-game-yard.png)
 
 *Full Game on a 3840 × 2160 display, using artwork from the player's DOS installation. This project is not endorsed by or affiliated with EA or its licensors.*
@@ -30,16 +32,28 @@ If close reproduction of the DOS game is your priority, **OpenSimAnt** is anothe
 
 AntColonySim is independent of OpenSimAnt, Maxis and Electronic Arts. The MIT license covers the original project contributions under the maintainer's control. Original game material stays with the player. [License](LICENSE) · [Notices](NOTICE.md) · [Source and distribution review](docs/source-release-review.md)
 
-## Install the Windows playtest
+## Download and install
 
-| Edition | Setup |
-| --- | --- |
-| Windows x64 MSI | Read the release notes in Setup, select the directory containing the original DOS `SIMANT.EXE`, and install for your Windows account. Run **AntColonySim** from the Start menu. |
-| Portable Windows ZIP | Extract the ZIP into a writable folder and open **AntColonySim.exe**. If setup is needed, choose your DOS installation when prompted. You can also double-click **antcolonysim-import.exe** to prepare the data yourself. |
+AntColonySim 0.2.0 requires your own English DOS VGA copy of SimAnt and a Vulkan-capable graphics driver.
 
-The importer validates the supported DOS installation read-only, builds private data and omits registration trailers. The MSI and ZIP carry the same engine and importer. The Windows executable and installed application entries use the AntColonySim icon depicting an ant carrying food. If you already have prepared data, rerun the current importer with the original installation and that destination to add the edition profile. Interactive startup checks the prepared files before showing the title screen. The game offers setup when the directory is missing, incomplete or out of date. Your original files and saves stay in place during import. Keep prepared game data outside source control. [Release notes](packaging/windows/RELEASE-NOTES.txt) · [Installation instructions](packaging/windows/README.txt) · [Edition profile](docs/resources.md#local-edition-profile) · [Icon and distribution scope](docs/source-release-review.md#application-icon)
+| Edition | Download | Setup |
+| --- | --- | --- |
+| Windows x64 installer | **[Download MSI](https://github.com/AndersonHK/AntColonySim/releases/download/v0.2.0/antcolonysim-0.2.0-windows-x64-playtest.msi)** | Run Setup, select the folder containing the original DOS `SIMANT.EXE`, then launch **AntColonySim** from the Start menu. |
+| Windows x64 portable | **[Download ZIP](https://github.com/AndersonHK/AntColonySim/releases/download/v0.2.0/antcolonysim-0.2.0-windows-x64-playtest.zip)** | Extract to a writable folder, open **AntColonySim.exe**, and select your DOS installation when prompted. |
+| Ubuntu 24.04 LTS (amd64) | **[Download DEB](https://github.com/AndersonHK/AntColonySim/releases/download/v0.2.0/antcolonysim_0.2.0_amd64.deb)** | From the download folder, run `sudo apt install ./antcolonysim_0.2.0_amd64.deb`. Open **AntColonySim** from the applications menu and select your DOS installation. |
 
-Saves and options live in the user's settings directory. On Windows this is `%LOCALAPPDATA%\AntColonySim`. Earlier `Sim Ant` profiles remain accessible. **File → Load** opens manual saves and the three rotating automatic checkpoints. For an isolated test, set `--settings-dir <directory>`. For a custom prepared data folder, use `--data <directory>` or `ANTCOLONYSIM_DATA`. The packaged default is `data` beside the executable. [Save compatibility](docs/opening.md#recover-a-session)
+For Linux setup from a terminal, replace `/path/to/SimAnt` with the folder containing your DOS installation.
+
+```sh
+antcolonysim-import "/path/to/SimAnt" "${XDG_DATA_HOME:-$HOME/.local/share}/AntColonySim/data"
+antcolonysim
+```
+
+[All 0.2.0 release files](https://github.com/AndersonHK/AntColonySim/releases/tag/v0.2.0) · [SHA-256 checksums](https://github.com/AndersonHK/AntColonySim/releases/download/v0.2.0/SHA256SUMS.txt)
+
+Each download includes the engine and importer. The importer reads your original DOS files and prepares a local copy of the data for the engine. If you are upgrading and Setup reports that your prepared data is out of date, run the new importer against the same source and destination. [Windows setup details](packaging/windows/README.txt) · [Data requirements](docs/resources.md#local-edition-profile)
+
+Saves and options live under `%LOCALAPPDATA%\AntColonySim` on Windows and `$XDG_DATA_HOME/AntColonySim` on Linux (normally `~/.local/share/AntColonySim`). **File → Load** opens manual saves and the three rotating automatic checkpoints. To select a custom prepared data folder, use `--data <directory>` or `ANTCOLONYSIM_DATA`. [Save compatibility](docs/opening.md#recover-a-session)
 
 ## Build and test
 
@@ -56,7 +70,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Regression suite failed.' }
 & "$bin\AntColonySim.exe"
 ```
 
-CMake also exposes the common C++ targets and platform hosts. Use `AntColonySimCheck --core-only` for the synthetic fixtures and supply a prepared directory for original-data parity checks. Windows x64 packages are the distribution target for this playtest. See the portability guide for the status of the other hosts. [Build configuration](CMakeLists.txt) · [Portability guide](docs/build-portability.md)
+CMake also exposes the common C++ targets and platform hosts. Use `AntColonySimCheck --core-only` for the synthetic fixtures and supply a prepared directory for original-data parity checks. See the portability guide for build requirements and the status of each host. [Build configuration](CMakeLists.txt) · [Portability guide](docs/build-portability.md)
 
 To assemble both local Windows packages, build Release and run `tools/package_playtest.ps1 -Original "<DOS installation>"` with PowerShell 7. It validates the prepared resources, builds the ZIP and MSI from the same payload, exercises a fresh ZIP installation silently and writes checksums in `build/packages`. Use a Windows Python installation that provides `msilib`. Full package qualification requires a DOS installation with both `SOUND.DAT` and `SOUND.NDX`. Players can run either edition without those sound files. [MSI details](docs/install-msi.md)
 

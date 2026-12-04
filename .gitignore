@@ -26,6 +26,7 @@ FONT[1-4]
 *.obj
 *.lib
 *.msi
+*.deb
 *.zip
 *.ico
 !branding/engine.ico

@@ -56,4 +56,4 @@ The shared save codec and rotation logic call private Windows or POSIX filesyste
 
 Windows x64 Release was built with Visual Studio 2022 through CMake. Both the asset-free CTest and the external-data regression passed. The alternate SDL host presented indexed frames through the shared Vulkan path. Checks ran hidden and with audio offline.
 
-An earlier Ubuntu WSL1 check ran the asset-free and external-data regressions and matched the Windows import for the twelve files produced at that stage. The Linux SDL, Vulkan and audio sources passed syntax checks. Linux GUI and macOS device behavior require separate runtime verification.
+The 0.2.0 Ubuntu 24.04 LTS amd64 package passed all six headless tests on WSL. APT resolved its dependencies, and the package was unpacked, configured and purged in isolation. Its importer reproduced the Windows prepared data from the same DOS installation. Live Vulkan presentation and physical audio output on Linux still need desktop testing. [Ubuntu packaging and build instructions](../packaging/linux/README.md)

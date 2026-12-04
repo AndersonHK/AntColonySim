@@ -66,6 +66,9 @@ fs::path startupDataDirectory(const fs::path &explicitPath, const fs::path &adja
     std::error_code error;
     if (fs::is_regular_file(adjacent / "NATIVE-TABLES.BIN", error)) return adjacent;
     if (const auto prepared = preparedUserDataDirectory(); !prepared.empty()) return prepared;
+#ifdef __linux__
+    if (const auto profile = userDataDirectory(); !profile.empty()) return profile / "data";
+#endif
     return adjacent;
 }
 

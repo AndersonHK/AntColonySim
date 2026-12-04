@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AntColonySim
+Comment=Lead an ant colony in a native recreation of the DOS game
+Exec=antcolonysim
+Icon=org.antcolonysim.engine
+Terminal=false
+Categories=Game;Simulation;
