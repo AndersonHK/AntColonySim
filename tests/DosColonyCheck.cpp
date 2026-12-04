@@ -32,16 +32,34 @@ struct World {
         for (int x = 8; x <= 14; ++x)
             nest.excavate(x, 8, Side::Black);
     }
+
+    void load(const DosSimSave &save) {
+        surface.readDos(save);
+        nest.readDos(save);
+        colony.readDos(save);
+        nest.restoreDosPlayerMarker();
+        colony.rebuildDosRoutes();
+    }
+
+    DosSimSave save() const {
+        DosSimSave save;
+        save.set("GameTime", static_cast<int>(colony.turns()));
+        surface.writeDos(save);
+        nest.writeDos(save);
+        colony.writeDos(save);
+        return save;
+    }
 };
+
+std::size_t mapCell(GridPoint at) {
+    return static_cast<std::size_t>(at.x * SurfaceWorld::height + at.y);
+}
 
 void checkWorkerStarvation() {
     constexpr GridPoint fedWorker{10, 20}, nursingWorker{18, 30}, breeder{25, 24},
                         emptySoldier{70, 20}, loadedSoldier{70, 50}, foreignCarrier{40, 38};
     World world;
-    DosSimSave save;
-    world.surface.writeDos(save);
-    world.nest.writeDos(save);
-    world.colony.writeDos(save);
+    auto save = world.save();
     save.set("SpidOn", 0);
     for (const auto map : {"MapB", "MapR"})
         std::ranges::fill(save.record(map), std::uint8_t{0x4e});
@@ -64,13 +82,7 @@ void checkWorkerStarvation() {
     slot(save, "Alist", 0, emptySoldier, 0xb2, 2);
     slot(save, "Alist", 1, loadedSoldier, 0xba, 3);
 
-    const auto load = [](World &target, const DosSimSave &source) {
-        target.surface.readDos(source);
-        target.nest.readDos(source);
-        target.colony.readDos(source);
-        target.colony.rebuildDosRoutes();
-    };
-    load(world, save);
+    world.load(save);
     auto &colony = world.colony;
     require(colony.census(Side::Black).adults() == 2 && colony.census(Side::Red).adults() == 4 &&
                 colony.census(Side::Black).carriedBrood == 1,
@@ -89,12 +101,9 @@ void checkWorkerStarvation() {
                 world.surface.life(loadedSoldier.x, loadedSoldier.y) == 0xba,
             "An isolated worker died, moved, or spent physical cargo before its starvation deadline");
 
-    DosSimSave savedAtDeadline;
-    world.surface.writeDos(savedAtDeadline);
-    world.nest.writeDos(savedAtDeadline);
-    colony.writeDos(savedAtDeadline);
+    const auto savedAtDeadline = world.save();
     World restored;
-    load(restored, savedAtDeadline);
+    restored.load(savedAtDeadline);
     restored.colony.step();
     require(restored.colony.census(Side::Black).adults() == 2 &&
                 restored.colony.census(Side::Red).adults() == 4 &&
@@ -133,25 +142,101 @@ void checkWorkerStarvation() {
 
     require(world.nest.storeFood(nursingWorker.x, nursingWorker.y, Side::Black),
             "A starvation corpse blocked food storage");
-    DosSimSave afterStarvation;
-    world.surface.writeDos(afterStarvation);
-    world.nest.writeDos(afterStarvation);
-    colony.writeDos(afterStarvation);
-    const auto cell = [](GridPoint at) { return at.x * SurfaceWorld::height + at.y; };
-    require(afterStarvation.get("MapA", cell(emptySoldier)) == 0x14 + corpsePoseAt(emptySoldier) &&
-                afterStarvation.get("MapR", cell(breeder)) == 0x0c + corpsePoseAt(breeder) &&
-                afterStarvation.get("MapB", cell(nursingWorker)) == 0x10,
+    const auto afterStarvation = world.save();
+    require(afterStarvation.get("MapA", mapCell(emptySoldier)) == 0x14 + corpsePoseAt(emptySoldier) &&
+                afterStarvation.get("MapR", mapCell(breeder)) == 0x0c + corpsePoseAt(breeder) &&
+                afterStarvation.get("MapB", mapCell(nursingWorker)) == 0x10,
             "DOS corpse export omitted ordinary floor or replaced a real food pile");
-    load(restored, afterStarvation);
-    require(restored.surface.tile(emptySoldier.x, emptySoldier.y) ==
-                    afterStarvation.get("MapA", cell(emptySoldier)) &&
-                restored.nest.tile(breeder.x, breeder.y, Side::Red) ==
-                    afterStarvation.get("MapR", cell(breeder)) &&
+    restored.load(afterStarvation);
+    require(restored.colony.corpseAt({emptySoldier.x, emptySoldier.y, CombatPlane::Surface}) ==
+                    AntCorpse::Red && !restored.surface.tile(emptySoldier.x, emptySoldier.y) &&
+                restored.colony.corpseAt({breeder.x, breeder.y, CombatPlane::RedNest}) ==
+                    AntCorpse::Red && !restored.nest.tile(breeder.x, breeder.y, Side::Red) &&
                 restored.nest.foodUnits(Side::Black) == 1,
-            "DOS map corpse art or protected food stock did not restore after export");
+            "DOS corpse overlays, ordinary floor or protected food stock did not restore after export");
     colony.step();
     require(black.adults() == 1 && red.adults() == 2 && events.mobileAntStarvations == 3,
             "Rescued ants failed to reset their starvation grace");
+}
+
+void checkCorpseDecay() {
+    constexpr CombatPosition surface{70, 20, CombatPlane::Surface};
+    constexpr CombatPosition blackNest{18, 30, CombatPlane::BlackNest};
+    constexpr CombatPosition redNest{25, 24, CombatPlane::RedNest};
+    World world;
+    auto save = world.save();
+    save.set("SpidOn", 0);
+    save.set("GameTime", 1200);
+    save.set("MeMode", 0);
+    save.set("MeHealth", 1);
+    save.set("MeType", 0x10);
+    save.set("MePlane", 2);
+    save.set("MeLocX", blackNest.x);
+    save.set("MeLocY", blackNest.y);
+    std::ranges::fill(save.record("MapA"), std::uint8_t{0x54});
+    const auto surfaceCell = mapCell({surface.x, surface.y});
+    const auto blackCell = mapCell({blackNest.x, blackNest.y});
+    const auto redCell = mapCell({redNest.x, redNest.y});
+    save.set("MapA", 0x16, surfaceCell);
+    save.set("MapB", 0x0f, blackCell);
+    save.set("MapR", 0x09, redCell);
+    save.set("ListIndexA", 2);
+    slot(save, "Alist", 0, {surface.x, surface.y}, 0xa2, 2);
+    slot(save, "Alist", 1, {surface.x, surface.y}, 4, 8);
+    world.load(save);
+
+    auto &colony = world.colony;
+    const auto appearance = colony.corpseAppearanceAt(surface);
+    const auto roundTrip = world.save();
+    require(appearance && appearance->color == AntCorpse::Red && appearance->pose == 2 &&
+                colony.corpseAt(blackNest) == AntCorpse::Red &&
+                colony.corpseAt(redNest) == AntCorpse::Black &&
+                roundTrip.get("MapA", surfaceCell) == 0x16 && roundTrip.get("MapB", blackCell) == 0x0f &&
+                roundTrip.get("MapR", redCell) == 0x09,
+            "Import changed the color, plane or pose of a DOS corpse");
+    require(world.surface.putFood(surface.x, surface.y),
+            "A corpse imported from DOS still blocked food placement on its floor");
+
+    constexpr auto lifetime = ColonySimulation::corpseLifetimeTurns;
+    const auto originalExpiry = colony.turns() + lifetime;
+    while (!colony.encounters().playerStarvations && colony.turns() < originalExpiry)
+        colony.step();
+    require(colony.turns() < originalExpiry && colony.corpseAt(blackNest) == AntCorpse::Yellow,
+            "The starvation fixture failed to replace the corpse on the yellow ant's tile");
+    const auto replacementExpiry = colony.turns() + lifetime;
+    const auto advanceTo = [&](unsigned turn) {
+        while (colony.turns() < turn)
+            colony.step();
+    };
+    advanceTo(originalExpiry - 1);
+    require(colony.corpseAt(surface) && colony.corpseAt(redNest), "A corpse expired a tick early");
+    advanceTo(originalExpiry);
+    require(!colony.corpseAt(surface) && !colony.corpseAt(redNest) &&
+                colony.corpseAt(blackNest) == AntCorpse::Yellow &&
+                world.surface.tile(surface.x, surface.y) == 0x48 &&
+                (world.surface.life(surface.x, surface.y) & 0xf8) == 0xa0 &&
+                world.surface.broodAt(surface.x, surface.y) == 4,
+            "Corpse decay erased a replacement corpse, food, adult or brood on the same tile");
+    advanceTo(replacementExpiry - 1);
+    require(colony.corpseAt(blackNest) == AntCorpse::Yellow, "The replacement corpse expired a tick early");
+    advanceTo(replacementExpiry);
+    const auto cleared = world.save();
+    require(!colony.corpseAt(blackNest) && cleared.get("MapB", blackCell) == 0 &&
+                cleared.get("MapR", redCell) == 0 && cleared.get("MapA", surfaceCell) == 0x48,
+            "Expired corpses persisted in DOS terrain or changed its underlying tiles");
+
+    auto indoor = world.save();
+    indoor.set("TERRAINset", 1);
+    indoor.set("MeMode", 2);
+    indoor.set("ListIndexA", 0);
+    indoor.set("MapA", 0x13, surfaceCell);
+    world.load(indoor);
+    require(world.surface.house() && world.surface.tile(surface.x, surface.y) == 2 &&
+                colony.corpseAt(surface) == AntCorpse::Red && world.save().get("MapA", surfaceCell) == 0x13,
+            "An indoor DOS corpse lost its underlying floor type or corpse tile");
+    advanceTo(colony.turns() + lifetime);
+    require(!colony.corpseAt(surface) && world.surface.tile(surface.x, surface.y) == 2,
+            "An indoor corpse failed to decay to its original floor");
 }
 
 void verifyLife(const World &world) {
@@ -380,4 +465,5 @@ void checkDosColony() {
     checkContextualActorModes();
     checkPartialCaterpillar();
     checkWorkerStarvation();
+    checkCorpseDecay();
 }

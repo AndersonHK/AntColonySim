@@ -146,6 +146,12 @@ class ColonySimulation {
     }
     [[nodiscard]] std::optional<int> carriedBroodStage(Nest::Colony side, GridPoint at) const;
     [[nodiscard]] unsigned groundBroodAt(Nest::Colony side, GridPoint at) const;
+    static constexpr std::uint16_t corpseLifetimeTurns = 512;
+    struct CorpseAppearance {
+        AntCorpse color = AntCorpse::None;
+        std::uint8_t pose{};
+    };
+    [[nodiscard]] std::optional<CorpseAppearance> corpseAppearanceAt(CombatPosition at) const noexcept;
     [[nodiscard]] std::optional<AntCorpse> corpseAt(CombatPosition at) const noexcept;
     void synchronizeNestFood(Nest::Colony side, bool playerAte = false) {
         auto &census = colonies_[index(side)].census;
@@ -212,6 +218,7 @@ class ColonySimulation {
         GridPoint at;
         int stage;
         std::optional<CombatantId> carrier{};
+        std::optional<GridPoint> nurseryDrop{};
     };
     struct NurseryOpening {
         bool vacant{};
@@ -227,6 +234,8 @@ class ColonySimulation {
     }
     static constexpr int queenUnit = static_cast<int>(Nourishment::unitsPerPoint);
     static constexpr int queenMaximum = static_cast<int>(Nourishment::maximumHealth) * queenUnit;
+    static constexpr int queenPelletReserve = queenMaximum / 20;
+    static constexpr int queenMealThreshold = queenMaximum - queenPelletReserve;
     struct Colony {
         ColonyCensus census;
         bool queenEggReady{};
@@ -244,8 +253,14 @@ class ColonySimulation {
     };
     SurfaceWorld &surface_;
     Nest &nest_;
-    std::array<AntCorpse, SurfaceWorld::width * SurfaceWorld::height> surfaceCorpses_{};
-    std::array<std::array<AntCorpse, Nest::width * Nest::height>, 2> nestCorpses_{};
+    struct Corpse {
+        CorpseAppearance appearance{};
+        std::uint16_t remainingTurns{};
+    };
+    static constexpr std::size_t surfaceCorpseCells = SurfaceWorld::width * SurfaceWorld::height;
+    static constexpr std::size_t nestCorpseCells = Nest::width * Nest::height;
+    std::vector<Corpse> corpses_;
+    std::vector<std::size_t> activeCorpses_;
     std::vector<std::uint8_t> sine_;
     std::array<Colony, 2> colonies_;
     std::vector<std::uint8_t> passable_;
@@ -311,7 +326,11 @@ class ColonySimulation {
     unsigned loseCarriedBrood(Colony &group, CombatantId carrier);
     void clearWorker(Colony &group, const Worker &ant);
     void removeStarvedWorkers(Colony &group, Nest::Colony side);
-    void leaveCorpse(CombatPosition at, AntCorpse corpse) noexcept;
+    static std::size_t corpseCell(CombatPosition at) noexcept;
+    void leaveCorpse(CombatPosition at, AntCorpse corpse);
+    void leaveCorpse(CombatPosition at, CorpseAppearance appearance);
+    void decayCorpses();
+    void readDosCorpses();
     void defeatPlayer() noexcept;
     void reproduce(Colony &group, Nest::Colony c);
     void matureBrood(Colony &group, Nest::Colony side);
@@ -407,7 +426,7 @@ class ColonySimulation {
     [[nodiscard]] bool canLayAt(Nest::Colony side, GridPoint at, const Colony *movingQueen = nullptr) const;
     bool moveQueenForLaying(Colony &, Nest::Colony);
     void approachActors();
-    [[nodiscard]] bool linkedRaidEntrance(GridPoint at, Nest::Colony target) const;
+    [[nodiscard]] std::optional<GridPoint> raidLanding(GridPoint at, Nest::Colony target) const;
     bool patrolForRaid(Colony &, Worker &);
     void rebuildBlackRaidRoute();
     void advanceRaider(Worker &, Nest::Colony);

@@ -1,4 +1,5 @@
 #include "../native/Tiles.h"
+#include "../native/TileArchiveFormat.h"
 
 #include <array>
 #include <cstdint>
@@ -36,12 +37,14 @@ void checkPackedScent(const antcolonysim::Tiles &tiles, const antcolonysim::Pale
     }};
     std::array<std::uint32_t, Tiles::pixelCount> expected{}, packed{};
     for (const auto sprite : sprites) {
-        for (const auto corpse : {std::optional<TileSprite>{}, std::optional{TileSprite{4, Corpse, None}}}) {
+        for (int underlays = 0; underlays <= 2; ++underlays) {
+            const auto corpse = underlays > 0 ? std::optional{TileSprite{4, Corpse, None}} : std::nullopt;
+            const auto egg = underlays > 1 ? std::optional{TileSprite{2, Surface, AllPlanes}} : std::nullopt;
             for (SurfaceScentField::Concentration scent = 0; scent <= SurfaceScentField::maximum; ++scent) {
                 const auto band = scent < 34 ? 0 : scent / 32;
                 const auto ground = static_cast<std::uint8_t>(band == 0 ? 0 : 240 + band);
-                tiles.compose(expected, ground, sprite, corpse);
-                tiles.packScent(packed, scent, sprite, corpse);
+                tiles.compose(expected, ground, sprite, egg, corpse);
+                tiles.packScent(packed, scent, sprite, egg, corpse);
                 for (std::size_t pixel = 0; pixel < packed.size(); ++pixel) {
                     const auto value = packed[pixel];
                     const bool covers = value & (1u << 17);
@@ -85,6 +88,45 @@ void checkCorpsePixels(const antcolonysim::Tiles &tiles, const antcolonysim::Pal
     }
 }
 
+void checkEggPixels(const antcolonysim::Resources &resources, const antcolonysim::Tiles &tiles) {
+    using namespace antcolonysim;
+    using namespace tileArchive;
+    using enum TileSprite::Bank;
+    using enum TileSprite::Inversion;
+    const TileSprite remains{0, Corpse, None};
+    for (const auto bank : {Surface, Nest}) {
+        const auto art = resources.record(ResourceKind::TileSet, bank == Surface ? surfaceLife : nestLife);
+        const std::uint8_t foodTile = bank == Surface ? 0x48 : 0xa1;
+        const TileSprite egg{2, bank, AllPlanes};
+        const TileSprite worker{0x12, bank, SecondPlane};
+        std::array<std::uint32_t, Tiles::pixelCount> food{}, corpse{}, brood{}, ant{}, layers{};
+        tiles.draw(food, foodTile);
+        tiles.compose(corpse, foodTile, remains);
+        tiles.compose(brood, foodTile, egg);
+        tiles.compose(ant, foodTile, worker);
+        tiles.compose(layers, foodTile, worker, egg, remains);
+
+        const auto covers = [&](TileSprite sprite, std::size_t pixel) {
+            const auto row = sprite.index * lifeBytes + pixel / side * lifeRowBytes;
+            return (art->at(row + pixel % side / 8) & (0x80u >> (pixel % 8))) != 0;
+        };
+        bool showsFood = false, showsCorpse = false, showsEgg = false, showsAnt = false;
+        for (std::size_t pixel = 0; pixel < layers.size(); ++pixel) {
+            const bool onAnt = covers(worker, pixel);
+            const bool onEgg = covers(egg, pixel);
+            const auto belowAnt = onEgg ? brood[pixel] : corpse[pixel];
+            if (layers[pixel] != (onAnt ? ant[pixel] : belowAnt))
+                throw std::runtime_error("An overlapping egg, adult or corpse painted outside its archive mask");
+            showsFood |= !onAnt && !onEgg && corpse[pixel] == food[pixel] && food[pixel] != food.front();
+            showsCorpse |= !onAnt && !onEgg && corpse[pixel] != food[pixel];
+            showsEgg |= !onAnt && onEgg && layers[pixel] != corpse[pixel];
+            showsAnt |= onAnt && onEgg && layers[pixel] != belowAnt;
+        }
+        if (!showsFood || !showsCorpse || !showsEgg || !showsAnt)
+            throw std::runtime_error("The shared food tile did not show all four layers");
+    }
+}
+
 } // namespace
 
 void checkTiles(const antcolonysim::Resources& resources)
@@ -109,6 +151,8 @@ void checkTiles(const antcolonysim::Resources& resources)
     checkPackedScent(house, resources.palette());
     checkCorpsePixels(yard, resources.palette());
     checkCorpsePixels(house, resources.palette());
-    std::cout << "Verified yard and nest ground, 3 sprite mask modes, house tiles and corpse blending.\n";
+    checkEggPixels(resources, yard);
+    checkEggPixels(resources, house);
+    std::cout << "Verified yard and nest ground, 3 sprite mask modes, and shared egg, ant, corpse and food tiles.\n";
 }
 

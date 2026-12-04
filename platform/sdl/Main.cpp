@@ -256,6 +256,11 @@ public:
           settings_(options.settingsDirectory), displaySettings_(options.settingsDirectory),
           volume_(settings_.loadVolumePercent()), desktop_(resources_, volume_),
           pixels_(static_cast<std::size_t>(Opening::width) * Opening::height) {
+        if (const auto *setting = SDL_GetHint(SDL_HINT_MOUSE_DOUBLE_CLICK_TIME)) {
+            const auto interval = SDL_atoi(setting);
+            if (interval > 0)
+                desktop_.setDoubleClickInterval(std::chrono::milliseconds(interval));
+        }
         desktop_.setDisplayScalePercent(options.smoke && options.settingsDirectory.empty() ? 0 : displaySettings_.load());
         const auto flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_VULKAN;
         window_.reset(SDL_CreateWindow("AntColonySim", Opening::width, Opening::height, flags));

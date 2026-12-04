@@ -1,8 +1,8 @@
 # Gameplay roadmap
 
-## After 0.1.8
+## After 0.1.9
 
-**0.1.8 is the playtested baseline.** Both queens can turn around in narrow tunnels. The yellow worker and breeders can move brood, nest exits follow surface order, and digging takes two strikes. Combat leaves a survivor and a corpse on one tile. The spider can wander out of all four corners.
+**0.1.9 is the playtested baseline.** Each colony's exits stay on its own side of the yard. Workers return when their outbound scent runs out, nurses clear fresh brood near the queen, and carriers can enter a busy nest with their pellet. See the [release notes](../packaging/windows/RELEASE-NOTES.txt) for the queen's food capacity and laying cost.
 
 Surface gathering remains an open experiment. First trace a worker through a repeated circuit and record its heading, legal steps, and local food and home scent at each choice. If the loop occurs on flat or weak scent, try retaining the current heading more often. Compare repeated laps, first discovery and successful deliveries on an established trail against 0.1.7.
 

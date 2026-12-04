@@ -69,27 +69,29 @@ void describeLocalWorld(const QuickGame &game, LocalWorldScene &scene, int eggSt
             } else {
                 cell.ground = static_cast<std::uint8_t>(game.groundAt(at.x, at.y) + (underground ? 0x90u : 0u));
             }
-            if (const auto corpse = colony.corpseAt({at.x, at.y, plane})) {
-                const auto poseIndex = corpsePoseAt(at) + (static_cast<int>(*corpse) - 1) * 4;
+            if (const auto corpse = colony.corpseAppearanceAt({at.x, at.y, plane})) {
+                const auto poseIndex = corpse->pose + (static_cast<int>(corpse->color) - 1) * 4;
                 cell.corpse = TileSprite{static_cast<std::uint8_t>(poseIndex), Bank::Corpse, Inversion::None};
             }
-            const auto life = game.lifeAt(at.x, at.y);
+            if (const auto brood = game.broodAt(at.x, at.y))
+                cell.brood = ambient(bank, brood);
+            const auto adult = game.adultAt(at.x, at.y);
             if (showPose && at == replace) {
                 cell.sprite = pose->fighting ? ambient(bank, fightBase + pose->direction)
                                              : yellowTile(pose->direction);
             } else if (colony.fightingAt(at.x, at.y, underground, side)) {
                 cell.sprite = battle;
-            } else if (!life || (animal && life == ColonySimulation::caterpillarMarker) ||
-                       (showPose && life == controlledMarker)) {
+            } else if (!adult || (animal && adult == ColonySimulation::caterpillarMarker) ||
+                       (showPose && adult == controlledMarker)) {
                 continue;
-            } else if (life == controlledMarker && showEgg) {
+            } else if (adult == controlledMarker && showEgg) {
                 cell.sprite = firstBrood ? ambient(bank, eggStage) : selected(bank, eggStage);
-            } else if (life == controlledMarker) {
+            } else if (adult == controlledMarker) {
                 cell.sprite = yellowTile(yellow.direction);
-            } else if (firstBrood && underground && side == Side::Black && (life & 0xf0) == 0x60) {
-                cell.sprite = selected(bank, life);
+            } else if (firstBrood && underground && side == Side::Black && (adult & 0xf0) == 0x60) {
+                cell.sprite = selected(bank, adult);
             } else {
-                cell.sprite = ambient(bank, life);
+                cell.sprite = ambient(bank, adult);
             }
         }
     }
@@ -99,12 +101,13 @@ void describeLocalWorld(const QuickGame &game, LocalWorldScene &scene, int eggSt
         for (std::size_t part = 0; part < body.size(); ++part) {
             const auto at = body[part];
             if (at != replace && contains(scene, at) &&
-                game.lifeAt(at.x, at.y) == ColonySimulation::caterpillarMarker) {
+                game.adultAt(at.x, at.y) == ColonySimulation::caterpillarMarker) {
                 const auto tile = caterpillarTiles::segment(body, animal->heading(), part,
                                                             part + 1 == body.size());
                 auto &cell = cellAt(scene, at);
                 cell.ground = caterpillarTiles::encode(tile);
                 cell.scent.reset();
+                cell.brood.reset();
                 cell.corpse.reset();
             }
         }

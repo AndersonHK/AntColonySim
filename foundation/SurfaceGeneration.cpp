@@ -1,5 +1,6 @@
 #include "SurfaceWorld.h"
 #include "DistanceField.h"
+#include "Footprint.h"
 #include "LocalTables.h"
 
 #include <algorithm>
@@ -7,11 +8,6 @@
 namespace antcolonysim {
 namespace {
 using Tile = std::uint8_t;
-
-struct TileStamp {
-    int rowWidth;
-    std::span<const Tile> tiles;
-};
 
 struct DecorationLayer {
     int attempts;
@@ -45,12 +41,8 @@ class SurfaceWorld::YardBuilder {
     SurfaceWorld &world_;
     const LocalTables &content_;
 
-    static Position stampCell(Position origin, int rowWidth, std::size_t index) {
-        const int cell = static_cast<int>(index);
-        return {origin.x + cell % rowWidth, origin.y + cell / rowWidth};
-    }
-    bool fits(Position origin, TileStamp stamp, Tile ceiling) const;
-    void place(Position origin, TileStamp stamp);
+    bool fits(const Footprint &footprint, std::span<const Tile> tiles, Tile ceiling) const;
+    void place(const Footprint &footprint, std::span<const Tile> tiles);
     void layRockLayer(int passes, int size, std::span<const Tile> atlas);
 };
 
@@ -59,20 +51,19 @@ void SurfaceWorld::YardBuilder::layGrass() {
         std::ranges::generate(column, [&] { return static_cast<Tile>(world_.draw(16)); });
 }
 
-bool SurfaceWorld::YardBuilder::fits(Position origin, TileStamp stamp, Tile ceiling) const {
-    for (std::size_t i = 0; i < stamp.tiles.size(); ++i) {
-        const auto [x, y] = stampCell(origin, stamp.rowWidth, i);
-        if (stamp.tiles[i] && world_.ground_[x][y] > ceiling)
-            return false;
-    }
-    return true;
+bool SurfaceWorld::YardBuilder::fits(const Footprint &footprint, std::span<const Tile> tiles,
+                                    Tile ceiling) const {
+    return !footprint.collidesWith([&](GridPoint cell) {
+        return tiles[footprint.indexOf(cell)] && world_.ground_[cell.x][cell.y] > ceiling;
+    });
 }
 
-void SurfaceWorld::YardBuilder::place(Position origin, TileStamp stamp) {
-    for (std::size_t i = 0; i < stamp.tiles.size(); ++i) {
-        const auto [x, y] = stampCell(origin, stamp.rowWidth, i);
-        if (stamp.tiles[i])
-            world_.ground_[x][y] = stamp.tiles[i];
+void SurfaceWorld::YardBuilder::place(const Footprint &footprint, std::span<const Tile> tiles) {
+    for (std::size_t i = 0; i < tiles.size(); ++i) {
+        if (const Tile tile = tiles[i]) {
+            const auto [x, y] = footprint.cellAt(i);
+            world_.ground_[x][y] = tile;
+        }
     }
 }
 
@@ -83,9 +74,10 @@ void SurfaceWorld::YardBuilder::layRockLayer(int passes, int size, std::span<con
             // This phase samples the row before the column.
             const int y = world_.draw(height - size - 1);
             const int x = world_.draw(width - size - 1);
-            const TileStamp stamp{size, atlas.subspan(start, stampArea)};
-            if (fits({x, y}, stamp, 0x10))
-                place({x, y}, stamp);
+            const Footprint footprint({x, y}, size, size);
+            const auto tiles = atlas.subspan(start, stampArea);
+            if (fits(footprint, tiles, 0x10))
+                place(footprint, tiles);
         }
     }
 }
@@ -99,30 +91,22 @@ void SurfaceWorld::YardBuilder::layStone() {
 void SurfaceWorld::YardBuilder::addPits() {
     const int count = world_.draw(4) + 1;
     for (int pit = 0; pit < count; ++pit) {
-        constexpr int fullRimAttempts = 100;
-        for (int attempt = 0; attempt < 2 * fullRimAttempts; ++attempt) {
+        constexpr int placementAttempts = 200;
+        for (int attempt = 0; attempt < placementAttempts; ++attempt) {
             const int broadX = world_.draw(width / 2 + 1);
             const int x = broadX + world_.draw(width / 2);
             const int broadY = world_.draw(height / 2 + 1);
             const int y = broadY + world_.draw(height / 2);
-            if (!world_.clear({x, y}))
-                continue;
-
-            // Preflight the rim once before publishing any tiles.
-            std::array<GridPoint, clockwiseDirections.size()> rim{};
-            std::array<bool, clockwiseDirections.size()> available{};
-            for (std::size_t d = 0; d < rim.size(); ++d) {
-                rim[d] = gridNeighbor({x, y}, clockwiseDirections[d]);
-                available[d] = world_.clear({rim[d].x, rim[d].y});
-            }
-            if (attempt < fullRimAttempts && std::ranges::find(available, false) != available.end())
+            const auto footprint = Footprint::centeredSquare({x, y}, 1);
+            const bool blocked = footprint.collidesWith(
+                [&](GridPoint cell) { return !world_.clear({cell.x, cell.y}); });
+            if (blocked)
                 continue;
 
             world_.ground_[x][y] = 0x38;
-            for (std::size_t d = 0; d < rim.size(); ++d) {
-                const auto [rimX, rimY] = rim[d];
-                if (available[d])
-                    world_.ground_[rimX][rimY] = static_cast<Tile>(0x30 + content_.rules.pitRing[d]);
+            for (std::size_t d = 0; d < clockwiseDirections.size(); ++d) {
+                const auto [rimX, rimY] = gridNeighbor({x, y}, clockwiseDirections[d]);
+                world_.ground_[rimX][rimY] = static_cast<Tile>(0x30 + content_.rules.pitRing[d]);
             }
             break;
         }
@@ -147,14 +131,16 @@ void SurfaceWorld::YardBuilder::layDecorations() {
     for (const auto &layer : decorationLayers) {
         const auto area = static_cast<std::size_t>(layer.cellsPerStamp);
         const int count = static_cast<int>(layer.variants.size() / area);
-        const TileStamp footprint{layer.rowWidth, layer.variants.first(area)};
+        const int stampHeight = layer.cellsPerStamp / layer.rowWidth;
+        const auto firstVariant = layer.variants.first(area);
         for (int attempt = 0; attempt < layer.attempts; ++attempt) {
-            const Position at{1 + world_.draw(width - 3), 1 + world_.draw(height - 3)};
-            if (!fits(at, footprint, 0x17))
+            const GridPoint at{1 + world_.draw(width - 3), 1 + world_.draw(height - 3)};
+            const Footprint footprint(at, layer.rowWidth, stampHeight);
+            if (!fits(footprint, firstVariant, 0x17))
                 continue;
             // Draw a variant only after its shared footprint is available.
             const auto index = count == 1 ? 0u : static_cast<std::size_t>(world_.draw(count));
-            place(at, {layer.rowWidth, layer.variants.subspan(index * area, area)});
+            place(footprint, layer.variants.subspan(index * area, area));
         }
     }
 }

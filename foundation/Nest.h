@@ -23,7 +23,7 @@ class Nest {
         NewQueen = 0x40,
         Queen = 0x60
     };
-    enum class StepResult { Idle, Moved, Digging, Dug, Rejected, FoodHandled, BroodHandled };
+    enum class StepResult { Idle, Moved, Turned, Digging, Dug, Rejected, FoodHandled, BroodHandled };
 
     struct Ant {
         int x;
@@ -52,6 +52,9 @@ class Nest {
     [[nodiscard]] std::uint8_t life(int x, int y, Colony colony = Colony::Black) const;
     [[nodiscard]] std::uint8_t adultAt(int x, int y, Colony colony) const {
         return layer(colony).life.at(x).at(y);
+    }
+    [[nodiscard]] std::uint8_t broodAt(int x, int y, Colony colony) const {
+        return layer(colony).brood.at(x).at(y);
     }
     [[nodiscard]] bool flooded(int y) const noexcept {
         return y >= waterTable_ && y < height;
@@ -107,6 +110,8 @@ class Nest {
 
     bool command(int x, int y, bool alternate = false) noexcept;
     bool commandInView(int x, int y, bool alternate, bool underground, Colony colony);
+    bool holdEggDropMove() noexcept;
+    void releaseEggDropMove(bool cancel) noexcept;
     StepResult step();
     void setAnt(int x, int y, Colony colony, std::uint8_t value) {
         layer(colony).life.at(x).at(y) = value;
@@ -153,6 +158,7 @@ class Nest {
         int rotation = 0;
         unsigned blockedTicks{};
         std::optional<Position> diggingTarget{};
+        bool holdArrival{};
     };
     struct TravelOrder {
         Position destination;
@@ -160,6 +166,7 @@ class Nest {
         bool underground;
         bool alternate;
         std::optional<Action> destinationAction{};
+        bool holdArrival{};
     };
     struct Pose {
         int x{}, y{}, direction{};
@@ -199,13 +206,14 @@ class Nest {
     unsigned setWaterTable(int depth) noexcept;
     void clearPlayerMarker();
     void relocatePlayer(Pose destination);
-    void digEstablishedNest(Colony colony, int size);
+    void digEstablishedNest(Colony colony, int size, int entranceColumn);
     void placeQueen(Colony colony, int entranceColumn);
     void dig(Colony colony, Position at);
     DigResult digStep(Colony colony, Position at, bool linkSurface);
     DigResult excavateWorker(Colony colony, Position at);
     void smooth(Colony colony, Position at);
     [[nodiscard]] bool canMove(Position at) const noexcept;
+    [[nodiscard]] bool eggDropFloor(Position at, bool underground, Colony colony) const;
     [[nodiscard]] bool validOnCurrentPlane(Position at) const noexcept;
     [[nodiscard]] std::uint8_t terrainAt(Position at) const;
     [[nodiscard]] std::uint8_t occupantAt(Position at) const;
@@ -213,8 +221,10 @@ class Nest {
     [[nodiscard]] int routeHeading(Position from) const;
     [[nodiscard]] bool exitNest(int nestColumn);
     [[nodiscard]] bool enterNest(Position hole);
-    [[nodiscard]] bool handleFood(Position from, Position target);
-    [[nodiscard]] bool placeFood(Position at);
+    [[nodiscard]] bool turnToward(Position from, Position target) noexcept;
+    [[nodiscard]] bool takePlayerFood(Position from, Position target);
+    [[nodiscard]] bool canStoreFood(Position at, Colony colony) const;
+    [[nodiscard]] StepResult dropFood(Position from, Position target);
     [[nodiscard]] bool commandHere(Position target, bool alternate) noexcept;
     [[nodiscard]] bool routeToEntrance();
     [[nodiscard]] StepResult finishTransition(bool crossed);

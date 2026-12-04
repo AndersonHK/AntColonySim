@@ -13,6 +13,8 @@ namespace {
 using namespace antcolonysim;
 using namespace std::chrono_literals;
 using Side = Nest::Colony;
+using Bank = TileSprite::Bank;
+using Inversion = TileSprite::Inversion;
 
 constexpr GridPoint stacked{32, 3};
 constexpr GridPoint adultStart{32, 4};
@@ -68,32 +70,40 @@ DosSimSave corridor(const Resources &resources) {
     return save;
 }
 
-void checkVisibleEgg(const Resources &resources, QuickGame &game) {
-    game.centerAt(stacked.x, stacked.y);
+void checkRenderedTile(QuickGame &game, GridPoint at, std::span<const std::uint32_t, Tiles::pixelCount> expected,
+                       int scentLayer = -1) {
+    game.centerAt(at.x, at.y);
     const auto [left, top] = game.viewOrigin();
     std::vector<std::uint32_t> frame(QuickGame::width * QuickGame::height);
-    game.render(frame);
-    std::array<std::uint32_t, 256> expected{};
-    const Tiles tiles(resources);
-    tiles.compose(expected, 0x90, TileSprite{2, TileSprite::Bank::Nest, TileSprite::Inversion::AllPlanes});
-    for (int row = 0; row < 16; ++row) {
-        const auto source = expected.begin() + row * 16;
-        const auto output = frame.begin() + ((stacked.y - top) * 16 + row) * QuickGame::width +
-                            (stacked.x - left) * 16;
-        require(std::equal(source, source + 16, output),
-                "Revealed stacked brood failed to paint its first ground egg");
+    game.render(frame, -1, scentLayer);
+    for (int row = 0; row < Tiles::side; ++row) {
+        const auto source = expected.begin() + row * Tiles::side;
+        const auto output = frame.begin() + ((at.y - top) * Tiles::side + row) * QuickGame::width +
+                            (at.x - left) * Tiles::side;
+        require(std::equal(source, source + Tiles::side, output),
+                "The local frame did not paint ground brood in the expected layers");
     }
+}
+
+void checkStackedEgg(const Tiles &tiles, QuickGame &game, std::optional<TileSprite> adult = {}) {
+    std::array<std::uint32_t, Tiles::pixelCount> expected{};
+    tiles.compose(expected, 0x90, adult, TileSprite{2, Bank::Nest, Inversion::AllPlanes});
+    checkRenderedTile(game, stacked, expected);
 }
 
 } // namespace
 
 void checkBroodPassage(const Resources &resources) {
     auto save = corridor(resources);
+    const Tiles tiles(resources);
     {
+        constexpr GridPoint drop{70, 20};
         auto outside = save;
         outside.set("MePlane", 1);
-        outside.set("MeLocX", 70);
-        outside.set("MeLocY", 20);
+        outside.set("MapPlane", 1);
+        outside.set("MeLocX", drop.x);
+        outside.set("MeLocY", drop.y);
+        outside.record("MapA")[drop.x * SurfaceWorld::height + drop.y] = 0x48;
         outside.set("ListIndexA", 1);
         outside.set("AlistX", 71, 0);
         outside.set("AlistY", 20, 0);
@@ -112,7 +122,35 @@ void checkBroodPassage(const Resources &resources) {
         require(dropped.get("ListIndexA") == 1 && dropped.get("AlistX", 0) == 70 &&
                     dropped.get("AlistT", 0) == 0x83,
                 "The surface drop lost the red egg's identity or position");
+        const TileSprite yellow{static_cast<std::uint8_t>(0x10 + player->yellow().direction),
+                                Bank::Surface, Inversion::None};
+        const TileSprite redEgg{3, Bank::Surface, Inversion::SecondPlane};
+        std::array<std::uint32_t, Tiles::pixelCount> expected{};
+        tiles.compose(expected, 0x48, yellow, redEgg);
+        checkRenderedTile(*player, drop, expected);
+        tiles.packScent(expected, player->simulation().alarmScent(drop), yellow, redEgg);
+        checkRenderedTile(*player, drop, expected, 0);
         require(handle(70), "The surface egg under yellow could not be picked up again");
+    }
+    {
+        auto red = save;
+        red.set("MePlane", 3);
+        red.set("MeLocY", stacked.y);
+        red.set("MeDir", 2);
+        red.set("ListIndexR", 1);
+        red.record("MapR")[stacked.x * Nest::height + stacked.y] = 0x11;
+        red.set("RlistX", stacked.x, 0);
+        red.set("RlistY", stacked.y, 0);
+        red.set("RlistT", 0x83, 0);
+        red.set("RlistM", 8, 0);
+        red.set("RlistS", 0, 0);
+        auto player = QuickGame::fromDos(resources, red);
+        player->showPlane(true, Side::Red);
+        const TileSprite yellow{0x12, Bank::Nest, Inversion::None};
+        const TileSprite redEgg{3, Bank::Nest, Inversion::SecondPlane};
+        std::array<std::uint32_t, Tiles::pixelCount> expected{};
+        tiles.compose(expected, 0xa1, yellow, redEgg);
+        checkRenderedTile(*player, stacked, expected);
     }
     {
         auto foodFloor = save;
@@ -154,12 +192,14 @@ void checkBroodPassage(const Resources &resources) {
     player->update(125ms);
     require(GridPoint{player->yellow().x, player->yellow().y} == stacked &&
                 player->lifeAt(stacked.x, stacked.y) == 0xff,
-            "The player could not enter or draw over the egg tile");
+            "The player could not enter the egg tile");
+    checkStackedEgg(tiles, *player, TileSprite{static_cast<std::uint8_t>(0x10 + player->yellow().direction),
+                                              Bank::Nest, Inversion::None});
     player->update(125ms);
     require(GridPoint{player->yellow().x, player->yellow().y} == destination &&
                 player->lifeAt(stacked.x, stacked.y) == 2,
             "The player's movement did not reveal the brood again");
-    checkVisibleEgg(resources, *player);
+    checkStackedEgg(tiles, *player);
 
     save.set("MeMode", 2);
     save.set("ListIndexB", 3);
@@ -167,14 +207,16 @@ void checkBroodPassage(const Resources &resources) {
     auto worker = QuickGame::fromDos(resources, save);
     worker->showPlane(true, Side::Black);
     worker->update(125ms);
-    require((worker->lifeAt(stacked.x, stacked.y) & 0x70) == 0x10,
+    const auto workerMarker = worker->lifeAt(stacked.x, stacked.y);
+    require((workerMarker & 0xf0) == 0x10,
             "Autonomous routing avoided the only exit through stacked brood");
+    checkStackedEgg(tiles, *worker, TileSprite{workerMarker, Bank::Nest, Inversion::AllPlanes});
     worker->update(125ms);
     require(worker->lifeAt(stacked.x, stacked.y) == 2 &&
                 (worker->lifeAt(destination.x, destination.y) & 0x70) == 0x10 &&
                 worker->simulation().census(Side::Black).eggs == 2,
             "An autonomous step displaced or erased brood data");
-    checkVisibleEgg(resources, *worker);
+    checkStackedEgg(tiles, *worker);
 
     setLifeRecord(save, 2, adultStart, 0x0e, 1, 4);
     auto nurse = QuickGame::fromDos(resources, save);

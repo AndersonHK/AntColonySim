@@ -255,6 +255,46 @@ void ColonySimulation::rebuildDosRoutes() {
         rebuildNestRoutes(colonies_[index(side)], side);
 }
 
+void ColonySimulation::readDosCorpses() {
+    std::ranges::fill(corpses_, Corpse{});
+    activeCorpses_.clear();
+
+    const bool house = surface_.house();
+    const int surfacePoses = house ? 2 : 4;
+    const auto restoreSurface = [&](GridPoint at, int tile) -> std::optional<std::uint8_t> {
+        const int encoded = tile - (house ? 0x08 : 0x10);
+        if (encoded < 0 || encoded >= (house ? 16 : 8))
+            return std::nullopt;
+        const auto color = encoded & surfacePoses ? AntCorpse::Red : AntCorpse::Black;
+        leaveCorpse({at.x, at.y, CombatPlane::Surface},
+                    {color, static_cast<std::uint8_t>(encoded % surfacePoses)});
+        return static_cast<std::uint8_t>(house ? encoded / 4 : 0);
+    };
+    for (int x = 0; x < SurfaceWorld::width; ++x)
+        for (int y = 0; y < SurfaceWorld::height; ++y)
+            if (const auto ground = restoreSurface({x, y}, surface_.tile(x, y)))
+                surface_.restoreDosGround(x, y, *ground);
+    if (!house)
+        for (auto &bug : surface_.bugs_)
+            if (const auto ground = restoreSurface({bug.position.x, bug.position.y}, bug.ground))
+                bug.ground = *ground;
+
+    for (const auto side : sides) {
+        const auto plane = side == Side::Black ? CombatPlane::BlackNest : CombatPlane::RedNest;
+        auto &ground = nest_.layer(side).ground;
+        for (int x = 0; x < Nest::width; ++x) {
+            for (int y = 0; y < Nest::height; ++y) {
+                const int encoded = nest_.tile(x, y, side) - 0x08;
+                if (encoded < 0 || encoded >= 8)
+                    continue;
+                const auto color = encoded >= 4 ? AntCorpse::Red : AntCorpse::Black;
+                leaveCorpse({x, y, plane}, {color, static_cast<std::uint8_t>(encoded % 4)});
+                ground[x][y] = 0;
+            }
+        }
+    }
+}
+
 void ColonySimulation::readDos(const DosSimSave &save) {
     std::array<std::vector<LifeRecord>, 3> rosters;
     for (std::size_t plane = 0; plane < rosters.size(); ++plane)
@@ -283,9 +323,6 @@ void ColonySimulation::readDos(const DosSimSave &save) {
     playerId_ = 1;
     dormantDosLife_.clear();
     displacedBrood_.clear();
-    surfaceCorpses_.fill(AntCorpse::None);
-    for (auto &nestCorpses : nestCorpses_)
-        nestCorpses.fill(AntCorpse::None);
 
     std::array<std::optional<LifeRecord>, 2> queenHeads{}, queenTails{};
     for (std::size_t plane = 0; plane < rosters.size(); ++plane) {
@@ -476,6 +513,7 @@ void ColonySimulation::readDos(const DosSimSave &save) {
                               std::min(32u, nonnegative(save, "EatCnt")),
                               {}});
     readDosCaterpillar(save);
+    readDosCorpses();
     pits_.clear();
     lionState_.clear();
     const auto lionCount = save.get("LionIndex");
@@ -498,33 +536,39 @@ void ColonySimulation::readDos(const DosSimSave &save) {
 void ColonySimulation::writeDos(DosSimSave &save) const {
     // DOS stores corpses as floor tiles. Preserve food, water and other terrain
     // that has no corpse tile, and encode the controlled ant as its DOS team.
+    const auto surfaceCorpseTile = [&](const Corpse &corpse, int ground) -> std::optional<std::uint8_t> {
+        if (!corpse.remainingTurns)
+            return std::nullopt;
+        const bool red = corpse.appearance.color == AntCorpse::Red;
+        const int pose = corpse.appearance.pose;
+        if (surface_.house() && ground < 4)
+            return static_cast<std::uint8_t>(0x08 + 4 * ground + 2 * red + pose % 2);
+        if (!surface_.house() && ground < 0x18)
+            return static_cast<std::uint8_t>(0x10 + 4 * red + pose);
+        return std::nullopt;
+    };
     const auto surfaceMap = save.record("MapA");
-    for (std::size_t cell = 0; cell < surfaceCorpses_.size(); ++cell) {
-        const auto corpse = surfaceCorpses_[cell];
-        if (corpse == AntCorpse::None)
+    for (std::size_t cell = 0; cell < surfaceCorpseCells; ++cell) {
+        const auto &corpse = corpses_[cell];
+        if (!corpse.remainingTurns)
             continue;
         const GridPoint at{static_cast<int>(cell / SurfaceWorld::height),
                            static_cast<int>(cell % SurfaceWorld::height)};
-        const int ground = surface_.tile(at.x, at.y);
-        const bool red = corpse == AntCorpse::Red;
-        const int pose = corpsePoseAt(at);
-        if (surface_.house() && ground < 4)
-            surfaceMap[cell] = static_cast<std::uint8_t>(0x08 + 4 * ground + 2 * red + pose % 2);
-        else if (!surface_.house() && ground < 0x18)
-            surfaceMap[cell] = static_cast<std::uint8_t>(0x10 + 4 * red + pose);
+        if (const auto tile = surfaceCorpseTile(corpse, surface_.tile(at.x, at.y)))
+            surfaceMap[cell] = *tile;
     }
     for (const auto side : sides) {
         const auto map = save.record(side == Side::Black ? "MapB" : "MapR");
-        const auto &corpses = nestCorpses_[index(side)];
-        for (std::size_t cell = 0; cell < corpses.size(); ++cell) {
-            const auto corpse = corpses[cell];
-            if (corpse == AntCorpse::None)
+        const auto offset = surfaceCorpseCells + index(side) * nestCorpseCells;
+        for (std::size_t cell = 0; cell < nestCorpseCells; ++cell) {
+            const auto &corpse = corpses_[offset + cell];
+            if (!corpse.remainingTurns)
                 continue;
             const GridPoint at{static_cast<int>(cell / Nest::height), static_cast<int>(cell % Nest::height)};
             const int ground = nest_.tile(at.x, at.y, side);
             if (ground < 0x10)
-                map[cell] = static_cast<std::uint8_t>(0x08 + 4 * (corpse == AntCorpse::Red) +
-                                                       corpsePoseAt(at));
+                map[cell] = static_cast<std::uint8_t>(0x08 + 4 * (corpse.appearance.color == AntCorpse::Red) +
+                                                     corpse.appearance.pose);
         }
     }
 

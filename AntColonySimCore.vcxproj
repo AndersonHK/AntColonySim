@@ -62,6 +62,7 @@
     <ClInclude Include="foundation\ColonySimulation.h" />
     <ClCompile Include="foundation\DistanceField.cpp" />
     <ClInclude Include="foundation\DistanceField.h" />
+    <ClInclude Include="foundation\Footprint.h" />
     <ClCompile Include="foundation\InfoCard.cpp" />
     <ClInclude Include="foundation\InfoCard.h" />
     <ClCompile Include="foundation\DosSimSave.cpp" />

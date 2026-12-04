@@ -17,13 +17,14 @@ struct QueenChamber {
     Cell abdomen;
 };
 
+inline constexpr int minimumShaftColumn = 8;
+inline constexpr int maximumShaftColumn = 56;
+
 // Carve executes the caller's terrain update immediately. It shares the RNG
 // with Draw, so a draw cannot be moved across a call to Carve.
 template <typename Draw, typename Carve>
 [[nodiscard]] QueenChamber buildQueenChamber(bool red, int entranceColumn,
                                             Draw draw, Carve carve) {
-    constexpr int minimumShaftColumn = 8;
-    constexpr int maximumShaftColumn = 56;
     const int chamberRow = 9 + draw(4);
     int shaftColumn = entranceColumn;
     int stepAcross = 0;
@@ -55,8 +56,8 @@ template <typename Draw, typename Carve>
 // resident. A direct budget also lets the compatibility checks compare prefixes.
 template <typename Draw, typename Terrain, typename InitialCarve, typename OpenCell,
           typename ConnectEntrance>
-void buildEstablishedNest(std::int64_t attempts, Draw draw, Terrain terrain, InitialCarve initialCarve,
-                          OpenCell openCell, ConnectEntrance connectEntrance) {
+void buildEstablishedNest(int entranceColumn, std::int64_t attempts, Draw draw, Terrain terrain,
+                          InitialCarve initialCarve, OpenCell openCell, ConnectEntrance connectEntrance) {
     constexpr std::array<Cell, 8> compass{{
         {0, -1}, {1, -1}, {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1},
     }};
@@ -73,7 +74,7 @@ void buildEstablishedNest(std::int64_t attempts, Draw draw, Terrain terrain, Ini
         const auto tile = terrain(cell);
         return tile >= 0x20 && tile <= 0x2e;
     };
-    Cell current{32, 1};
+    Cell current{entranceColumn, 1};
     int heading = south;
     initialCarve(current);
 

@@ -465,23 +465,43 @@ void verifyWorkerJobBoundaries() {
     }
 }
 
+void verifyScoutReturns() {
+    SurfaceWorld world(42);
+    Nest nest(world, Nest::Start{0, 0, false});
+    DosSimSave save;
+    save.set("MeMode", 2);
+    auto surface = save.record("MapA");
+    std::ranges::fill(surface, std::uint8_t{0x60});
+    for (int x = 10; x <= 32; ++x)
+        for (int y = 19; y <= 21; ++y)
+            surface[x * SurfaceWorld::height + y] = 0;
+    world.readDos(save);
+    require(world.placeEntranceAt(false, 12, 20), "Scout fixture lacks a home entrance");
+    nest.readDos(save);
+    ColonySimulation colony(world, nest, {}, GameMode::Experimental);
+    colony.setAllocation(false, {100, 0, 0});
+    require(colony.addAnt({30, 20}, false, Side::Black, Side::Black), "Could not add scout");
+    for (int turn = 1; turn <= 500; ++turn) {
+        colony.step();
+        if (nest.adultAt(12, 1, Side::Black)) {
+            require(turn >= 200, "Scout went home before exhausting its outbound charge");
+            return;
+        }
+    }
+    throw std::runtime_error("Empty scout failed to return after its scent ran out");
+}
+
 void verifyDeepRedDelivery() {
     SurfaceWorld world(42);
     Nest nest(world, Nest::Start{0, 0, false});
     constexpr int column = 32;
-    require(world.placeStartingEntrance(true, column), "Deep delivery fixture has no linked red shaft");
-    const GridPoint mouth{world.entranceX(true, column), column};
-    const GridPoint worker{mouth.x - 1, mouth.y}, ration{mouth.x - 2, mouth.y};
-    require(ration.x >= 0, "Deep delivery fixture has no space beside its entrance");
+    constexpr GridPoint mouth{96, 25};
+    constexpr GridPoint emergence{mouth.x - 1, mouth.y}, ration{mouth.x - 2, mouth.y};
     DosSimSave saved;
-    world.writeDos(saved);
-    auto terrain = saved.record("MapA");
-    const auto yardIndex = [](GridPoint at) {
-        return static_cast<std::size_t>(at.x * SurfaceWorld::height + at.y);
-    };
-    terrain[yardIndex(worker)] = 0;
-    terrain[yardIndex(ration)] = 0;
     world.readDos(saved);
+    // A single off-row shaft and ration isolate the return route from yard generation.
+    require(world.placeEntranceAt(true, mouth.x, mouth.y) && world.entrance(true, column) == mouth,
+            "Deep delivery fixture has no linked red shaft");
     require(world.putFood(ration.x, ration.y), "Could not place one real ration for the red worker");
 
     saved.set("MeMode", 2);
@@ -493,15 +513,26 @@ void verifyDeepRedDelivery() {
     nest.readDos(saved);
 
     ColonySimulation colony(world, nest, {}, GameMode::Experimental);
-    require(colony.addAnt(worker, false, red, red), "Could not place an actual red forager");
-    for (int turn = 0; turn < 32 && !colony.census(red).delivered; ++turn)
+    require(colony.addAnt({column, 1}, true, red, red), "Could not place an actual red forager");
+    colony.step();
+    require((world.life(emergence.x, emergence.y) & 0xf0) == 0x90,
+            "The red worker did not emerge beside the off-row mouth");
+    bool entered = false;
+    for (int turn = 1; turn < 32 && !colony.census(red).delivered; ++turn) {
         colony.step();
+        entered |= (nest.adultAt(column, 1, red) & 0xf8) == 0x98;
+    }
 
     const auto &census = colony.census(red);
-    require(census.pickedUp == 1 && !world.foodAt(ration.x, ration.y) && census.delivered == 1,
+    require(census.pickedUp == 1 && !world.foodAt(ration.x, ration.y) && entered && census.delivered == 1,
             "The red worker did not physically retrieve and deliver one ration");
     require(census.deepestDeposit >= 4 && nest.foodUnits(red) + static_cast<int>(census.eaten) == 1,
             "The red worker did not carry food past the approach with a clear tunnel available");
+    while (colony.turns() < 96)
+        colony.step();
+    require(colony.scent(red, false, mouth.x, mouth.y) == SurfaceScentField::maximum &&
+                colony.scent(red, false, mouth.x, column) < SurfaceScentField::maximum,
+            "The colony did not refresh its home scent at the actual mouth");
 }
 
 void verifyUrgentSurfaceMeal(Side side) {
@@ -562,6 +593,7 @@ void verifyUrgentSurfaceMeal(Side side) {
 } // namespace
 
 void checkColonyTraffic(const antcolonysim::Resources &resources) {
+    verifyScoutReturns();
     verifyDigCadence(true);
     verifyDigCadence(false);
     verifyDigCadence(false, true);

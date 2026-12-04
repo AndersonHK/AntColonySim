@@ -175,7 +175,8 @@ void checkOverviewTerrain(const Resources &resources) {
     require(!yard->houseTerrain() && house->houseTerrain(), "Overview terrain setup failed");
 
     const auto mapArea = ui::readWindow(resources, 1).at(2).rect;
-    const auto miniButton = ui::readWindow(resources, 0).at(5).rect;
+    const auto edit = ui::readWindow(resources, 0);
+    const auto miniButton = edit.at(5).rect;
     const int buttonX = (miniButton.left() + miniButton.right()) / 2;
     const int buttonY = (miniButton.top() + miniButton.bottom()) / 2;
     constexpr ui::Rect miniArea{{422, 77, 550, 141}};
@@ -197,8 +198,11 @@ void checkOverviewTerrain(const Resources &resources) {
                     "Map surface did not paint a tile beyond the yard palette");
         }
         desktop.begin(game);
-        desktop.down(game, buttonX, buttonY, false);
-        desktop.up(game, buttonX, buttonY);
+        const auto view = desktop.viewBounds();
+        const int x = buttonX + view[0] - edit.at(4).rect.left();
+        const int y = buttonY + view[1] - edit.at(4).rect.top();
+        desktop.down(game, x, y, false);
+        desktop.up(game, x, y);
         const auto mini = desktop.layers(game).ui;
         require(mini[overviewPixel(miniArea, SurfaceWorld::width, surface)] == expected,
                 "Mini map surface did not select the current terrain palette");

@@ -125,7 +125,8 @@ void checkSurfaceImpacts() {
     SurfaceWorld world(seed);
     Nest nest(world);
     ColonySimulation colony(world, nest, {}, GameMode::Experimental);
-    require(nest.command(32, 0), "Surface impact fixture could not target the exit");
+    require(nest.command(world.lastEntranceColumn(false), 0),
+            "Surface impact fixture could not target the exit");
     for (int t = 0; t < 64 && nest.yellow().underground; ++t)
         nest.step();
     const auto player = nest.yellow();

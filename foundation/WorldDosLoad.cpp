@@ -70,20 +70,66 @@ void SurfaceWorld::readDos(const DosSimSave &save) {
         brood_[x].fill(0);
         barrierUnderlay_[x].fill(0);
     }
+    std::array<int, width> linksAtX{};
     for (std::size_t side = 0; side < entrances_.size(); ++side) {
         const auto holes = save.record(holeRecords[side]);
-        int lastColumn = 0;
-        for (std::size_t y = 0; y < entrances_[side].size(); ++y) {
-            if (holes[y] >= width) {
+        const bool storesRows = readDosPoint(save, lastExitRecords[side]).y == 1;
+        for (int c = 0; c < nestColumns; ++c) {
+            if (!holes[c])
+                continue;
+            const int x = storesRows ? surfaceX(side != 0, c) : holes[c];
+            if (x >= width)
                 throw std::runtime_error("DOS hole map points outside the surface");
-            }
-            entrances_[side][y] = holes[y];
-            if (holes[y])
-                lastColumn = static_cast<int>(y);
+            ++linksAtX[x];
         }
-        const auto savedColumn = readDosPoint(save, lastHoleRecords[side]).y;
-        if (savedColumn >= 0 && savedColumn < height && entrances_[side][savedColumn] != 0)
-            lastColumn = savedColumn;
+    }
+    const auto stampedMouth = [&](GridPoint at) {
+        const auto tile = map[at.x * height + at.y];
+        return house_ ? tile >= 0x80 && tile <= 0x8f : tile == 0x50;
+    };
+    for (std::size_t side = 0; side < entrances_.size(); ++side) {
+        const auto holes = save.record(holeRecords[side]);
+        const auto latestMouth = readDosPoint(save, lastHoleRecords[side]);
+        const auto latestExit = readDosPoint(save, lastExitRecords[side]);
+        const auto findMouth = [&](int x, int column) {
+            const GridPoint nominal{x, column};
+            // The DOS column supplies Y for legacy links. A shifted native mouth stays
+            // in the column's two-X band and is the only link using that surface X.
+            if ((x / 2 != column && x != surfaceX(side != 0, column)) || x >= width - 1 || linksAtX[x] != 1 ||
+                stampedMouth(nominal) || (house_ && map[x * height + column] == 0x59))
+                return nominal;
+            if (latestExit == GridPoint{column, 0} && latestMouth.x == x &&
+                latestMouth.y > 0 && latestMouth.y < height - 1 && stampedMouth(latestMouth))
+                return latestMouth;
+
+            std::optional<GridPoint> found;
+            for (int y = 1; y < height - 1; ++y) {
+                if (!stampedMouth({x, y}))
+                    continue;
+                if (found)
+                    return nominal;
+                found = GridPoint{x, y};
+            }
+            return found.value_or(nominal);
+        };
+        int lastColumn = 0;
+        auto &links = entrances_[side];
+        for (int column = 0; column < nestColumns; ++column) {
+            const int value = holes[column];
+            if (latestExit.y == 1 && value >= height)
+                throw std::runtime_error("Entrance row points outside the surface");
+            links[column] = !value ? GridPoint{} : latestExit.y == 1
+                ? GridPoint{surfaceX(side != 0, column), value} : findMouth(value, column);
+            if (value)
+                lastColumn = column;
+        }
+        const auto storedColumn = [&](int column) {
+            return column >= 0 && column < nestColumns && links[column].x;
+        };
+        if ((latestExit.y == 0 || latestExit.y == 1) && storedColumn(latestExit.x) && links[latestExit.x] == latestMouth)
+            lastColumn = latestExit.x;
+        else if (storedColumn(latestMouth.y))
+            lastColumn = latestMouth.y;
         lastEntranceColumns_[side] = lastColumn;
     }
     for (std::size_t i = 0; i < bugs_.size(); ++i) {

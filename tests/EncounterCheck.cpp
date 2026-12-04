@@ -191,13 +191,18 @@ void verifyQueenFight(const Resources &resources) {
     require(queenWon && soldierWon, "The contact fixtures missed one of the two queen fight outcomes");
 }
 
-void prepareEstablishedRaid(Nest &nest) {
-    for (int x = 24; x <= 40; ++x)
+constexpr std::uint16_t establishedRaidSeed = 2;
+
+GridPoint prepareEstablishedRaid(const SurfaceWorld &yard, Nest &nest) {
+    const int redColumn = yard.lastEntranceColumn(true);
+    for (int x = std::max(1, redColumn - 8); x <= std::min(Nest::width - 2, redColumn + 8); ++x)
         for (int y = 2; y <= 24; ++y)
             nest.excavate(x, y, Side::Red);
-    nest.excavate(32, 2, Side::Black);
-    require(nest.storeFood(32, 2, Side::Black),
+    const GridPoint ration{yard.lastEntranceColumn(false), 2};
+    nest.excavate(ration.x, ration.y, Side::Black);
+    require(nest.storeFood(ration.x, ration.y, Side::Black),
             "Could not supply the defended nest with one physical ration");
+    return ration;
 }
 
 void verifyRaidBalance(const Resources &resources, const std::optional<RaidPolicy> &policy) {
@@ -218,9 +223,9 @@ void verifyRaidBalance(const Resources &resources, const std::optional<RaidPolic
                 defensive.encounters().raidEntries == defensive.encounters().blackRaidEntries,
             "The outnumbered red colony opened with a tunnel invasion");
 
-    SurfaceWorld establishedYard(1);
+    SurfaceWorld establishedYard(establishedRaidSeed);
     Nest establishedNest(establishedYard, Nest::Start{4, 155, true});
-    prepareEstablishedRaid(establishedNest);
+    const auto ration = prepareEstablishedRaid(establishedYard, establishedNest);
     ColonySimulation established(establishedYard, establishedNest, *sine, GameMode::Quick, false, policy);
     if (!policy) {
         for (int turn = 0; turn < 160; ++turn) {
@@ -269,7 +274,7 @@ void verifyRaidBalance(const Resources &resources, const std::optional<RaidPolic
             const auto hole = encounter.raidHole;
             const auto landing = encounter.raidLanding;
             require(dispatchTurn && turn >= dispatchTurn && hole.x > 0 &&
-                        establishedYard.entranceX(false, hole.y) == hole.x && hole.y == landing.x &&
+                        establishedYard.entranceColumnAt(false, hole) == landing.x &&
                         landing.y == 1 && establishedYard.tile(hole.x, hole.y) == 0x50 &&
                         establishedNest.tile(landing.x, 0, Side::Black) == 0x18 &&
                         (establishedNest.life(landing.x, 1, Side::Black) & 0x80) != 0,
@@ -278,9 +283,9 @@ void verifyRaidBalance(const Resources &resources, const std::optional<RaidPolic
         }
         if (!theftTurn && encounter.raidThefts) {
             const auto source = encounter.lastRaidTheft;
-            require(entryTurn && encounter.raidThefts == 1 && source.tile == GridPoint{32, 2} &&
-                        establishedNest.tile(32, 2, Side::Black) < 0x10 &&
-                        (establishedNest.life(32, 2, Side::Black) & 0x88) == 0x88,
+            require(entryTurn && encounter.raidThefts == 1 && source.tile == ration &&
+                        establishedNest.tile(ration.x, ration.y, Side::Black) < 0x10 &&
+                        (establishedNest.life(ration.x, ration.y, Side::Black) & 0x88) == 0x88,
                     "The raid did not debit the defended tile and mark the carrier");
             theftTurn = turn;
             carrier = source.ant;
@@ -289,9 +294,8 @@ void verifyRaidBalance(const Resources &resources, const std::optional<RaidPolic
         if (carrier && !withdrawalTurn && encounter.raidWithdrawals > previous.raidWithdrawals &&
             withdrawal.ant == carrier) {
             const auto exit = withdrawal.surface;
-            require(withdrawal.loaded && withdrawal.landing == GridPoint{withdrawal.mouth.y, 1} &&
-                        establishedYard.entranceX(false, withdrawal.mouth.y) ==
-                            withdrawal.mouth.x &&
+            require(withdrawal.loaded && withdrawal.landing.y == 1 &&
+                        establishedYard.entranceColumnAt(false, withdrawal.mouth) == withdrawal.landing.x &&
                         std::max(std::abs(exit.x - withdrawal.mouth.x),
                                  std::abs(exit.y - withdrawal.mouth.y)) == 1 &&
                         (establishedYard.life(exit.x, exit.y) & 0x88) == 0x88,
@@ -302,8 +306,8 @@ void verifyRaidBalance(const Resources &resources, const std::optional<RaidPolic
         if (carrier && !homeTurn && encounter.raidReturns > previous.raidReturns &&
             arrival.ant == carrier) {
             require(withdrawalTurn && arrival.loaded &&
-                        arrival.landing == GridPoint{arrival.mouth.y, 1} &&
-                        establishedYard.entranceX(true, arrival.mouth.y) == arrival.mouth.x &&
+                        arrival.landing.y == 1 &&
+                        establishedYard.entranceColumnAt(true, arrival.mouth) == arrival.landing.x &&
                         (establishedNest.life(arrival.landing.x, 1, Side::Red) & 0x88) == 0x88,
                     "The same loaded actor did not reach a paired friendly entrance");
             homeTurn = turn;
@@ -328,9 +332,9 @@ void verifyRaidBalance(const Resources &resources, const std::optional<RaidPolic
 void verifyRaidCargoLoss(const Resources &resources, const RaidPolicy &policy) {
     const auto sine = resources.record(ResourceKind::TileSet, 1000);
     require(sine.has_value(), "Food resource missing from raid loss check");
-    SurfaceWorld yard(1);
+    SurfaceWorld yard(establishedRaidSeed);
     Nest nest(yard, Nest::Start{4, 155, true});
-    prepareEstablishedRaid(nest);
+    prepareEstablishedRaid(yard, nest);
     ColonySimulation simulation(yard, nest, *sine, GameMode::Quick, false, policy);
     for (unsigned turn = 1; turn <= 160; ++turn) {
         simulation.step();
@@ -359,6 +363,7 @@ void verifyRaidCargoLoss(const Resources &resources, const RaidPolicy &policy) {
 struct SoldierRaidFixture {
     DosSimSave save;
     GridPoint mouth;
+    int shaftColumn;
 };
 
 SoldierRaidFixture soldierRaidFixture(const Resources &resources, GameMode mode, bool sold) {
@@ -370,11 +375,19 @@ SoldierRaidFixture soldierRaidFixture(const Resources &resources, GameMode mode,
         save.set("ForSaleState", sold);
     }
 
-    const auto entrances = save.record("HoleMapR");
-    const auto mouth = std::ranges::find_if(entrances, [](int x) { return x >= 8; });
-    require(mouth != entrances.end(), "Black raid fixture lacked a linked red entrance");
-    const GridPoint gate{*mouth, static_cast<int>(mouth - entrances.begin())};
+    constexpr GridPoint gate{96, 32};
+    constexpr int shaftColumn = gate.x - SurfaceWorld::nestColumns;
     auto yard = save.record("MapA");
+    std::ranges::fill(save.record("HoleMapR"), std::uint8_t{0});
+    for (int x = gate.x - 5; x <= gate.x + 2; ++x)
+        for (int y = gate.y - 2; y <= gate.y + 2; ++y)
+            yard[static_cast<std::size_t>(x * SurfaceWorld::height + y)] = 0;
+    SurfaceWorld surface(1);
+    surface.readDos(save);
+    require(surface.placeEntranceAt(true, gate.x, gate.y) && surface.entrance(true, shaftColumn) == gate,
+            "Black raid fixture could not create an off-row red mouth");
+    surface.writeDos(save);
+
     const bool hasQueen = mode == GameMode::Quick;
     const int soldiers = hasQueen ? 24 : 3;
     const auto addSoldier = [&](int i, GridPoint at) {
@@ -404,19 +417,19 @@ SoldierRaidFixture soldierRaidFixture(const Resources &resources, GameMode mode,
 
     auto tunnels = save.record("MapR");
     std::ranges::fill(tunnels, std::uint8_t{0x20});
-    const auto shaft = static_cast<std::size_t>(gate.y * Nest::height);
+    const auto shaft = static_cast<std::size_t>(shaftColumn * Nest::height);
     tunnels[shaft] = 0x18;
     for (std::size_t y = 1; y <= 7; ++y)
         tunnels[shaft + y] = 0;
     save.set("ListIndexR", hasQueen ? 2 : 1);
     for (int i = 0; i < (hasQueen ? 2 : 1); ++i) {
-        save.set("RlistX", gate.y, i);
+        save.set("RlistX", shaftColumn, i);
         save.set("RlistY", hasQueen ? 6 + i : 5, i);
         save.set("RlistT", hasQueen ? 0xe4 + i * 8 : 0x94, i);
         save.set("RlistM", 0, i);
         save.set("RlistS", 0, i);
     }
-    return {std::move(save), gate};
+    return {std::move(save), gate, shaftColumn};
 }
 
 void verifyBlackSoldierRaids(const Resources &resources) {
@@ -440,7 +453,7 @@ void verifyBlackSoldierRaids(const Resources &resources) {
             if (!crossed && game->simulation().encounters().blackRaidEntries) {
                 const auto &arrival = game->simulation().encounters().lastBlackRaidEntry;
                 game->showPlane(true, Side::Red);
-                require(arrival.mouth == fixture.mouth && arrival.landing == GridPoint{fixture.mouth.y, 1} &&
+                require(arrival.mouth == fixture.mouth && arrival.landing == GridPoint{fixture.shaftColumn, 1} &&
                             arrival.ant >= 4 && (game->lifeAt(arrival.landing.x, 1) & 0xf0) == 0x30,
                         "A saved black raider did not arrive as an actual soldier below the red mouth");
                 crossed = true;
@@ -635,7 +648,9 @@ void verifyRebirthPresentation(const Resources &resources, GameDesktop &dismissa
 void verifyCaptureAndRebirth(const Resources &resources) {
     const bool importedCapture =
         readEditionProfile(resources.dataDirectory() / editionProfileFilename).events.contains(3);
-    QuickGame game(resources, 16);
+    // This opening allows a heading-aligned pursuit before the guided capture.
+    constexpr std::uint16_t seed = 9;
+    QuickGame game(resources, seed);
     GameDesktop dismissal(resources, 30);
     GameDesktop timeout(resources, 30);
     dismissal.begin(game);
@@ -692,7 +707,7 @@ void verifyCaptureAndRebirth(const Resources &resources) {
             require(dismissal.key(game, 13) && timeout.key(game, 13),
                     "Spider attack picture did not dismiss");
 
-            QuickGame replacement(resources, 16);
+            QuickGame replacement(resources, seed);
             desktopFrame(timeout, replacement);
             require(!timeout.advancePresentation(0ms),
                     "Changing to a session with a lower capture count replayed the capture");
@@ -711,7 +726,7 @@ void verifyCaptureAndRebirth(const Resources &resources) {
                     "The captured player marker survived at the old surface position");
             require(rayTurn != 0, "No heading-aligned player pursuit occurred before capture");
             verifyRebirthPresentation(resources, dismissal, timeout, game);
-            std::cout << "Encounter seed 16 rendered " << pixels
+            std::cout << "Encounter seed " << seed << " rendered " << pixels
                       << " predator pixels, acquired a ray target at " << rayTurn
                       << ", captured at " << captureTurn << ", and rebirthed at " << turn << ".\n";
             return;

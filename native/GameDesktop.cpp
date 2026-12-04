@@ -148,8 +148,17 @@ struct GameDesktop::State {
         GridPoint point;
         bool below;
         Side side;
+        bool enteringNest{};
     };
     std::optional<LocalTarget> localPrimary;
+    std::chrono::milliseconds doubleClickInterval{500};
+    std::optional<std::chrono::steady_clock::time_point> eggDropPressDeadline;
+    void releaseEggDropMove(QuickGame &g, bool cancel = false) {
+        if (eggDropPressDeadline) {
+            eggDropPressDeadline.reset();
+            g.releaseEggDropMove(cancel);
+        }
+    }
     std::optional<GridPoint> brushCell;
     bool brushErase{}, brushOnMap{};
     void beginBrush(QuickGame &g, GridPoint at, bool alt, bool onMap) {
@@ -473,6 +482,13 @@ struct GameDesktop::State {
         const auto &window = *stack.window(Yard);
         return {layouts.at(Yard), {window.bounds.left, window.bounds.top}, rect(stack.chrome(Yard)->client)};
     }
+    bool expandedEditLayout() const {
+        const auto &window = *stack.window(Edit);
+        const auto original = layouts.at(Edit).front().rect;
+        return window.maximized ||
+               window.bounds.right - window.bounds.left != original.right() - original.left() ||
+               window.bounds.bottom - window.bounds.top != original.bottom() - original.top();
+    }
     Rect object(unsigned panel, int number) const {
         if (panel == Yard)
             return yardLayout().object(static_cast<std::size_t>(number));
@@ -486,10 +502,7 @@ struct GameDesktop::State {
         r.edges[2] += dx;
         r.edges[1] += dy;
         r.edges[3] += dy;
-        if (panel == Edit && number == 4 &&
-            (win.maximized ||
-             win.bounds.right - win.bounds.left != o[0].rect.right() - o[0].rect.left() ||
-             win.bounds.bottom - win.bounds.top != o[0].rect.bottom() - o[0].rect.top())) {
+        if (panel == Edit && number == 4 && expandedEditLayout()) {
             r.edges[2] = win.bounds.right - 2;
             r.edges[3] = win.bounds.bottom - 17;
         }
@@ -524,6 +537,13 @@ struct GameDesktop::State {
         r.edges[2] = std::min(r.right(), r.left() + g.viewColumns() * 16);
         r.edges[3] = std::min(r.bottom(), r.top() + g.viewRows() * 16);
         return r;
+    }
+    Rect editRibbon() const {
+        if (!expandedEditLayout())
+            return object(Edit, 21);
+        const auto v = viewport();
+        const auto &window = *stack.window(Edit);
+        return {{v.left(), v.bottom(), window.bounds.right - 2, window.bounds.bottom - 2}};
     }
     static int experimentRowHeight(Rect client) {
         return std::clamp((client.bottom() - client.top() - 10) /
@@ -906,13 +926,7 @@ void GameDesktop::State::renderPanel(const QuickGame &g, const WindowState &w) {
         const int mark = yellowMeter.top() + (100 - static_cast<int>(g.hungerSetpoint())) *
                                                  (yellowMeter.bottom() - yellowMeter.top()) / 100;
         canvas.fill({{yellowMeter.left(), mark, yellowMeter.right(), mark + 1}}, ink);
-        auto ribbon = object(Edit, 21);
-        if (w.maximized ||
-            w.bounds.right - w.bounds.left !=
-                layouts.at(Edit)[0].rect.right() - layouts.at(Edit)[0].rect.left() ||
-            w.bounds.bottom - w.bounds.top !=
-                layouts.at(Edit)[0].rect.bottom() - layouts.at(Edit)[0].rect.top())
-            ribbon = {{v.left(), v.bottom(), w.bounds.right - 2, w.bounds.bottom - 2}};
+        const auto ribbon = editRibbon();
         canvas.fill(ribbon, paper);
         std::string prompt;
         if (g.mode() == GameMode::Tutorial) {
@@ -1474,7 +1488,7 @@ void GameDesktop::State::click(QuickGame &g, unsigned id, int x, int y, bool alt
         return;
     }
     const auto &objs = layouts.at(id);
-    if (id == Edit && g.mode() == GameMode::Tutorial && object(Edit, 21).contains(x, y) &&
+    if (id == Edit && g.mode() == GameMode::Tutorial && editRibbon().contains(x, y) &&
         g.tutorialAction(TutorialAction::Acknowledge))
         return;
     if (id == Edit && viewport(g).contains(x, y)) {
@@ -1616,6 +1630,9 @@ GameDesktop::~GameDesktop() = default;
 void GameDesktop::setBuildLabel(std::string label) {
     state_->buildLabel = std::move(label);
 }
+void GameDesktop::setDoubleClickInterval(std::chrono::milliseconds interval) {
+    state_->doubleClickInterval = interval;
+}
 void GameDesktop::setAboutCredits(std::vector<std::string> credits) {
     state_->aboutCredits = std::move(credits);
     state_->aboutElapsed = {};
@@ -1625,12 +1642,14 @@ bool GameDesktop::advanceAbout(std::chrono::milliseconds elapsed) {
 }
 void GameDesktop::begin(QuickGame &g) {
     state_->localPrimary.reset();
+    state_->releaseEggDropMove(g);
     state_->brushCell.reset();
     state_->registerWindows(g.mode() == GameMode::Full);
     if (g.mode() == GameMode::Full) {
-        for (const auto panel : {Caste, Behavior, Map, Edit})
+        for (const auto panel : {Caste, Behavior, Map})
             state_->stack.show(panel);
     }
+    state_->stack.toggleMaximize(Edit);
     state_->bar.close();
     state_->inGame = true;
     state_->updateMenuAvailability();
@@ -1744,7 +1763,10 @@ bool GameDesktop::advancePresentation(std::chrono::milliseconds elapsed) {
         s.rebirthMs = -1;
     return true;
 }
-bool GameDesktop::advancePresentation(QuickGame &game, std::chrono::milliseconds elapsed) {
+bool GameDesktop::advancePresentation(QuickGame &game, std::chrono::milliseconds elapsed,
+                                      std::chrono::steady_clock::time_point now) {
+    if (state_->eggDropPressDeadline && now >= *state_->eggDropPressDeadline)
+        state_->releaseEggDropMove(game);
     state_->observe(game);
     return advancePresentation(elapsed);
 }
@@ -1815,6 +1837,7 @@ void GameDesktop::down(QuickGame &g, int x, int y, bool alt) {
 void GameDesktop::down(QuickGame &g, int x, int y, DesktopClick click, bool modifier) {
     auto &s = *state_;
     auto previousPrimary = std::exchange(s.localPrimary, std::nullopt);
+    s.releaseEggDropMove(g, click == DesktopClick::DoublePrimary && previousPrimary.has_value());
     s.founderMenu.cancel();
     s.observeResult(g);
     if (s.dismissPresentation())
@@ -1840,6 +1863,8 @@ void GameDesktop::down(QuickGame &g, int x, int y, DesktopClick click, bool modi
             // Movement may have changed the viewport between the two button presses.
             if (click == DesktopClick::DoublePrimary && previousPrimary) {
                 const auto &target = *previousPrimary;
+                if (target.enteringNest && g.yellow().underground)
+                    return;
                 g.commandAtWorld(target.point, alt, target.below, target.side);
                 return;
             }
@@ -1850,10 +1875,17 @@ void GameDesktop::down(QuickGame &g, int x, int y, DesktopClick click, bool modi
                                        g.underground(),
                                        g.viewedColony()};
                 const auto &p = s.localPrimary->point;
+                s.localPrimary->enteringNest = !g.underground() && !g.yellow().underground &&
+                                               g.isSurfaceEntrance(p);
                 if (g.foundingQueen() && g.lifeAt(p.x, p.y) == 0xff) {
                     s.founderMenu.press(x, y, s.canvas.bounds());
                     return;
                 }
+                // Pause the final step in case the second press changes the move to an egg drop.
+                const auto &target = *s.localPrimary;
+                if (g.commandAtWorld(target.point, alt, target.below, target.side) && g.holdEggDropMove())
+                    s.eggDropPressDeadline = std::chrono::steady_clock::now() + s.doubleClickInterval;
+                return;
             }
         }
     }
@@ -1954,6 +1986,7 @@ bool GameDesktop::key(QuickGame &g, int key) {
         return true;
     }
     s.localPrimary.reset();
+    s.releaseEggDropMove(g);
     if (s.dismissPresentation())
         return true;
     if (s.resultPhase == State::ResultPhase::Score) {

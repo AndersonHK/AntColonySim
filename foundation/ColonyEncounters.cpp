@@ -53,6 +53,8 @@ void ColonySimulation::newWorker(Colony &g, Side c, GridPoint p, int caste, int 
     worker.caste = caste;
     worker.direction = direction;
     worker.inside = inside;
+    if (!inside && caste == static_cast<int>(Nest::Caste::Worker))
+        worker.scentStrength = trailStartingCharge;
     worker.nestSide = c;
     worker.id = nextId_++;
 }
@@ -597,10 +599,13 @@ void ColonySimulation::hunt() {
         ++encounters_.caught;
     }
 }
-bool ColonySimulation::linkedRaidEntrance(GridPoint at, Side target) const {
-    return valid(at, false) && surface_.isEntrance(at.x, at.y) &&
-           surface_.entranceX(target == Side::Red, at.y) == at.x &&
-           nest_.tile(at.y, 0, target) == 0x18;
+std::optional<GridPoint> ColonySimulation::raidLanding(GridPoint at, Side target) const {
+    if (!valid(at, false) || !surface_.isEntrance(at.x, at.y) || nest_.flooded(1))
+        return std::nullopt;
+    const auto column = surface_.entranceColumnAt(target == Side::Red, at);
+    if (!column || nest_.tile(*column, 0, target) != 0x18 || nest_.tile(*column, 1, target) >= 0x20)
+        return std::nullopt;
+    return GridPoint{*column, 1};
 }
 
 bool ColonySimulation::patrolForRaid(Colony &home, Worker &soldier) {
@@ -611,8 +616,7 @@ bool ColonySimulation::patrolForRaid(Colony &home, Worker &soldier) {
 
     const auto &scent = red.scent[0];
     const auto canEnter = [&](GridPoint at) {
-        return linkedRaidEntrance(at, Side::Red) && scent.sample(at) && !nest_.flooded(1) &&
-               nest_.tile(at.y, 1, Side::Red) < 0x20;
+        return raidLanding(at, Side::Red) && scent.sample(at);
     };
     const auto recruit = [&] {
         soldier.raid = RaidPhase::Advancing;
@@ -692,32 +696,29 @@ void ColonySimulation::advanceRaider(Worker &w, Side own) {
 
     if (!w.inside) {
         const auto target = w.raid == RaidPhase::Advancing ? foe : own;
-        const GridPoint landing{w.at.y, 1};
-        const bool atMouth = linkedRaidEntrance(w.at, target) && !nest_.flooded(landing.y) &&
-                             nest_.tile(landing.x, landing.y, target) < 0x20;
-        if (atMouth &&
-            !occupant(landing, true, target)) {
+        const auto landing = raidLanding(w.at, target);
+        if (landing && !occupant(*landing, true, target)) {
             const auto entrance = w.at;
-            move(w, own, landing, true, static_cast<int>(GridDirection::South), target);
+            move(w, own, *landing, true, static_cast<int>(GridDirection::South), target);
             if (target == foe) {
                 ++encounters_.raidEntries;
                 if (blackSoldier) {
                     ++encounters_.blackRaidEntries;
-                    encounters_.lastBlackRaidEntry = {entrance, landing, entrance, w.id, false};
+                    encounters_.lastBlackRaidEntry = {entrance, *landing, entrance, w.id, false};
                     refreshBlackRaidRoute_ = turns_;
                 } else {
                     encounters_.raidHole = entrance;
-                    encounters_.raidLanding = landing;
+                    encounters_.raidLanding = *landing;
                 }
             } else {
                 ++encounters_.raidReturns;
-                encounters_.lastRaidReturn = {entrance, landing, entrance, w.id, w.carrying};
+                encounters_.lastRaidReturn = {entrance, *landing, entrance, w.id, w.carrying};
                 w.raid = w.carrying ? RaidPhase::Delivering : RaidPhase::Idle;
             }
             return;
         }
         if (blackSoldier && w.raid == RaidPhase::Advancing) {
-            if (atMouth)
+            if (landing)
                 return;
             w.raid = RaidPhase::Returning;
             surfaceForage(home, own, w, own);
@@ -780,7 +781,7 @@ void ColonySimulation::advanceRaider(Worker &w, Side own) {
     if (w.at.y == 1) {
         if (const auto exit = exitTile(physical, w.at.x)) {
             if (physical != own) {
-                const GridPoint mouth{surface_.entranceX(physical == Side::Red, w.at.x), w.at.x};
+                const auto mouth = surface_.entrance(physical == Side::Red, w.at.x).value();
                 ++encounters_.raidWithdrawals;
                 encounters_.lastRaidWithdrawal = {mouth, w.at, exit->first, w.id, w.carrying};
             }

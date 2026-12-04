@@ -38,9 +38,11 @@ void verifyQueenCare(Side side, QueenCare situation) {
     const bool loaded = situation == QueenCare::Carrying || situation == QueenCare::LocalAndCargo;
     const bool worker = situation != QueenCare::NoWorker && situation != QueenCare::LocalFood;
     const bool stock = situation != QueenCare::NoFood;
+    constexpr int shaft = 32;
     if (outside) {
+        save.set("MapA", 0x60, SurfaceWorld::surfaceX(red, shaft) * SurfaceWorld::height + shaft);
         world.readDos(save);
-        require(world.placeStartingEntrance(red, 32), "Could not construct the outside courier entrance");
+        require(world.placeStartingEntrance(red, shaft), "Could not construct the outside courier entrance");
     }
     const auto map = save.record(red ? "MapR" : "MapB");
     std::ranges::fill(map, std::uint8_t{0x2e});
@@ -55,8 +57,8 @@ void verifyQueenCare(Side side, QueenCare situation) {
         at(32, 10) = 0;
     if (outside) {
         for (int y = 1; y < 9; ++y)
-            at(32, y) = 0;
-        at(32, 0) = 0x18;
+            at(shaft, y) = 0;
+        at(shaft, 0) = 0x18;
     }
     const std::string list = red ? "Rlist" : "Blist";
     save.set(red ? "ListIndexR" : "ListIndexB", situation == QueenCare::Lost ? 4 : worker && !outside ? 3 : 2);
@@ -72,8 +74,9 @@ void verifyQueenCare(Side side, QueenCare situation) {
     if (situation == QueenCare::Lost)
         putActor(save, list, 3, {32, 10}, color + 0x12, 0);
     if (outside) {
-        const GridPoint start{world.entranceX(red, 32), 32};
-        const auto beside = gridNeighbor(start, red ? GridDirection::West : GridDirection::East);
+        const auto mouth = world.entrance(red, shaft);
+        require(mouth && mouth->y != shaft, "Outside courier fixture did not relocate its mouth");
+        const auto beside = gridNeighbor(*mouth, red ? GridDirection::West : GridDirection::East);
         require(world.antWalkable(beside.x, beside.y), "Outside courier fixture has no adjacent spawn");
         save.set("ListIndexA", 1);
         putActor(save, "Alist", 0, beside, color + 0x12, 0);
@@ -119,7 +122,7 @@ void verifyQueenCare(Side side, QueenCare situation) {
         const unsigned fetched = situation == QueenCare::Carrying ? 0u : (situation == QueenCare::Lost ? 2u : 1u);
         require(rescueTurn && outcome.queenAlive && outcome.queenMeals == 1 && outcome.eaten == 1 &&
                     outcome.queenReserve > 2 * Nourishment::unitsPerPoint &&
-                    outcome.queenReserve <= 12 * Nourishment::unitsPerPoint &&
+                    outcome.queenReserve <= 7 * Nourishment::unitsPerPoint &&
                     outcome.queenRationsFetched == fetched &&
                     outcome.food == 2 - static_cast<int>(fetched) + static_cast<int>(outcome.delivered),
                 "Queen delivery did not preserve physical ration custody and credit a single meal");
@@ -158,12 +161,13 @@ void checkQueenBasalCost(Side side) {
     for (unsigned turn = 0; turn < 64; ++turn)
         colony.step();
 
-    // Each lay here costs one point. A basal debit of two Q8.8 units per turn
+    // Each lay here costs 0.625 points. A basal debit of two Q8.8 units per turn
     // reaches exactly half a point at turn 64 and crosses it at turn 65.
     const auto &census = colony.census(side);
     const auto laid = census.laid;
-    const int expected = 42 - static_cast<int>(laid);
-    const auto expectedReserve = expected * Nourishment::unitsPerPoint - 64 * Nourishment::basalCostPerTurn;
+    const int afterLaying = 42 * Nourishment::unitsPerPoint - 5 * Nourishment::unitsPerPoint / 8 * laid;
+    const int expectedReserve = afterLaying - 64 * Nourishment::basalCostPerTurn;
+    const int expected = encodeDOSHealth(expectedReserve);
     colony.writeDos(save);
     require(census.queenAlive && laid && census.queenReserve == expectedReserve && save.get(health) == expected,
             "Resident queen spent too much basal reserve before the DOS rounding boundary");
@@ -176,7 +180,7 @@ void checkQueenBasalCost(Side side) {
     colony.writeDos(save);
     require(census.queenAlive && census.laid == laid &&
                 census.queenReserve == expectedReserve - Nourishment::basalCostPerTurn &&
-                save.get(health) == expected - 1,
+                save.get(health) == encodeDOSHealth(expectedReserve - Nourishment::basalCostPerTurn),
             "Resident queen spent too little basal reserve across the DOS rounding boundary");
 }
 
@@ -208,9 +212,9 @@ void checkMealThreshold(Side side, int initial) {
     colony.step();
     colony.step();
     const auto &census = colony.census(side);
-    const unsigned meals = initial <= 90 ? 1 : 0;
+    const unsigned meals = initial <= 95 ? 1 : 0;
     require(census.queenAlive &&
-                census.queenReserve == (static_cast<unsigned>(initial) + 10 * meals) *
+                census.queenReserve == (static_cast<unsigned>(initial) + 5 * meals) *
                     Nourishment::unitsPerPoint - 2 * Nourishment::basalCostPerTurn &&
                 census.queenMeals == meals && census.eaten == meals &&
                 census.queenRationsFetched == meals && census.food == 2 - static_cast<int>(meals),
@@ -258,7 +262,7 @@ void checkSeeking(Side side, int initial, bool sealed, bool flooded) {
         tail = head;
         head = next;
     }
-    const auto reserve = (initial + (shouldSeek ? 10 : 0)) * static_cast<int>(Nourishment::unitsPerPoint) -
+    const auto reserve = (initial + (shouldSeek ? 5 : 0)) * static_cast<int>(Nourishment::unitsPerPoint) -
                          turns * Nourishment::basalCostPerTurn -
                          static_cast<int>(moves) * Nourishment::movementCostPerStep;
     require(census.queenAlive && census.queenMeals == (shouldSeek ? 1u : 0u) &&
@@ -284,16 +288,21 @@ void checkLayingOnFood(Side side, unsigned pieces) {
     colony.readDos(save);
     world.random() = GameRandom(0);
     for (unsigned turn = 0; turn < 48; ++turn) {
+        const int before = colony.census(side).queenReserve;
         colony.step();
-        require((turn >= 31 || colony.queen(side) == queenHead) && nest.foodUnits(side) == static_cast<int>(pieces) &&
+        if (turn == 15)
+            require(before - colony.census(side).queenReserve == 5 * Nourishment::unitsPerPoint / 8 + Nourishment::basalCostPerTurn,
+                    "Laying one egg did not spend one eighth of a queen ration plus the basal turn cost");
+        require((turn >= 31 || colony.queen(side) == queenHead) && nest.foodUnits(side) + colony.census(side).queenMeals == pieces &&
                     colony.groundBroodAt(side, site) == (turn < 15 ? 0u : 1u),
                 "Laying on food moved the queen early, changed the pile, or stacked a second egg");
     }
+    const int remainingFood = nest.foodUnits(side);
     colony.writeDos(save);
     nest.writeDos(save);
     nest.readDos(save);
     colony.readDos(save);
-    require(nest.foodUnits(side) == static_cast<int>(pieces) && colony.groundBroodAt(side, site) == 1,
+    require(nest.foodUnits(side) == remainingFood && colony.groundBroodAt(side, site) == 1,
             "DOS restore lost the egg or its underlying food");
 }
 
@@ -369,7 +378,7 @@ void checkLayingTurnaround(Side side, bool aroundBend) {
                 colony.groundBroodAt(side, layingSite) == 1 &&
                 !nest.adultAt(layingSite.x, layingSite.y, side) &&
                 census.queenReserve == Nourishment::maximumReserve - (moves + 1) * Nourishment::basalCostPerTurn -
-                    moves * Nourishment::movementCostPerStep - Nourishment::unitsPerPoint,
+                    moves * Nourishment::movementCostPerStep - 5 * Nourishment::unitsPerPoint / 8,
             "A relocated queen failed to lay on the next stationary turn without disturbing brood or food");
 }
 
@@ -405,12 +414,12 @@ void checkPlayerQueenMeal(bool abdomen, bool offer, int reserve) {
         colony.step();
         nest.step();
     }
-    const bool accepted = reserve <= 90;
+    const bool accepted = reserve <= 95;
     require(turns > 1 && nest.yellow().x == (abdomen ? 33 : 36) && nest.yellow().y == 9 &&
                 nest.yellow().carryingFood == !accepted && census.queenMeals == static_cast<unsigned>(accepted) &&
                 census.eaten == census.queenMeals && !census.queenRationsFetched && !census.food &&
                 colony.encounters().refused == static_cast<unsigned>(!accepted) &&
-                census.queenReserve == (reserve + (accepted ? 10 : 0)) * Nourishment::unitsPerPoint -
+                census.queenReserve == (reserve + (accepted ? 5 : 0)) * Nourishment::unitsPerPoint -
                     turns * Nourishment::basalCostPerTurn,
             "Queen ration handoff failed to conserve the physical piece or credit the meal");
     nest.writeDos(save);
@@ -459,8 +468,9 @@ void checkFractionalSurplus() {
                 live.queenReserve < Nourishment::unitsPerPoint / 2 && !live.laid,
             "Basal cost killed the queen before her scheduled laying turn");
     colony.step();
-    require(live.laid == 1 && live.queenReserve == 0, "Laying failed to spend the remaining queen reserve");
-    colony.step();
+    require(live.laid == 0 && live.queenReserve > 0, "An underfunded queen laid an egg");
+    for (int turn = 0; turn < 128 && live.queenAlive; ++turn)
+        colony.step();
     const auto at = colony.queen(Side::Black);
     require(!live.queenAlive && live.queenReserve == 0 &&
                 colony.corpseAt({at.x, at.y, CombatPlane::BlackNest}) == AntCorpse::Black &&
@@ -472,9 +482,9 @@ void checkFractionalSurplus() {
 
 void checkQueenCare() {
     checkFractionalSurplus();
-    checkPlayerQueenMeal(false, false, 90);
-    checkPlayerQueenMeal(true, false, 90);
-    checkPlayerQueenMeal(true, true, 90);
+    checkPlayerQueenMeal(false, false, 95);
+    checkPlayerQueenMeal(true, false, 95);
+    checkPlayerQueenMeal(true, true, 95);
     checkPlayerQueenMeal(false, false, 100);
     for (const auto side : {Side::Black, Side::Red}) {
         checkQueenBasalCost(side);
@@ -482,7 +492,7 @@ void checkQueenCare() {
             checkLayingOnFood(side, pieces);
         checkLayingTurnaround(side, false);
         checkLayingTurnaround(side, true);
-        for (const int initial : {89, 90, 91})
+        for (const int initial : {94, 95, 96})
             checkMealThreshold(side, initial);
         checkSeeking(side, 30, false, false);
         checkSeeking(side, 31, false, false);

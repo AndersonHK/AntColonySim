@@ -17,10 +17,6 @@ void writeWord(DosSimSave &save, std::string_view name, unsigned value) {
     save.set(name, static_cast<std::uint16_t>(value));
 }
 
-constexpr bool surfaceWater(std::uint8_t tile) noexcept {
-    return tile >= 0x74 && tile <= 0x77;
-}
-
 constexpr std::array holeRecords{"HoleMapB", "HoleMapR"};
 constexpr std::array lastHoleRecords{"LastNewHoleB", "LastNewHoleR"};
 constexpr std::array lastExitRecords{"LastNewExitB", "LastNewExitR"};
@@ -34,12 +30,23 @@ void SurfaceWorld::writeDos(DosSimSave &save) const {
         std::ranges::copy(ground_[x], map.subspan(x * height, height).begin());
     for (std::size_t side = 0; side < entrances_.size(); ++side) {
         auto holes = save.record(holeRecords[side]);
-        for (std::size_t y = 0; y < entrances_[side].size(); ++y)
-            holes[y] = static_cast<std::uint8_t>(entrances_[side][y]);
-        const auto y = lastEntranceColumns_[side];
-        if (const auto x = entrances_[side][y]) {
-            writeDosPoint(save, lastHoleRecords[side], {x, y});
-            writeDosPoint(save, lastExitRecords[side], {y, 0});
+        // Older colonies can have existing mouths outside their column's band.
+        bool storesRows = true;
+        for (int c = 0; c < nestColumns; ++c) {
+            const auto p = entrances_[side][c];
+            if (p.x && (p.x != surfaceX(side != 0, c) || !p.y))
+                storesRows = false;
+        }
+        for (int c = 0; c < nestColumns; ++c) {
+            const auto p = entrances_[side][c];
+            holes[c] = static_cast<std::uint8_t>(storesRows ? p.y : p.x);
+        }
+        const auto column = lastEntranceColumns_[side];
+        const auto mouth = entrances_[side][column];
+        if (mouth.x) {
+            writeDosPoint(save, lastHoleRecords[side], mouth);
+            // DOS always wrote zero in the second component for a roof exit.
+            writeDosPoint(save, lastExitRecords[side], {column, storesRows ? 1 : 0});
         }
     }
     for (std::size_t i = 0; i < bugs_.size(); ++i) {
@@ -195,11 +202,11 @@ void YardLife::writeDos(DosSimSave &save) const {
     save.set("RainCnt", rainTurns_);
     save.set("ClearRainFlag", raining() || clearImportedRain_);
     auto map = save.record("MapA");
-    for (std::size_t x = 0; x < SurfaceWorld::width; ++x) {
-        for (std::size_t y = 0; y < SurfaceWorld::height; ++y) {
-            const auto tile = wetTiles_[y * SurfaceWorld::width + x];
-            if (surfaceWater(tile))
-                map[x * SurfaceWorld::height + y] = tile;
+    for (int x = 0; x < SurfaceWorld::width; ++x) {
+        for (int y = 0; y < SurfaceWorld::height; ++y) {
+            auto &ground = map[x * SurfaceWorld::height + y];
+            // An aging raindrop can outlive the grass when a mound is built on it.
+            ground = static_cast<std::uint8_t>(surfaceTile(x, y, ground));
         }
     }
     for (std::size_t i = 0; i < drops_.size(); ++i) {

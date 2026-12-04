@@ -75,8 +75,11 @@ GridPoint center(ui::Rect box) {
 }
 
 void clickTools(const Resources &resources, GameDesktop &desktop, QuickGame &game, int row = 0) {
-    const auto button = center(ui::readWindow(resources, 0).at(7).rect);
-    click(desktop, game, button.x, button.y);
+    const auto layout = ui::readWindow(resources, 0);
+    const auto button = center(layout.at(7).rect);
+    const auto view = desktop.viewBounds();
+    click(desktop, game, button.x + view[0] - layout.at(4).rect.left(),
+          button.y + view[1] - layout.at(4).rect.top());
     click(desktop, game, 110, 88 + 20 * row);
 }
 
@@ -147,9 +150,10 @@ void checkDesktopTutorial(const Resources &resources, GameDesktop &desktop, Open
     require(game->mode() == GameMode::Tutorial &&
                 game->tutorial().lesson() == TutorialLesson::Welcome,
             "The Tutorial desktop started beyond the welcome lesson");
-    require(desktop.key(*game, 13), "Tutorial desktop did not handle the acknowledgment key");
+    const auto view = desktop.viewBounds();
+    click(desktop, *game, view[0] + 6, view[3] + 3);
     require(game->tutorial().lesson() == TutorialLesson::Dig,
-            "Tutorial acknowledgment did not advance the lesson");
+            "Clicking the maximized Tutorial ribbon did not advance the lesson");
     antcolonysim::test::renderDesktop(desktop, *game, next);
     require(welcome != next, "Tutorial did not redraw guidance after acknowledgment");
     const auto player = game->yellow();
@@ -244,8 +248,7 @@ bool matchesPicture(const Resources &resources, const Frame &frame, const Indexe
     return true;
 }
 
-void requireFullOpeningLayout(const Resources &resources, const GameDesktop &desktop,
-                              const Frame &frame) {
+void requireFullOpeningPanels(const Resources &resources, const Frame &frame) {
     const auto map = ui::readWindow(resources, 1).front().rect;
     const auto yard = ui::readWindow(resources, 25).front().rect;
     const ui::Rect startingMap{{yard.left(), yard.top(), yard.left() + (map.right() - map.left()),
@@ -277,6 +280,10 @@ void requireFullOpeningLayout(const Resources &resources, const GameDesktop &des
         require(exposed > 0 && drawn > exposed / 2,
                 "Full Game did not open Map, Behavior and Caste behind the local view");
     }
+}
+
+void requireFullOpeningReminder(const Resources &resources, const GameDesktop &desktop,
+                                const Frame &frame) {
     const auto warnings = ui::stringList(resources, 1020);
     const auto &prompt = warnings.at(3);
     const ui::BitmapFont font(resources.fontFile(1));
@@ -331,7 +338,7 @@ void checkDesktopFounderHandoff(const Resources &resources, const std::filesyste
         "Full Game did not begin with a controllable winged founder and no resident black queen");
     Frame frame(QuickGame::width * QuickGame::height);
     antcolonysim::test::renderDesktop(desktop, *game, frame);
-    requireFullOpeningLayout(resources, desktop, frame);
+    requireFullOpeningReminder(resources, desktop, frame);
     const auto startup = desktop.snapshot(*game);
     const GridPoint initialAt{initial.x, initial.y};
     require(visibleTile(frame, desktop, *game, initialAt) ==
@@ -339,6 +346,15 @@ void checkDesktopFounderHandoff(const Resources &resources, const std::filesyste
                                TileSprite{static_cast<std::uint8_t>(0x40 + initial.direction),
                                           Surface, None}),
             "The fresh Full Game rendered a worker in place of the original surface founder");
+
+    constexpr int titleButtonInset = 7;
+    click(desktop, *game, desktop.width() - titleButtonInset, MenuBar::barHeight + 8);
+    desktop.observe(*game);
+    antcolonysim::test::renderDesktop(desktop, *game, frame);
+    requireFullOpeningPanels(resources, frame);
+    const auto edit = ui::readWindow(resources, 0).front().rect;
+    click(desktop, *game, edit.right() - titleButtonInset, edit.top() + 8);
+    desktop.observe(*game);
 
     moveDesktopFounderToSite(desktop, *game);
     chooseFounderDig(resources, desktop, *game);
@@ -429,7 +445,7 @@ void checkDesktopFounderHandoff(const Resources &resources, const std::filesyste
         "First worker birth did not render all seven original egg stages and the birth picture");
     Frame retained(frame.size());
     antcolonysim::test::composeFrame(startup.view(), retained);
-    requireFullOpeningLayout(resources, desktop, retained);
+    requireFullOpeningReminder(resources, desktop, retained);
     require(desktop.key(*game, 13), "The first worker birth picture could not be dismissed");
     antcolonysim::test::renderDesktop(desktop, *game, frame);
     require(visibleTile(frame, desktop, *game, birth) ==
@@ -915,7 +931,8 @@ void requireMatureReturn(QuickGame &game) {
             for (int y = 1; y < Nest::height; ++y)
                 open += game.groundAt(x, y) < 0x20;
         require(open > 16, "Strategic return did not regenerate a mature excavated nest");
-        require(game.groundAt(32, 0) == 0x18 && save.get(red ? "HoleMapR" : "HoleMapB", 32) > 0,
+        const int entrance = game.lastEntranceColumn(side);
+        require(game.groundAt(entrance, 0) == 0x18 && game.surfaceEntrance(side, entrance),
                 "The regenerated nest entrance was disconnected from the surface");
         require(census.food == 0 && census.eggs == 0,
                 "Strategic return reused the previous local nest stock or brood");
@@ -951,7 +968,7 @@ void checkDesktopStrategicReturn(const Resources &resources, const std::filesyst
                     strategicDestinationSeed &&
                 game->simulation().census(Side::Black).queenAlive &&
                 game->simulation().census(Side::Red).adults() == 0 &&
-                game->toDos().get("HoleMapR", 32) == 0,
+                game->lastEntranceColumn(Side::Red) == 0,
             "The destination did not use its own seed and colony demographics");
     requireSeededRocks(*game, strategicDestinationSeed);
     auto restored = roundTrip(resources, desktop, *game, path);
@@ -1009,8 +1026,9 @@ void checkGroundArtwork(GameDesktop &desktop, QuickGame &game, const Tiles &bank
     Frame frame(QuickGame::width * QuickGame::height);
     antcolonysim::test::renderDesktop(desktop, game, frame);
     for (const auto &[at, tile] : expectedTiles) {
-        require(game.groundAt(at.x, at.y) == tile && game.lifeAt(at.x, at.y) == 0,
-                "A room fixture did not expose its source-layout ground tile");
+        if (game.groundAt(at.x, at.y) != tile || game.lifeAt(at.x, at.y) != 0)
+            throw std::runtime_error("A room fixture did not expose its source-layout ground tile at (" +
+                                     std::to_string(at.x) + "," + std::to_string(at.y) + ")");
         require(visibleTile(frame, desktop, game, at) == originalSprite(bank, game, at),
                 "The local view drew different pixels from the installed ground artwork");
     }
@@ -1020,13 +1038,16 @@ void checkKitchenForaging(const Resources &resources, QuickGame &source) {
     // Use the reloaded kitchen so the exercise also checks its restored movement rules.
     GameDesktop desktop(resources, 30);
     desktop.begin(source);
-    const int surfaceX = source.toDos().get("HoleMapB", 32);
-    const GridPoint mouth{surfaceX, 32};
-    require(surfaceX > 0 && source.groundAt(mouth.x, mouth.y) == 0x86,
-            "The regenerated kitchen entrance did not use the indoor plain-floor hole tile");
+    const int entrance = source.lastEntranceColumn(Side::Black);
+    const auto pairedMouth = source.surfaceEntrance(Side::Black, entrance);
+    require(pairedMouth.has_value(), "The regenerated kitchen lacked a paired surface entrance");
+    const auto mouth = *pairedMouth;
+    const auto holeTile = source.groundAt(mouth.x, mouth.y);
+    require(holeTile >= 0x80 && holeTile <= 0x8f,
+            "The regenerated kitchen entrance did not use an indoor hole tile");
     source.showPlane(true, Side::Black);
-    source.centerAt(32, 0);
-    clickWorld(desktop, source, {32, 0}, false);
+    source.centerAt(entrance, 0);
+    clickWorld(desktop, source, {entrance, 0}, false);
     for (int t = 0; t < 40 && source.yellow().underground; ++t)
         source.update(125ms);
     const auto outside = source.yellow();
@@ -1034,18 +1055,31 @@ void checkKitchenForaging(const Resources &resources, QuickGame &source) {
                 std::abs(outside.y - mouth.y) <= 1,
             "The yellow ant did not emerge through the kitchen entrance");
 
-    std::optional<GroundTile> ration;
-    for (const auto direction : clockwiseDirections) {
-        const auto at = gridNeighbor(GridPoint{outside.x, outside.y}, direction);
-        if (at.x < 0 || at.y < 0 || at.x >= SurfaceWorld::width || at.y >= SurfaceWorld::height)
-            continue;
-        const auto tile = source.groundAt(at.x, at.y);
-        if (tile < 4 && !source.lifeAt(at.x, at.y)) {
-            ration = GroundTile{at, tile};
-            break;
+    constexpr int width = SurfaceWorld::width;
+    constexpr int height = SurfaceWorld::height;
+    std::array<std::uint8_t, width * height> passable{};
+    const std::array start{GridPoint{outside.x, outside.y}};
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            passable[y * width + x] = source.groundAt(x, y) <= 0x90 &&
+                                       (!source.lifeAt(x, y) || GridPoint{x, y} == start.front());
         }
     }
-    require(ration.has_value(), "The indoor food fixture found no accessible floor beside the ant");
+    DistanceField routes(width, height);
+    routes.rebuild(passable, start);
+    std::optional<GroundTile> ration;
+    int distance = width * height;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const int candidate = routes.distance({x, y});
+            const auto tile = source.groundAt(x, y);
+            if (candidate > 0 && candidate < distance && tile < 4) {
+                ration = GroundTile{{x, y}, tile};
+                distance = candidate;
+            }
+        }
+    }
+    require(ration.has_value(), "The indoor food fixture found no floor reachable from the entrance");
     const auto [foodAt, floor] = *ration;
     auto save = source.toDos();
     // In DOS the first food tile in each four-tile family encodes one ration over that floor.
@@ -1055,17 +1089,17 @@ void checkKitchenForaging(const Resources &resources, QuickGame &source) {
     desktop.begin(*game);
     game->centerAt(foodAt.x, foodAt.y);
     clickWorld(desktop, *game, foodAt, true);
-    for (int t = 0; t < 4 && !game->yellow().carryingFood; ++t)
+    for (int t = 0; t < distance + 8 && !game->yellow().carryingFood; ++t)
         game->update(125ms);
     require(game->yellow().carryingFood && game->groundAt(foodAt.x, foodAt.y) == floor,
             "The yellow ant could not pick up indoor food or restore the original floor");
 
     game->centerAt(mouth.x, mouth.y);
     clickWorld(desktop, *game, mouth, false);
-    for (int t = 0; t < 16 && !game->yellow().underground; ++t)
+    for (int t = 0; t < distance + 16 && !game->yellow().underground; ++t)
         game->update(125ms);
     const auto inside = game->yellow();
-    require(inside.underground && inside.colony == Side::Black && inside.x == 32 && inside.y == 1 &&
+    require(inside.underground && inside.colony == Side::Black && inside.x == entrance && inside.y == 1 &&
                 inside.carryingFood,
             "The yellow ant did not re-enter through the same kitchen entrance with the ration");
     game->centerAt(inside.x, inside.y);
@@ -1088,7 +1122,7 @@ void checkDesktopHouseArtwork(const Resources &resources, const std::filesystem:
     selectStrategicPatch(resources, desktop, *game, kitchenPatch);
     require(game->toDos().get("TERRAINset") == 1 && game->underground(),
             "A strategic kitchen transfer did not activate the indoor terrain");
-    checkGroundArtwork(desktop, *game, house, {23, 9}, {{{23, 0}, 0x1e}, {{19, 10}, 0x2e}});
+    checkGroundArtwork(desktop, *game, house, {16, 9}, {{{4, 0}, 0x1e}, {{6, 10}, 0x2e}});
     game->showPlane(false, Side::Black);
     checkGroundArtwork(desktop, *game, house, {47, 26}, {{{45, 18}, 0x62}, {{45, 35}, 0xc1}});
     const auto kitchenGround = surfaceSnapshot(*game);
@@ -1263,8 +1297,9 @@ void checkRockAdjacentFounding(const Resources &resources) {
     clickWorld(desktop, game, site, alternateWorldAction(DesktopClick::DoublePrimary, false));
     for (int turn = 0; turn < 96 && !game.yellow().underground; ++turn)
         game.update(125ms);
-    require(game.yellow().underground && game.yellow().x == site.y &&
-                game.groundAt(site.y, 0) == 0x18,
+    const int shaft = site.x;
+    require(game.yellow().underground && game.yellow().x == shaft &&
+                game.groundAt(shaft, 0) == 0x18 && game.surfaceEntrance(Side::Black, shaft) == site,
             "The founding queen could not enter the shaft beside the rock");
     game.showPlane(false, Side::Black);
     require(game.groundAt(site.x, site.y) == 0x50, "The new shaft lacked its surface link");
@@ -1273,8 +1308,8 @@ void checkRockAdjacentFounding(const Resources &resources) {
         if (test::rockTile(previous[i]))
             require(afterFounding[i] == previous[i], "Founding changed a seeded rock footprint");
     game.showPlane(true, Side::Black);
-    game.centerAt(site.y, 0);
-    clickWorld(desktop, game, {site.y, 0}, false);
+    game.centerAt(shaft, 0);
+    clickWorld(desktop, game, {shaft, 0}, false);
     for (int turn = 0; turn < 32 && game.yellow().underground; ++turn)
         game.update(125ms);
     require(!game.yellow().underground && game.groundAt(site.x, site.y) == 0x50,

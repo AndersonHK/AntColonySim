@@ -63,10 +63,10 @@ void LocalWorldRenderer::render(const QuickGame &game, std::span<std::uint32_t> 
             const auto &cell = scene.cells[row * columns + col];
             const auto *image = &groundImages_[cell.ground];
             if (cell.scent) {
-                bank.packScent(composed, *cell.scent, cell.sprite, cell.corpse);
+                bank.packScent(composed, *cell.scent, cell.sprite, cell.brood, cell.corpse);
                 image = &composed;
-            } else if (cell.sprite || cell.corpse) {
-                bank.compose(composed, cell.ground, cell.sprite, cell.corpse);
+            } else if (cell.sprite || cell.brood || cell.corpse) {
+                bank.compose(composed, cell.ground, cell.sprite, cell.brood, cell.corpse);
                 image = &composed;
             }
             const auto topLeft = frame.begin() + row * side * width + col * side;

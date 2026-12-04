@@ -113,8 +113,6 @@ struct SpriteRow {
 };
 
 SpriteRow spriteRow(SpriteTile tile, std::size_t y) {
-    if (tile.bytes.empty())
-        return {};
     const auto bytes = tile.bytes.subspan(y * lifeRowBytes, lifeRowBytes);
     SpriteRow row{rowBits(bytes, 0), planeRows(bytes.subspan(4))};
     const auto invert = rowBits(bytes, 2);
@@ -124,26 +122,29 @@ SpriteRow spriteRow(SpriteTile tile, std::size_t y) {
     return row;
 }
 
-SpriteRow spriteRow(SpriteTile lower, SpriteTile upper, std::size_t y) {
-    auto row = spriteRow(upper, y);
-    if (lower.bytes.empty())
-        return row;
-    auto behind = spriteRow(lower, y);
-    for (std::size_t plane = 0; plane < row.colors.size(); ++plane) {
-        behind.colors[plane] ^= (behind.colors[plane] ^ row.colors[plane]) & row.coverage;
-        behind.invert[plane] = (behind.invert[plane] & ~row.coverage) ^ row.invert[plane];
+SpriteRow spriteRow(std::span<const SpriteTile> layers, std::size_t y) {
+    SpriteRow composite;
+    for (const auto &tile : layers) {
+        if (tile.bytes.empty())
+            continue;
+        const auto row = spriteRow(tile, y);
+        for (std::size_t plane = 0; plane < row.colors.size(); ++plane) {
+            composite.colors[plane] ^= (composite.colors[plane] ^ row.colors[plane]) & row.coverage;
+            composite.invert[plane] = (composite.invert[plane] & ~row.coverage) ^ row.invert[plane];
+        }
+        composite.coverage |= row.coverage;
     }
-    behind.coverage |= row.coverage;
-    return behind;
+    return composite;
 }
 
 template <class Output>
-void paintTileIndices(std::span<const std::uint8_t> ground, SpriteTile upper, SpriteTile lower,
+void paintTileIndices(std::span<const std::uint8_t> ground, std::span<const SpriteTile> layers,
                       Output output) {
+    const bool hasSprites = std::ranges::any_of(layers, [](const auto &tile) { return !tile.bytes.empty(); });
     for (std::size_t y = 0; y < tileArchive::side; ++y) {
         auto row = planeRows(ground.subspan(y * groundRowBytes, groundRowBytes));
-        if (!upper.bytes.empty() || !lower.bytes.empty()) {
-            const auto sprite = spriteRow(lower, upper, y);
+        if (hasSprites) {
+            const auto sprite = spriteRow(layers, y);
             for (std::size_t plane = 0; plane < row.size(); ++plane) {
                 row[plane] ^= (row[plane] ^ sprite.colors[plane]) & sprite.coverage;
                 row[plane] ^= sprite.invert[plane];
@@ -172,12 +173,15 @@ void Tiles::draw(std::span<std::uint32_t, pixelCount> destination, std::uint8_t 
 }
 
 void Tiles::compose(std::span<std::uint32_t, pixelCount> destination, std::uint8_t groundTile,
-                    std::optional<TileSprite> sprite, std::optional<TileSprite> underlay) const
+                    std::optional<TileSprite> front, std::optional<TileSprite> middle,
+                    std::optional<TileSprite> back) const
 {
     const auto ground = std::span{terrain_}.subspan(static_cast<std::size_t>(groundTile) * groundBytes,
                                                    groundBytes);
-    paintTileIndices(ground, spriteTile(sprite, surfaceLife_, nestLife_, corpseLife_),
-                     spriteTile(underlay, surfaceLife_, nestLife_, corpseLife_),
+    const std::array layers{spriteTile(back, surfaceLife_, nestLife_, corpseLife_),
+                            spriteTile(middle, surfaceLife_, nestLife_, corpseLife_),
+                            spriteTile(front, surfaceLife_, nestLife_, corpseLife_)};
+    paintTileIndices(ground, layers,
                      [&](std::size_t pixel, unsigned index) { destination[pixel] = palette_[index]; });
 }
 
@@ -186,7 +190,7 @@ Tiles::HeatIndices Tiles::buildHeatIndices() const {
     for (std::size_t band = 0; band < result.size() / pixelCount; ++band) {
         const auto tile = band == 0 ? 0 : 240 + band;
         const auto ground = std::span{terrain_}.subspan(tile * groundBytes, groundBytes);
-        paintTileIndices(ground, {}, {}, [&](std::size_t pixel, unsigned index) {
+        paintTileIndices(ground, {}, [&](std::size_t pixel, unsigned index) {
             result[band * pixelCount + pixel] = static_cast<std::uint8_t>(index);
         });
     }
@@ -194,19 +198,21 @@ Tiles::HeatIndices Tiles::buildHeatIndices() const {
 }
 
 void Tiles::packScent(std::span<std::uint32_t, pixelCount> destination,
-                     SurfaceScentField::Concentration concentration, std::optional<TileSprite> sprite,
-                     std::optional<TileSprite> underlay) const {
+                     SurfaceScentField::Concentration concentration,
+                     std::optional<TileSprite> front, std::optional<TileSprite> middle,
+                     std::optional<TileSprite> back) const {
     const std::uint32_t base = scentPixelFlag | std::min(concentration, SurfaceScentField::maximum);
-    const auto upper = spriteTile(sprite, surfaceLife_, nestLife_, corpseLife_);
-    const auto lower = spriteTile(underlay, surfaceLife_, nestLife_, corpseLife_);
-    if (upper.bytes.empty() && lower.bytes.empty()) {
+    if (!front && !middle && !back) {
         for (std::uint32_t pixel = 0; pixel < pixelCount; ++pixel)
             destination[pixel] = base | (pixel << 9);
         return;
     }
 
+    const std::array layers{spriteTile(back, surfaceLife_, nestLife_, corpseLife_),
+                            spriteTile(middle, surfaceLife_, nestLife_, corpseLife_),
+                            spriteTile(front, surfaceLife_, nestLife_, corpseLife_)};
     for (std::size_t y = 0; y < tileArchive::side; ++y) {
-        const auto row = spriteRow(lower, upper, y);
+        const auto row = spriteRow(layers, y);
         for (std::size_t x = 0; x < tileArchive::side; ++x) {
             const auto mask = 0x8000u >> x;
             const auto pixel = static_cast<std::uint32_t>(y * tileArchive::side + x);

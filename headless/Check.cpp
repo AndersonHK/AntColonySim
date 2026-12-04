@@ -1,5 +1,6 @@
 #include "../tests/IndexedFrameOracle.h"
 #include "Opening.h"
+#include "DosSimPoint.h"
 #include "GameDesktop.h"
 #include "Resources.h"
 #include "LocalTables.h"
@@ -269,6 +270,15 @@ void verifySession(const std::filesystem::path &path, const std::filesystem::pat
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     require(restored->turns() == static_cast<unsigned>(saved.get("GameTime")),
             "DOS game time changed on load");
+    for (const auto side : {Nest::Colony::Black, Nest::Colony::Red}) {
+        const auto links = saved.record(side == Nest::Colony::Black ? "HoleMapB" : "HoleMapR");
+        const bool storesRows = readDosPoint(saved, side == Nest::Colony::Black ? "LastNewExitB" : "LastNewExitR").y == 1;
+        for (int column = 0; column < Nest::width; ++column) {
+            const auto mouth = restored->surfaceEntrance(side, column).value_or(GridPoint{});
+            require((storesRows ? mouth.y : mouth.x) == links[column],
+                    "DOS entrance links changed on load");
+        }
+    }
     const auto &black = restored->simulation().census(Nest::Colony::Black);
     const auto &red = restored->simulation().census(Nest::Colony::Red);
     std::cout << "restored_turns=" << restored->turns() << " bytes=" << DosSimSave::wireSize

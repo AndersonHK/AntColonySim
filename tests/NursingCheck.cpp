@@ -27,7 +27,7 @@ struct Nursery {
     ColonySimulation colony;
 
     explicit Nursery(int stage = 4, bool olderNearby = false, int caste = 0x10, int cycle = 2,
-                     std::uint8_t floorTile = 0)
+                     std::uint8_t floorTile = 0, GridDirection heading = GridDirection::East)
         : colony(surface, nest, {}, GameMode::Experimental) {
         DosSimSave save;
         save.set("MeMode", 2);
@@ -49,7 +49,7 @@ struct Nursery {
         save.set("ListIndexB", olderNearby ? 5 : 4);
         append(0, {34, 8}, 0x62, 9);
         append(1, {33, 8}, 0x6a, 9);
-        append(2, {stage == 1 ? 31 : 29, 8}, caste + 2, 1);
+        append(2, {stage == 1 ? 31 : 29, 8}, caste + static_cast<int>(heading), 1);
         append(3, {32, 8}, stage, 8);
         if (olderNearby)
             append(4, {31, 7}, 6, 8);
@@ -170,6 +170,34 @@ void checkTransport(std::uint8_t floorTile) {
     requireBroodAccounting(nursery);
 }
 
+void checkNurseDropFacing(bool alreadyFacing) {
+    constexpr GridPoint nurse{31, 8};
+    constexpr auto direction = GridDirection::SouthWest;
+    const auto target = gridNeighbor(nurse, direction);
+    Nursery nursery(1, false, 0x10, 2, 0, alreadyFacing ? direction : GridDirection::East);
+    nursery.colony.step();
+    const auto pickup = heldBrood(nursery);
+    require(pickup && pickup->at == nurse && pickup->stage == 1 && !nursery.census().broodRelocations,
+            "The nurse did not pick up the egg before attempting the adjacent drop");
+
+    nursery.colony.step();
+    if (!alreadyFacing) {
+        const auto turned = heldBrood(nursery);
+        require(turned && turned->at == nurse && turned->stage == pickup->stage &&
+                    !nursery.colony.groundBroodAt(Side::Black, target) && !nursery.census().broodRelocations &&
+                    (nursery.nest.adultAt(nurse.x, nurse.y, Side::Black) & 7) == static_cast<int>(direction),
+                "Facing the adjacent drop site consumed cargo or failed to turn in place");
+        // The selected cell remains available even though the west cell now has more room.
+        require(nursery.nest.editTunnel(29, 10, Side::Black, true),
+                "Could not narrow the floor around the selected drop site");
+        nursery.colony.step();
+    }
+    require(!heldBrood(nursery) && nursery.census().broodRelocations == 1 &&
+                nursery.colony.groundBroodAt(Side::Black, target) == 1 &&
+                (nursery.nest.adultAt(nurse.x, nurse.y, Side::Black) & 7) == static_cast<int>(direction),
+            "The facing nurse did not drop on the selected cell on its next tick");
+}
+
 void checkFreshPickup(bool olderNearby) {
     Nursery nursery(1, olderNearby, 0x10, 15);
     constexpr auto side = Side::Black;
@@ -197,6 +225,64 @@ void checkFreshPickup(bool olderNearby) {
     }
     require(groundAtSource == 1 && carried == 1,
             "Saving a fresh pickup serialized a second ground egg at its old site");
+    requireBroodAccounting(nursery);
+}
+
+void checkFreshQueenRing() {
+    Nursery nursery(1);
+    constexpr auto side = Side::Black;
+    constexpr GridPoint head{34, 8}, laying{32, 8}, upper{32, 7}, lower{32, 9};
+    DosSimSave save;
+    nursery.nest.writeDos(save);
+    nursery.colony.writeDos(save);
+    auto map = save.record("MapB");
+    std::ranges::fill(map, std::uint8_t{0x2e});
+    for (int x = 26; x <= 35; ++x)
+        for (int y = 7; y <= 9; ++y)
+            save.set("MapB", x >= 28 && x <= 30 ? 0x15 : 0, x * Nest::height + y);
+    const auto appendEgg = [&](std::size_t slot, GridPoint at) {
+        save.set("BlistX", at.x, slot);
+        save.set("BlistY", at.y, slot);
+        save.set("BlistT", 1, slot);
+        save.set("BlistM", 8, slot);
+    };
+    save.set("BlistM", 2, 2); // An initially free worker can fill the nursery vacancy.
+    appendEgg(3, upper);
+    appendEgg(4, lower);
+    save.set("ListIndexB", 5);
+    save.set("ListIndexA", 1);
+    save.set("AlistX", 60, 0);
+    save.set("AlistY", 20, 0);
+    save.set("AlistT", 0x12, 0);
+    save.set("AlistM", 2, 0);
+    nursery.surface.readDos(save);
+    nursery.nest.readDos(save);
+    nursery.colony.readDos(save);
+    nursery.colony.setAllocation(false, {0, 0, 100});
+
+    const auto laid = nursery.census().laid;
+    for (unsigned cycle = 3; cycle <= 32; ++cycle) {
+        if (cycle % 16 == 0)
+            nursery.surface.random() = GameRandom(1);
+        nursery.colony.step();
+        require(nursery.colony.queen(side) == head, "Nursed brood displaced the laying queen");
+        if (cycle == 3)
+            require(nursery.census().carriedBrood == 1 &&
+                        nursery.colony.groundBroodAt(side, upper) + nursery.colony.groundBroodAt(side, lower) == 1,
+                    "A spare nurse ignored both fresh eggs beside the queen");
+        if (cycle == 16)
+            require(nursery.census().broodRelocations >= 2 && nursery.census().laid == laid + 1 &&
+                        nursery.colony.groundBroodAt(side, laying) == 1 &&
+                        !nursery.colony.groundBroodAt(side, upper) && !nursery.colony.groundBroodAt(side, lower),
+                    "The nurse did not clear the young ring brood before the first laying turn");
+    }
+    unsigned distantBrood = 0;
+    for (int x = 26; x <= 27; ++x)
+        for (int y = 7; y <= 9; ++y)
+            distantBrood += nursery.colony.groundBroodAt(side, {x, y});
+    require(distantBrood == 3 && nursery.census().broodRelocations == 3 && nursery.census().laid == laid + 2 &&
+                nursery.colony.groundBroodAt(side, laying) == 1,
+            "The queen could not reuse the cleared laying cell on the next laying turn");
     requireBroodAccounting(nursery);
 }
 
@@ -632,7 +718,8 @@ void checkFoodMovementDefersLaying(Side side) {
 
 void checkHatch(const Resources &resources, std::uint16_t seed, int nurse) {
     QuickGame opening(resources, seed);
-    require(opening.commandAtWorld({32, 0}, false, true, Side::Black),
+    const int shaftColumn = opening.lastEntranceColumn(Side::Black);
+    require(opening.commandAtWorld({shaftColumn, 0}, false, true, Side::Black),
             "The hatch fixture could not leave the only starting laying cell");
     for (int turn = 0; turn < 64 && opening.yellow().underground; ++turn)
         opening.update(125ms);
@@ -734,7 +821,7 @@ void checkBacklog(const Resources &resources, bool allowNursing, bool spareForag
         save.set("BlistM", mode, i);
         save.set("BlistS", 0, i);
     };
-    constexpr GridPoint former{28, 8}, fresh{34, 10};
+    constexpr GridPoint former{28, 8}, fresh{35, 11};
     append(0, {34, 8}, 0x62, 9);
     append(1, {33, 8}, 0x6a, 9);
     append(2, {29, 8}, 0x12, assigned ? 1 : 2);
@@ -771,9 +858,12 @@ void checkBacklog(const Resources &resources, bool allowNursing, bool spareForag
 void checkNursing(const antcolonysim::Resources &resources) {
     checkTransport(0);
     checkTransport(0x13);
+    checkNurseDropFacing(false);
+    checkNurseDropFacing(true);
     checkLosses();
     checkFreshPickup(false);
     checkFreshPickup(true);
+    checkFreshQueenRing();
     checkSoldierBrood();
     for (const auto side : {Side::Black, Side::Red}) {
         for (const auto caste : {Nest::Caste::Male, Nest::Caste::NewQueen})

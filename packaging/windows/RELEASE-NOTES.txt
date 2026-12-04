@@ -1,4 +1,21 @@
-AntColonySim 0.1.8 — Windows x64 playtest
+AntColonySim 0.1.9 — Windows x64 playtest
+
+The Edit window starts maximized inside the game desktop. Ants render
+over ground eggs. Right-click or double-click a tile to drop a carried
+egg there from one tile away. A single click still orders a walk.
+
+Each exit samples a surface row at its colony's fixed X. A blocked exit
+searches nearby rows for room for its 3-by-3 mound. Native .ANT reloads
+preserve shifted entrances. DOS can enter a different shaft or colony.
+
+Ants spend a turn facing an off-tile drop before putting cargo down.
+Empty workers return home when their outbound scent runs out. Each
+legacy laying charge costs one eighth of a pellet (0.625 reserve points).
+A queen holds 20 pellets and accepts a 5-point meal at 95 reserve.
+Nurses clear fresh eggs near the queen so she can lay again in place.
+Corpses decompose after 512 simulation turns. DOS saves omit corpse age.
+
+Features introduced in 0.1.8
 
 Both resident queens can turn around in a narrow passage and walk over
 brood to reach a laying position. Moving and laying take separate turns.

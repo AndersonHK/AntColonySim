@@ -32,14 +32,14 @@ int directionTo(GridPoint a, GridPoint b) {
 std::optional<std::pair<GridPoint, GridDirection>> ColonySimulation::exitTile(Side side,
                                                                               int column) const {
     const bool red = side == Side::Red;
-    const GridPoint mouth{surface_.entranceX(red, column), column};
-    if (!mouth.x || nest_.tile(column, 0, side) != 0x18 || !surface_.isEntrance(mouth.x, mouth.y))
+    const auto mouth = surface_.entrance(red, column);
+    if (!mouth || nest_.tile(column, 0, side) != 0x18 || !surface_.isEntrance(mouth->x, mouth->y))
         return std::nullopt;
 
     // A returning ant may be waiting on the mouth for the underground landing to clear.
     for (int offset = 0; offset < 8; ++offset) {
         const auto direction = clockwiseDirections[((red ? 6 : 2) + offset) % 8];
-        const auto next = gridNeighbor(mouth, direction);
+        const auto next = gridNeighbor(*mouth, direction);
         if (next.x >= 0 && next.x < SurfaceWorld::width && next.y >= 0 &&
             next.y < SurfaceWorld::height && surface_.antWalkable(next.x, next.y) &&
             !surface_.life(next.x, next.y)) {
@@ -229,11 +229,10 @@ void ColonySimulation::surfaceForage(Colony &g, Side side, Worker &ant,
     const auto legal = std::span{neighbors}.first(count);
     // Keep the normal wander and fallback draws, and reuse the first draw's high bits.
     const auto exploreSample = static_cast<unsigned>(rng.state()) >> 3;
-    const auto holeColumn = surface_.lastEntranceColumn(targetSide == Side::Red);
-    const auto home =
-        GridPoint{surface_.entranceX(targetSide == Side::Red, holeColumn), holeColumn};
+    const bool red = targetSide == Side::Red;
+    const auto home = surface_.entrance(red, surface_.lastEntranceColumn(red));
     const auto homeBearing =
-        home.x ? std::optional{clockwiseDirections[directionTo(ant.at, home)]} : std::nullopt;
+        home ? std::optional{clockwiseDirections[directionTo(ant.at, *home)]} : std::nullopt;
     auto direction = outbound ? forageDirection(heading, sample, wander, turnTable(), rng)
                               : homeDirection(heading, sample, wander, turnTable(), rng, homeBearing);
     if (direction && std::ranges::find(legal, *direction) == legal.end())
@@ -241,7 +240,24 @@ void ColonySimulation::surfaceForage(Colony &g, Side side, Worker &ant,
     if (!outbound) {
         const auto &routes = navigation.home;
         const auto from = routes.distance(ant.at);
-        if (!direction || routes.distance(gridNeighbor(ant.at, *direction)) != from - 1) {
+        const bool spentScout = ant.caste == static_cast<int>(Nest::Caste::Worker) &&
+            !ant.carrying && !ant.scentStrength && !ant.dutyTurns && targetSide == side;
+        bool uphill = false;
+        if (spentScout && from > 1) {
+            auto best = grid.sample(ant.at);
+            for (const auto step : legal) {
+                const auto next = gridNeighbor(ant.at, step);
+                if (routes.distance(next) != from - 1)
+                    continue;
+                const auto value = grid.sample(next);
+                if (value > best) {
+                    direction = step;
+                    best = value;
+                    uphill = true;
+                }
+            }
+        }
+        if (!uphill && (!direction || routes.distance(gridNeighbor(ant.at, *direction)) != from - 1)) {
             if (const auto closer = routes.step(ant.at, legal))
                 direction = closer;
         }
@@ -263,7 +279,7 @@ bool ColonySimulation::digWorkerStep(Colony &g, Side side, Worker &ant, GridDire
     const auto next = gridNeighbor(ant.at, direction);
     const Nest::Position at{next.x, next.y};
     const bool newEntrance = task == DigTask::Grow && next.y <= 1 &&
-                             !surface_.entranceX(side == Side::Red, next.x);
+                             !surface_.entrance(side == Side::Red, next.x);
     const auto result = task == DigTask::Escape ? nest_.digStep(side, at, false)
                                                : nest_.excavateWorker(side, at);
     if (result == Nest::DigResult::Blocked)
@@ -278,7 +294,7 @@ bool ColonySimulation::digWorkerStep(Colony &g, Side side, Worker &ant, GridDire
             ant.digging.reset();
         if (task == DigTask::Grow) {
             ++g.census.dugTiles;
-            if (newEntrance && surface_.entranceX(side == Side::Red, next.x))
+            if (newEntrance && surface_.entrance(side == Side::Red, next.x))
                 ++g.census.madeEntrances;
             ant.carryingDirt = true;
         }

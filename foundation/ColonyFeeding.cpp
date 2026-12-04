@@ -8,8 +8,6 @@
 namespace antcolonysim {
 namespace {
 using Side = Nest::Colony;
-constexpr int queenMealPoints = 10;
-constexpr int queenMealThreshold = 90;
 constexpr int queenSearchThreshold = 30;
 
 constexpr bool inNest(GridPoint cell) noexcept {
@@ -89,7 +87,7 @@ void ColonySimulation::setQueenReserve(Colony &group, int reserve) noexcept {
 
 std::optional<CombatantId> ColonySimulation::advanceQueenCare(Colony &group, Side side) {
     if (!group.census.queenAlive || queenCombatLocked(side) ||
-        group.census.queenReserve > queenMealThreshold * queenUnit) {
+        group.census.queenReserve > queenMealThreshold) {
         group.queenCourier.reset();
         return std::nullopt;
     }
@@ -138,14 +136,14 @@ std::optional<CombatantId> ColonySimulation::advanceQueenCare(Colony &group, Sid
 }
 
 void ColonySimulation::recordQueenMeal(Colony &group) noexcept {
-    setQueenReserve(group, group.census.queenReserve + queenMealPoints * queenUnit);
+    setQueenReserve(group, group.census.queenReserve + queenPelletReserve);
     ++group.census.eaten;
     ++group.census.queenMeals;
 }
 
 bool ColonySimulation::offerQueenRation(Colony &group, Side side) {
     if (!group.census.queenAlive || queenCombatLocked(side) ||
-        group.census.queenReserve > queenMealThreshold * queenUnit ||
+        group.census.queenReserve > queenMealThreshold ||
         !nest_.nourishment().dropWholeRation())
         return false;
     recordQueenMeal(group);
@@ -315,16 +313,16 @@ bool ColonySimulation::provisionQueen(Colony &group, Side side, Worker &ant) {
     std::size_t mouthCount = 0;
     const bool red = side == Side::Red;
     for (int column = 1; column < Nest::width - 1; ++column) {
-        const int x = surface_.entranceX(red, column);
-        const GridPoint mouth{x, column};
-        if (!x || nest_.tile(column, 0, side) != 0x18 || destination.distance({column, 1}) < 0 ||
-            !surface_.isEntrance(x, column) || (mouth != ant.at && occupant(mouth, false, side)))
+        const auto mouth = surface_.entrance(red, column);
+        if (!mouth || nest_.tile(column, 0, side) != 0x18 || destination.distance({column, 1}) < 0 ||
+            !surface_.isEntrance(mouth->x, mouth->y) ||
+            (*mouth != ant.at && occupant(*mouth, false, side)))
             continue;
-        if (mouth == ant.at) {
+        if (*mouth == ant.at) {
             move(ant, side, {column, 1}, true, static_cast<int>(GridDirection::South));
             return true;
         }
-        mouths[mouthCount++] = mouth;
+        mouths[mouthCount++] = *mouth;
     }
     if (!mouthCount)
         return false;

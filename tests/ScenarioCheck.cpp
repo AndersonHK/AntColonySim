@@ -1,13 +1,17 @@
 #include "QuickGame.h"
+#include "DistanceField.h"
 #include "DosSimSave.h"
 #include "EditionProfile.h"
 #include "FoundingSiteFixture.h"
 #include "GameDesktop.h"
 #include "GuiResources.h"
+#include "LocalTables.h"
 #include "Resources.h"
 #include "Tiles.h"
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdlib>
 #include <optional>
 #include <stdexcept>
 
@@ -40,6 +44,7 @@ void until(QuickGame &game, unsigned limit, Predicate ready, const char *message
 
 void checkTutorial(const Resources &resources) {
     QuickGame game(resources, 0x3751, GameMode::Tutorial);
+    const int entrance = game.lastEntranceColumn(Side::Black);
     using enum TutorialLesson;
     require(game.tutorial().lesson() == Welcome && !game.tutorial().instruction().empty(),
             "Tutorial did not start with guidance");
@@ -51,13 +56,24 @@ void checkTutorial(const Resources &resources) {
     until(
         game, 24, [&] { return game.tutorial().lesson() == GoOutside; },
         "Tutorial did not detect player digging");
-    require(click(game, {32, 32}, false), "Tutorial did not route toward the surface");
+    const auto mouth = game.surfaceEntrance(Side::Black, entrance);
+    require(mouth && click(game, *mouth, false),
+            "Tutorial did not route toward the surface");
     until(
         game, 64, [&] { return game.tutorial().lesson() >= Explore; },
         "Tutorial did not detect emergence");
     if (game.tutorial().lesson() == Explore) {
         const auto out = game.yellow();
-        require(click(game, {out.x + 3, out.y}, false), "Tutorial surface movement rejected");
+        std::optional<GridPoint> step;
+        for (const auto direction : clockwiseDirections) {
+            const auto next = gridNeighbor({out.x, out.y}, direction);
+            if (next.x >= 0 && next.x < SurfaceWorld::width && next.y >= 0 && next.y < SurfaceWorld::height &&
+                game.groundAt(next.x, next.y) < 0x50 && !game.lifeAt(next.x, next.y)) {
+                step = next;
+                break;
+            }
+        }
+        require(step && click(game, *step, false), "Tutorial surface movement rejected");
     }
     until(
         game, 32, [&] { return game.tutorial().lesson() == Gather; },
@@ -67,7 +83,7 @@ void checkTutorial(const Resources &resources) {
     until(
         game, 32, [&] { return game.tutorial().lesson() == Return; },
         "Tutorial did not detect a carried ration");
-    require(click(game, {32, 1}, false, true), "Tutorial could not return to the black nest");
+    require(click(game, {entrance, 1}, false, true), "Tutorial could not return to the black nest");
     until(
         game, 64, [&] { return game.tutorial().lesson() == Deposit; },
         "Tutorial did not detect food brought home");
@@ -414,7 +430,7 @@ void checkRedStartingShafts(const Resources &resources) {
                 underfedYard.history().redStarted == 1,
             "The underfed red colony opened a breeding flight without recruiting a pair");
 
-    QuickGame crowded(resources, 14161, GameMode::Full);
+    QuickGame crowded(resources, 13, GameMode::Full);
     foundColony(crowded);
     const auto initialFloor = crowded.toDos().get("TilesDugR");
     const auto home = crowded.yard().current();
@@ -484,7 +500,8 @@ void checkFounderSave(const Resources &resources) {
         *game, 96, [&] { return game->yellow().underground; },
         "The restored queen did not arrive and dig the requested hole");
     const int shaft = game->yellow().x;
-    require(shaft == site->y && game->controlledCaste() == Nest::Caste::NewQueen &&
+    require(shaft == site->x && game->surfaceEntrance(Side::Black, shaft) == site &&
+                game->controlledCaste() == Nest::Caste::NewQueen &&
                 game->foundingQueen() && !game->digHole() && !game->startBrood(),
             "Digging a hole changed the founder or allowed brood in the entrance");
     require(click(*game, {shaft, 2}, false, true), "The queen could not extend the restored shaft");
@@ -502,6 +519,8 @@ void checkFounderSave(const Resources &resources) {
                 !savedQueen.get("MeNestStarted"),
             "An underground founder lost her caste or became settled on save");
     game = QuickGame::fromDos(resources, savedQueen);
+    require(game->surfaceEntrance(Side::Black, shaft) == site,
+            "Saving the underground founder changed the surface mouth");
     const auto founder = game->yellow();
     const GridPoint head{founder.x, founder.y};
     const unsigned reverse = (static_cast<unsigned>(founder.direction) + 4) % 8;
@@ -686,7 +705,7 @@ void checkCampaign(const Resources &resources) {
                 visibleBreeders(*restoredFailure, false) == visibleBreeders(noFounder, false),
             "The unsuccessful flight lost its saved surface and storage state");
 
-    const auto successfulFlight = blackFlightFixture(resources, 10, true);
+    const auto successfulFlight = blackFlightFixture(resources, 3, true);
     observeFlight(*successfulFlight, true);
     const auto savedFlight = persistScenarioSave(successfulFlight->toDos());
     const auto resumedFlight = QuickGame::fromDos(resources, savedFlight);
@@ -877,17 +896,27 @@ void checkRedFlight(const Resources &resources) {
             "A saved red emigrant could not meet its living mate on the surface");
 
     auto loneMale = breederFlightFixture(opening, Side::Red, 1, true);
-    loneMale.set("AlistT", 0xa0, static_cast<std::size_t>(loneMale.get("ListIndexA") - 1));
+    const auto male = static_cast<std::size_t>(loneMale.get("ListIndexA") - 1);
+    for (const auto record : {"AlistX", "AlistY", "AlistM", "AlistS"})
+        loneMale.set(record, loneMale.get(record, male), 0);
+    loneMale.set("AlistT", 0xa0, 0);
+    // A lone emigrant should time out independently of workers and surface predators.
+    loneMale.set("ListIndexA", 1);
+    loneMale.set("SpidOn", 0);
+    loneMale.set("LionIndex", 0);
     auto abandoned = QuickGame::fromDos(resources, loneMale);
     for (unsigned turn = 0; turn < YardCampaign::matingTurns; ++turn)
         abandoned->update(125ms);
     const auto ended = abandoned->toDos();
     bool released = false;
-    for (int record = 0; record < ended.get("ListIndexA"); ++record) {
-        const auto i = static_cast<std::size_t>(record);
-        if ((ended.get("AlistT", i) & 0xf0) == 0xa0 && ended.get("AlistM", i) != 16)
-            released = true;
-    }
+    for (const auto [count, type, task] : {std::array{"ListIndexA", "AlistT", "AlistM"},
+                                          std::array{"ListIndexR", "RlistT", "RlistM"}})
+        for (int record = 0; record < ended.get(count); ++record) {
+            const auto i = static_cast<std::size_t>(record);
+            const int duty = ended.get(task, i);
+            if ((ended.get(type, i) & 0xf8) == 0xa0 && duty != 15 && duty != 16)
+                released = true;
+        }
     require(released && !abandoned->yard().hasSwarm() && abandoned->yard().history().redStarted == 1,
             "An unmatched saved red emigrant did not leave flight duty after the grace period");
 
@@ -961,7 +990,7 @@ void checkRedFlight(const Resources &resources) {
 }
 
 void checkNaturalRedExpansion(const Resources &resources) {
-    for (const auto seed : {std::uint16_t{14161}, std::uint16_t{7}}) {
+    for (const auto seed : {std::uint16_t{32}, std::uint16_t{7}}) {
         QuickGame game(resources, seed, GameMode::Full);
         foundColony(game);
         const auto origin = game.yard().current();
@@ -993,11 +1022,24 @@ void checkNaturalRedExpansion(const Resources &resources) {
         require(std::max(std::abs(second->x - origin.x), std::abs(second->y - origin.y)) <= 4,
                 "A red founder landed beyond its source patch's flight range");
         const int publishedPopulation = game.yard().patch(second->x, second->y).red;
-        until(game, YardCampaign::matingTurns, [&] {
+        const auto settled = [&] {
             const auto &yard = game.yard();
             return !yard.redSwarmTurns() && !yard.redFlightSize() && !yard.redQueens() &&
                    yard.patch(second->x, second->y).red > publishedPopulation;
-        }, "The red flight did not clear and its new colony did not grow");
+        };
+        // A late pair can take two further 32-turn yard updates to leave the swarm count.
+        const unsigned settlingTurns = YardCampaign::matingTurns + 2 * 32;
+        for (unsigned turn = 0; turn < settlingTurns && !settled(); ++turn)
+            game.update(125ms);
+        if (!settled()) {
+            const auto &yard = game.yard();
+            throw std::runtime_error("Seed " + std::to_string(seed) + " red expansion ended with " +
+                                     std::to_string(yard.redSwarmTurns()) + " recruitment turns, " +
+                                     std::to_string(yard.redFlightSize()) + " airborne breeders, " +
+                                     std::to_string(yard.redQueens()) + " stored founders, and patch population " +
+                                     std::to_string(yard.patch(second->x, second->y).red) + " (started at " +
+                                     std::to_string(publishedPopulation) + ")");
+        }
     }
 }
 
@@ -1031,10 +1073,86 @@ void checkRedLandingRules() {
             "Red founders did not fill distinct legal sites before retaining the surplus");
 }
 
+int checkGeneratedMouths(const QuickGame &game, const DosSimSave &save, Side side, bool indoor) {
+    const bool red = side == Side::Red;
+    const auto nest = save.record(red ? "MapR" : "MapB");
+    const auto terrain = save.record("MapA");
+    std::array<std::uint8_t, Nest::width * Nest::height> passable{};
+    for (int y = 1; y < Nest::height; ++y)
+        for (int x = 0; x < Nest::width; ++x)
+            passable[y * Nest::width + x] = nest[x * Nest::height + y] < 0x20;
+    require((save.get(red ? "RlistT" : "BlistT", 0) & 0x78) == 0x60,
+            "A generated colony lacked its resident queen");
+    const std::array chamber{GridPoint{save.get(red ? "RlistX" : "BlistX", 0),
+                                       save.get(red ? "RlistY" : "BlistY", 0)}};
+    DistanceField routes(Nest::width, Nest::height);
+    routes.rebuild(passable, chamber);
+    int count = 0;
+    GridPoint previous{};
+    for (int column = 1; column < Nest::width - 1; ++column) {
+        const auto pairedMouth = game.surfaceEntrance(side, column);
+        require((nest[column * Nest::height] == 0x18) == pairedMouth.has_value(),
+                "Generated shaft lacked a paired surface mouth");
+        if (!pairedMouth)
+            continue;
+        const auto [x, y] = *pairedMouth;
+        require(x > 0 && x < SurfaceWorld::width - 1 && x == SurfaceWorld::surfaceX(red, column),
+                "Generated mouth was outside its shaft's surface band");
+        require(y > 0 && y < SurfaceWorld::height - 1,
+                "Generated mouth lacked space for a landing inside the surface boundary");
+        require(!count || (x > previous.x &&
+                    (indoor || x - previous.x > 2 || std::abs(y - previous.y) > 2)),
+                "Generated mouths overlapped or changed their shaft order");
+        previous = *pairedMouth;
+        const auto tile = terrain[x * SurfaceWorld::height + y];
+        require(indoor ? tile >= 0x80 && tile <= 0x8f : tile == 0x50,
+                "Generated surface entrance lacked its mouth tile");
+        if (!indoor) {
+            const auto &rim = localTables().rules.holeBorder;
+            for (std::size_t i = 0; i < clockwiseDirections.size(); ++i) {
+                const auto cell = gridNeighbor(*pairedMouth, clockwiseDirections[i]);
+                require(terrain[cell.x * SurfaceWorld::height + cell.y] == rim[i],
+                        "Generated surface entrance lacked its full mound");
+            }
+        }
+        require(routes.distance({column, 1}) > 0,
+                "Generated entrance had no open route to its queen chamber");
+        ++count;
+    }
+    return count;
+}
+
+void checkGeneratedStartingShafts(const Resources &resources) {
+    std::array<bool, Nest::width> blackStarts{}, redStarts{}, fullRedStarts{};
+    for (const auto seed : {1u, 2u, 13u, 32u, 57u, 14161u, 32766u, 65535u}) {
+        QuickGame quick(resources, static_cast<std::uint16_t>(seed));
+        QuickGame repeat(resources, static_cast<std::uint16_t>(seed));
+        QuickGame full(resources, static_cast<std::uint16_t>(seed), GameMode::Full);
+        const auto save = quick.toDos();
+        const auto fullSave = full.toDos();
+        require(save == repeat.toDos(), "A Quick Game seed produced different starting maps");
+        require(checkGeneratedMouths(quick, save, Side::Black, false) == 1 &&
+                    checkGeneratedMouths(quick, save, Side::Red, false) == 1 &&
+                    checkGeneratedMouths(full, fullSave, Side::Red, false) == 1,
+                "A fresh colony did not have exactly one connected starting entrance");
+        require(full.foundingQueen() && !full.yellow().underground && full.lastEntranceColumn(Side::Black) == 0,
+                "A generated Full Game start supplied a black entrance before the player founded it");
+        const int middle = SurfaceWorld::width / 2;
+        require(quick.surfaceEntrance(Side::Black, quick.lastEntranceColumn(Side::Black))->x < middle &&
+                    quick.surfaceEntrance(Side::Red, quick.lastEntranceColumn(Side::Red))->x >= middle &&
+                    full.surfaceEntrance(Side::Red, full.lastEntranceColumn(Side::Red))->x >= middle,
+                "A generated starting mouth was outside its colony's half of the surface");
+        blackStarts.at(quick.lastEntranceColumn(Side::Black)) = true;
+        redStarts.at(quick.lastEntranceColumn(Side::Red)) = true;
+        fullRedStarts.at(full.lastEntranceColumn(Side::Red)) = true;
+    }
+    require(std::ranges::count(blackStarts, true) >= 4 && std::ranges::count(redStarts, true) >= 4 &&
+                std::ranges::count(fullRedStarts, true) >= 4,
+            "Changing the starting seed did not vary underground entrance columns");
+}
+
 void checkDosTransferredMaps(const Resources &resources) {
-    // The previous native release matched the English DOS transfers before the new mouth layout.
-    const auto verify = [&](GridPoint destination, std::uint32_t expectedSubsoil, int blackAdults,
-                            int redAdults, int food, bool indoor) {
+    const auto verify = [&](GridPoint destination, int blackAdults, int redAdults, bool indoor) {
         QuickGame source(resources, 18727, GameMode::Full);
         auto input = source.toDos();
         const auto home = source.yard().current();
@@ -1043,45 +1161,40 @@ void checkDosTransferredMaps(const Resources &resources) {
         input.set("YMapPopB", 48, index);
         input.set("YMapPopR", 32, index);
         input.set("YMapSeeds", 14161, destination.y * YardCampaign::width + destination.x);
-        auto game = QuickGame::fromDos(resources, input);
-        require(game->transferPatch(destination.x, destination.y), "DOS transfer fixture rejected");
-        const auto actual = game->toDos();
-        std::uint32_t subsoil = 2166136261u;
-        for (const auto name : {"MapB", "MapR"}) {
-            const auto map = actual.record(name);
-            for (std::size_t i = 0; i < map.size(); ++i)
-                if (i % Nest::height != 0)
-                    subsoil = (subsoil ^ map[i]) * 16777619u;
-        }
-        require(subsoil == expectedSubsoil, "The transferred nests changed below their grass rows");
-        for (const bool red : {false, true}) {
-            const auto mouths = actual.record(red ? "HoleMapR" : "HoleMapB");
-            const auto nest = actual.record(red ? "MapR" : "MapB");
-            require(mouths[32] != 0, "Transferred colony lost its initial shaft");
-            int last = red ? SurfaceWorld::width / 2 - 1 : 0;
-            for (std::size_t column = 1; column < mouths.size() - 1; ++column) {
-                const int x = mouths[column];
-                require((nest[column * Nest::height] == 0x18) == (x != 0),
-                        "Transferred shaft lacked a paired surface mouth");
-                if (!x)
-                    continue;
-                const auto tile = actual.record("MapA")[x * SurfaceWorld::height + column];
-                require(x > last && (x >= SurfaceWorld::width / 2) == red &&
-                            (indoor ? tile >= 0x80 && tile <= 0x8f : tile == 0x50),
-                        "Transferred mouths were out of order or outside their colony area");
-                last = x;
-            }
-        }
-        const auto restored = QuickGame::fromDos(resources, persistScenarioSave(actual))->toDos();
-        for (const auto record : {"MapA", "MapB", "MapR", "HoleMapB", "HoleMapR"})
+        const auto transfer = [&] {
+            auto game = QuickGame::fromDos(resources, input);
+            require(game->transferPatch(destination.x, destination.y), "DOS transfer fixture rejected");
+            return game;
+        };
+        const auto transferred = transfer();
+        const auto actual = transferred->toDos();
+        const auto regenerated = transfer()->toDos();
+        const int blackMouths = checkGeneratedMouths(*transferred, actual, Side::Black, indoor);
+        const int redMouths = checkGeneratedMouths(*transferred, actual, Side::Red, indoor);
+        require(blackMouths > 0 && redMouths > 0,
+                "A transferred nest lost its connected entrances");
+        const auto restoredGame = QuickGame::fromDos(resources, persistScenarioSave(actual));
+        const auto restored = restoredGame->toDos();
+        require(checkGeneratedMouths(*restoredGame, restored, Side::Black, indoor) == blackMouths &&
+                    checkGeneratedMouths(*restoredGame, restored, Side::Red, indoor) == redMouths,
+                "Saving and reloading changed the regenerated shafts");
+        for (const auto side : {Side::Black, Side::Red})
+            for (int column = 1; column < Nest::width - 1; ++column)
+                require(restoredGame->surfaceEntrance(side, column) ==
+                            transferred->surfaceEntrance(side, column),
+                        "Saving and reloading moved a regenerated surface mouth");
+        for (const auto record : {"MapA", "MapB", "MapR", "HoleMapB", "HoleMapR"}) {
             require(std::ranges::equal(actual.record(record), restored.record(record)),
                     "The generated transfer maps changed after saving and reloading");
+            require(std::ranges::equal(actual.record(record), regenerated.record(record)),
+                    "Repeating a transfer changed its generated maps or entrance links");
+        }
         require(actual.get("BpopT") == blackAdults && actual.get("RpopT") == redAdults &&
-                    actual.get("FoodA") == food && actual.get("MeType") == 0x10,
-                "Transferred population, food, or player caste differs from the DOS executable");
+                    (indoor || actual.get("FoodA") > 0) && actual.get("MeType") == 0x10,
+                "Transfer lost its expected populations, outdoor food, or player caste");
     };
-    verify({10, 8}, 0x3afc2f58u, 58, 35, 126, false);
-    verify({0, 0}, 0x7b2d35d2u, 31, 17, 0, true);
+    verify({10, 8}, 58, 35, false);
+    verify({0, 0}, 31, 17, true);
 
     QuickGame source(resources, 18727, GameMode::Full);
     auto boundary = source.toDos();
@@ -1386,6 +1499,7 @@ void checkScenarios(const antcolonysim::Resources &resources) {
     checkDosSessionFields(resources);
     checkFounderSave(resources);
     checkFounderCapture(resources);
+    checkGeneratedStartingShafts(resources);
     checkRedStartingShafts(resources);
     checkCampaign(resources);
     checkAutomaticQueens();

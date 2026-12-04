@@ -258,16 +258,29 @@ void QuickGame::centerAt(int x, int y) {
 int QuickGame::surfaceEntranceX(Nest::Colony colony, int nestColumn) const {
     return patch_->world.entranceX(colony == Nest::Colony::Red, nestColumn);
 }
+bool QuickGame::isSurfaceEntrance(GridPoint at) const {
+    return patch_->world.isEntrance(at.x, at.y);
+}
+std::optional<GridPoint> QuickGame::surfaceEntrance(Nest::Colony colony, int nestColumn) const {
+    return patch_->world.entrance(colony == Nest::Colony::Red, nestColumn);
+}
+int QuickGame::lastEntranceColumn(Nest::Colony colony) const {
+    return patch_->world.lastEntranceColumn(colony == Nest::Colony::Red);
+}
 std::uint8_t QuickGame::groundAt(int x, int y) const {
     return underground()
                ? patch_->nest.tile(x, y, viewedColony())
                : static_cast<std::uint8_t>(yardLife_.surfaceTile(x, y, patch_->world.tile(x, y)));
 }
 std::uint8_t QuickGame::lifeAt(int x, int y) const {
-    if (underground())
-        return patch_->nest.life(x, y, viewedColony());
-    const auto adult = patch_->world.life(x, y);
-    return adult ? adult : patch_->world.broodAt(x, y);
+    const auto adult = adultAt(x, y);
+    return adult ? adult : broodAt(x, y);
+}
+std::uint8_t QuickGame::adultAt(int x, int y) const {
+    return underground() ? patch_->nest.adultAt(x, y, viewedColony()) : patch_->world.life(x, y);
+}
+std::uint8_t QuickGame::broodAt(int x, int y) const {
+    return underground() ? patch_->nest.broodAt(x, y, viewedColony()) : patch_->world.broodAt(x, y);
 }
 
 void QuickGame::pan(int dx, int dy) {
@@ -297,6 +310,12 @@ bool QuickGame::command(int x, int y, bool alternate) {
 }
 bool QuickGame::commandAtWorld(GridPoint at, bool alternate, bool below, Nest::Colony side) {
     return submit(WorldOrder{at, alternate, below, side}).accepted();
+}
+bool QuickGame::holdEggDropMove() noexcept {
+    return patch_->nest.holdEggDropMove();
+}
+void QuickGame::releaseEggDropMove(bool cancel) noexcept {
+    patch_->nest.releaseEggDropMove(cancel);
 }
 
 SessionActionResult QuickGame::submit(const SessionAction &action) {
@@ -367,6 +386,10 @@ bool QuickGame::commandWorld(int x, int y, bool alternate, bool below, Nest::Col
                          : patch_->nest.commandInView(x, y, false, false, Nest::Colony::Black);
     }
     patch_->colony.clearCaterpillarTarget();
+    if (!below && isSurfaceEntrance({x, y})) {
+        patch_->colony.cancelInteraction();
+        return patch_->nest.commandInView(x, y, false, false, side);
+    }
     if (alternate && !below && patch_->colony.targetCaterpillar({x, y}))
         return true;
     if (patch_->colony.chooseAnt(x, y, below, side, false))
@@ -697,7 +720,7 @@ Nest::StepResult QuickGame::update(std::chrono::milliseconds delta, bool stopAtP
                battles = encounter.playerBattleDeaths, starved = encounter.playerStarvations;
     while (clock_.ready()) {
         const auto step = advanceTurn();
-        if (step == Nest::StepResult::Digging || step == Nest::StepResult::Dug ||
+        if (step == Nest::StepResult::Turned || step == Nest::StepResult::Digging || step == Nest::StepResult::Dug ||
             step == Nest::StepResult::Rejected ||
             step == Nest::StepResult::FoodHandled || step == Nest::StepResult::BroodHandled)
             event = step;

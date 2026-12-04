@@ -33,11 +33,13 @@ public:
 
     void draw(std::span<std::uint32_t, pixelCount> destination, std::uint8_t groundTile) const;
     void compose(std::span<std::uint32_t, pixelCount> destination, std::uint8_t groundTile,
-                 std::optional<TileSprite> sprite, std::optional<TileSprite> underlay = {}) const;
+                 std::optional<TileSprite> front, std::optional<TileSprite> middle = {},
+                 std::optional<TileSprite> back = {}) const;
     [[nodiscard]] HeatIndices buildHeatIndices() const;
     void packScent(std::span<std::uint32_t, pixelCount> destination,
                    SurfaceScentField::Concentration concentration,
-                   std::optional<TileSprite> sprite, std::optional<TileSprite> underlay = {}) const;
+                   std::optional<TileSprite> front, std::optional<TileSprite> middle = {},
+                   std::optional<TileSprite> back = {}) const;
 
 private:
     Palette palette_;

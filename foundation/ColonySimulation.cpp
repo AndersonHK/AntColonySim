@@ -91,7 +91,8 @@ ColonySimulation::ColonySimulation(SurfaceWorld &surface, Nest &nest,
                                    std::vector<std::uint8_t> sineTable, GameMode mode,
                                    bool caterpillars, std::optional<RaidPolicy> raidPolicy,
                                    bool redOpening)
-    : surface_(surface), nest_(nest), sine_(std::move(sineTable)), passable_(128 * 64),
+    : surface_(surface), nest_(nest), corpses_(surfaceCorpseCells + 2 * nestCorpseCells),
+      sine_(std::move(sineTable)), passable_(128 * 64),
       battleRandom_(surface.randomState() ? surface.randomState() : 1), battles_(fightRules()),
       mode_(mode), raidPolicy_(std::move(raidPolicy)) {
     registerWildlife();
@@ -244,10 +245,10 @@ void ColonySimulation::rebuildSurfaceRoutes() {
         }
     for (const auto side : sides) {
         targets_.clear();
-        for (int y = 0; y < 64; ++y) {
-            const int x = surface_.entranceX(side == Side::Red, y);
-            if (x && !nest_.flooded(1) && surface_.isEntrance(x, y))
-                targets_.push_back({x, y});
+        for (int column = 0; column < Nest::width; ++column) {
+            const auto mouth = surface_.entrance(side == Side::Red, column);
+            if (mouth && !nest_.flooded(1) && surface_.isEntrance(mouth->x, mouth->y))
+                targets_.push_back(*mouth);
         }
         colonies_[index(side)].home.rebuild(passable_, targets_);
     }
@@ -259,7 +260,7 @@ void ColonySimulation::rebuildNestRoutes(Colony &g, Side side) {
         for (int x = 0; x < 64; ++x) {
             const auto t = nest_.tile(x, y, side);
             const bool mouth = y == 0 && !nest_.flooded(1) &&
-                               surface_.entranceX(side == Side::Red, x) != 0 && t == 0x18;
+                               surface_.entrance(side == Side::Red, x) && t == 0x18;
             const auto life = nest_.adultAt(x, y, side);
             const bool stationary = life && (life >= 0xfe || (life & 0x78) == 0x60 ||
                                              (life & 0x78) == 0x68 || (life & 0x70) == 0);
@@ -465,7 +466,7 @@ void ColonySimulation::work(Colony &g, Side side, Worker &ant, NurseryOpening &n
             for (const auto heading :
                  {GridDirection::North, GridDirection::NorthEast, GridDirection::NorthWest}) {
                 const auto landing = gridNeighbor(choke, heading);
-                if (!inGrid(landing, true) || !surface_.entranceX(side == Side::Red, landing.x))
+                if (!inGrid(landing, true) || !surface_.entrance(side == Side::Red, landing.x))
                     continue;
                 const int type = occupant(landing, true, side) & 0xf8;
                 if (type != color(side) + 0x18 && type != color(side) + 0x38)
@@ -479,7 +480,7 @@ void ColonySimulation::work(Colony &g, Side side, Worker &ant, NurseryOpening &n
             }
             return false;
         };
-        if (ant.at.y == 1 && surface_.entranceX(side == Side::Red, ant.at.x)) {
+        if (ant.at.y == 1 && surface_.entrance(side == Side::Red, ant.at.x)) {
             // The entrance has one landing. A resident must yield even when the tunnel is crowded.
             for (int d : {2, 6, 3, 5, 4}) {
                 const auto next = gridNeighbor(ant.at, clockwiseDirections[d]);
@@ -533,7 +534,7 @@ void ColonySimulation::work(Colony &g, Side side, Worker &ant, NurseryOpening &n
         if (ant.nestTask == 2 && g.census.queenReserve < queenMaximum && !(cycle_ & 7))
             (void)eat(ant.at);
         if (!inGrid(next, true) || occupant(next, true, side) ||
-            (next.y == 1 && surface_.entranceX(side == Side::Red, next.x)) ||
+            (next.y == 1 && surface_.entrance(side == Side::Red, next.x)) ||
             hasWaitingForager(next))
             return;
         const int tile = nest_.tile(next.x, next.y, side);
@@ -544,18 +545,22 @@ void ColonySimulation::work(Colony &g, Side side, Worker &ant, NurseryOpening &n
         return;
     }
     const bool indoorJob = ant.caste == static_cast<int>(Nest::Caste::Worker) && ant.dutyTurns > 0;
-    const bool homeward = ant.carrying || !forager || indoorJob;
+    const bool spentTrail = !ant.inside && ant.caste == static_cast<int>(Nest::Caste::Worker) &&
+                            !ant.scentStrength && g.home.distance(ant.at) >= 0;
+    const bool homeward = ant.carrying || !forager || indoorJob || spentTrail;
     if (!ant.inside && homeward && g.home.distance(ant.at) == 0) {
-        const GridPoint landing{ant.at.y, 1};
-        if (!nest_.flooded(landing.y) && !occupant(landing, true, side))
-            move(ant, side, landing, true, 4);
-        return;
+        if (const auto column = surface_.entranceColumnAt(side == Side::Red, ant.at)) {
+            const GridPoint landing{*column, 1};
+            if (!nest_.flooded(landing.y) && !occupant(landing, true, side))
+                move(ant, side, landing, true, 4);
+            return;
+        }
     }
     if (!ant.inside) {
         if (side == Side::Black && ant.caste == 0x30 && !ant.carrying && !ant.carryingDirt &&
             !ant.dutyTurns && patrolForRaid(g, ant))
             return;
-        surfaceForage(g, side, ant, indoorJob ? std::optional{side} : std::nullopt);
+        surfaceForage(g, side, ant, indoorJob || spentTrail ? std::optional{side} : std::nullopt);
         return;
     }
     const bool excavating = g.exits.distance(ant.at) < 0;
@@ -625,20 +630,45 @@ void ColonySimulation::reproduce(Colony &g, Side side) {
         g.queenEggReady = false;
 }
 
-std::optional<AntCorpse> ColonySimulation::corpseAt(CombatPosition at) const noexcept {
-    const bool inside = at.plane != CombatPlane::Surface;
-    if (!inGrid({at.x, at.y}, inside))
-        return std::nullopt;
-    const auto corpse = inside ? nestCorpses_[at.plane == CombatPlane::RedNest][at.x * Nest::height + at.y]
-                               : surfaceCorpses_[at.x * SurfaceWorld::height + at.y];
-    return corpse == AntCorpse::None ? std::nullopt : std::optional{corpse};
+std::size_t ColonySimulation::corpseCell(CombatPosition at) noexcept {
+    if (at.plane == CombatPlane::Surface)
+        return static_cast<std::size_t>(at.x * SurfaceWorld::height + at.y);
+    const auto offset = surfaceCorpseCells + (at.plane == CombatPlane::RedNest ? nestCorpseCells : 0);
+    return offset + static_cast<std::size_t>(at.x * Nest::height + at.y);
 }
 
-void ColonySimulation::leaveCorpse(CombatPosition at, AntCorpse corpse) noexcept {
-    if (at.plane == CombatPlane::Surface)
-        surfaceCorpses_[at.x * SurfaceWorld::height + at.y] = corpse;
-    else
-        nestCorpses_[at.plane == CombatPlane::RedNest][at.x * Nest::height + at.y] = corpse;
+std::optional<ColonySimulation::CorpseAppearance>
+ColonySimulation::corpseAppearanceAt(CombatPosition at) const noexcept {
+    const bool surface = at.plane == CombatPlane::Surface;
+    if (at.x < 0 || at.x >= (surface ? SurfaceWorld::width : Nest::width) ||
+        at.y < 0 || at.y >= (surface ? SurfaceWorld::height : Nest::height))
+        return std::nullopt;
+    const auto &corpse = corpses_[corpseCell(at)];
+    return corpse.remainingTurns ? std::optional{corpse.appearance} : std::nullopt;
+}
+
+std::optional<AntCorpse> ColonySimulation::corpseAt(CombatPosition at) const noexcept {
+    const auto corpse = corpseAppearanceAt(at);
+    return corpse ? std::optional{corpse->color} : std::nullopt;
+}
+
+void ColonySimulation::leaveCorpse(CombatPosition at, AntCorpse corpse) {
+    leaveCorpse(at, {corpse, static_cast<std::uint8_t>(corpsePoseAt({at.x, at.y}))});
+}
+
+void ColonySimulation::leaveCorpse(CombatPosition at, CorpseAppearance appearance) {
+    const auto cell = corpseCell(at);
+    auto &corpse = corpses_[cell];
+    if (!corpse.remainingTurns)
+        activeCorpses_.push_back(cell);
+    corpse = {appearance, corpseLifetimeTurns};
+}
+
+void ColonySimulation::decayCorpses() {
+    std::erase_if(activeCorpses_, [&](std::size_t cell) {
+        auto &corpse = corpses_[cell];
+        return --corpse.remainingTurns == 0;
+    });
 }
 
 std::optional<GridPoint> ColonySimulation::hatchSite(GridPoint layingSite, Side side) const {
@@ -730,8 +760,9 @@ bool ColonySimulation::canLayAt(Side side, GridPoint at, const Colony *movingQue
 
 void ColonySimulation::layBrood(Colony &g, Side side, bool queenMoved) {
     constexpr unsigned layingPeriod = 16;
-    if (!g.census.queenReserve)
-        g.queenEggReady = false;
+    constexpr int eggCost = queenPelletReserve / 8;
+    if (!g.census.queenReserve || (g.eatCount <= 0 && g.census.queenReserve < eggCost))
+        return;
     const bool playerHasEgg = nest_.carriedEgg_ && nest_.carriedEgg_->side == side;
     const bool atCapacity = g.ants.size() + g.brood.size() + playerHasEgg + 2 >= nestCapacity;
     if (!g.queenEggReady) {
@@ -755,7 +786,7 @@ void ColonySimulation::layBrood(Colony &g, Side side, bool queenMoved) {
     ++g.census.laid;
     if (--g.eatCount < 0) {
         g.eatCount = g.populationSnapshot >> 5;
-        setQueenReserve(g, g.census.queenReserve - queenUnit);
+        setQueenReserve(g, g.census.queenReserve - eggCost);
     }
 }
 void ColonySimulation::count(Colony &g, Side side) {
@@ -798,6 +829,7 @@ void ColonySimulation::count(Colony &g, Side side) {
 }
 void ColonySimulation::step() {
     ++turns_;
+    decayCorpses();
     if (++cycle_ > 0x1000)
         cycle_ = 0;
     for (auto &g : colonies_)
@@ -830,10 +862,9 @@ void ColonySimulation::step() {
         if ((cycle_ & 127) == phase) {
             g.scent[0].fadeHome();
             g.scent[1].fadeFood();
-            for (int y = 0; y < 64; ++y) {
-                const int x = surface_.entranceX(side == Side::Red, y);
-                if (x)
-                    g.scent[0].replace({x, y}, SurfaceScentField::maximum);
+            for (int column = 0; column < Nest::width; ++column) {
+                if (const auto mouth = surface_.entrance(side == Side::Red, column))
+                    g.scent[0].replace(*mouth, SurfaceScentField::maximum);
             }
         }
         if (!(turns_ & 7) || turns_ == 1)

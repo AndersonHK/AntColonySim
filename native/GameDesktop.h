@@ -37,6 +37,7 @@ class GameDesktop {
     explicit GameDesktop(const Resources &resources, unsigned volume);
     ~GameDesktop();
     void setBuildLabel(std::string label);
+    void setDoubleClickInterval(std::chrono::milliseconds interval);
     void setDisplayScalePercent(int percent);
     [[nodiscard]] int displayScalePercent() const;
     void setSystemDisplayScale(int percent);
@@ -55,7 +56,8 @@ class GameDesktop {
     void showEventPicture(EventPictureSpec picture);
     [[nodiscard]] bool eventPictureActive() const noexcept;
     bool advancePresentation(std::chrono::milliseconds elapsed);
-    bool advancePresentation(QuickGame &game, std::chrono::milliseconds elapsed);
+    bool advancePresentation(QuickGame &game, std::chrono::milliseconds elapsed,
+                             std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
     void renderOpening(std::span<std::uint32_t> output);
     bool openingPointer(DesktopPointerPhase phase, int x, int y);
     bool openingKey(int key);

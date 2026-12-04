@@ -1,5 +1,5 @@
 #include "SurfaceWorld.h"
-#include "DistanceField.h"
+#include "Footprint.h"
 #include "LocalTables.h"
 #include <algorithm>
 #include <stdexcept>
@@ -124,7 +124,7 @@ bool SurfaceWorld::isEntrance(int x, int y) const noexcept {
     if (!house_)
         return tile == 0x50;
     return (tile >= 0x80 && tile <= 0x8f) ||
-           (tile == 0x59 && x != 0 && (entrances_[0][y] == x || entrances_[1][y] == x));
+           (tile == 0x59 && (entranceColumnAt(false, {x, y}) || entranceColumnAt(true, {x, y})));
 }
 
 int SurfaceWorld::foodUnitsForTile(std::uint8_t tile) const noexcept {
@@ -221,26 +221,61 @@ void SurfaceWorld::populateStartingAnts(int black, int redCount) {
     }
 }
 
+bool SurfaceWorld::entranceFootprintClear(int x, int y) const noexcept {
+    const int radius = house_ ? 0 : 1;
+    const auto proposed = Footprint::centeredSquare({x, y}, radius);
+    if (!house_ && proposed.collidesWith([&](GridPoint cell) {
+            return !bareFloor(cell.x, cell.y) || sowBugOccupies({cell.x, cell.y});
+        }))
+        return false;
+
+    // Saved links still reserve their full footprint if weather or an edit changed the artwork.
+    for (const auto &links : entrances_)
+        for (const auto mouth : links)
+            if (mouth.x && proposed.overlaps(Footprint::centeredSquare(mouth, radius)))
+                return false;
+
+    // DOS maps can also contain a visible mouth without a corresponding link.
+    return !Footprint::centeredSquare({x, y}, 2 * radius).collidesWith(
+        [&](GridPoint center) { return isEntrance(center.x, center.y); });
+}
+
+bool SurfaceWorld::entranceRowRecoverable(int nestColumn, GridPoint mouth) const noexcept {
+    const bool shifted = mouth.y != nestColumn;
+    // A shifted mouth has no saved row index. Its surface column must identify it uniquely.
+    for (const auto &links : entrances_)
+        for (int column = 0; column < nestColumns; ++column)
+            if (const auto other = links[column];
+                other.x == mouth.x && (shifted || other.y != column))
+                return false;
+
+    if (shifted)
+        for (int row = 0; row < height; ++row)
+            if (row != mouth.y && isEntrance(mouth.x, row))
+                return false;
+    return true;
+}
+
 bool SurfaceWorld::foundingSiteClear(bool red, int x, int y) const noexcept {
+    const int column = x - surfaceX(red, 0);
     if (x < 1 || x >= width - 1 || y < 8 || y > height - 10 || (x >= width / 2) != red ||
-        entrances_[red ? 1 : 0][y])
+        column < 1 || column >= nestColumns - 1 ||
+        entrances_[red ? 1 : 0][column].x || !entranceFootprintClear(x, y) ||
+        !entranceRowRecoverable(column, {x, y}))
         return false;
     if (house_) {
         const auto life = life_[x][y];
         return (!life || life == 0xff) && (bareFloor(x, y) || houseHoleTile(ground_[x][y]));
     }
-    for (int sx = x - 1; sx <= x + 1; ++sx)
-        for (int sy = y - 1; sy <= y + 1; ++sy) {
-            const int life = life_[sx][sy];
-            if (ground_[sx][sy] >= 16 || (life && life != 0xff) || sowBugOccupies({sx, sy}))
-                return false;
-        }
-    return true;
+    return !Footprint::centeredSquare({x, y}, 1).collidesWith([&](GridPoint cell) {
+        const auto life = life_[cell.x][cell.y];
+        return life && life != 0xff;
+    });
 }
 bool SurfaceWorld::placeEntranceAt(bool red, int x, int y) {
     if (!foundingSiteClear(red, x, y))
         return false;
-    stampEntrance(red, x, y);
+    stampEntrance(red, x - surfaceX(red, 0), {x, y});
     return true;
 }
 
@@ -299,103 +334,74 @@ bool SurfaceWorld::editFood(int x, int y, bool erase) {
     return true;
 }
 
-bool SurfaceWorld::placeEntrance(bool red, int nestX) {
-    return placeMappedEntrance(red, nestX, false);
+bool SurfaceWorld::placeEntrance(bool red, int nestColumn) {
+    return placeMappedEntrance(red, nestColumn, false);
+}
+
+bool SurfaceWorld::placeDugEntrance(bool red, int nestColumn) {
+    return placeMappedEntrance(red, nestColumn, true);
 }
 
 bool SurfaceWorld::placeMappedEntrance(bool red, int column, bool allowCrowded) {
-    if (column < 0 || column >= height)
-        throw std::out_of_range("Nest entrance column");
-    if (column == 0 || column == height - 1)
-        return false;
-    const auto &links = entrances_[red ? 1 : 0];
-    if (links[column])
+    if (entrance(red, column))
         return true;
 
-    // Keep the shared random stream aligned with the original entrance attempt.
-    draw(31);
-    const int areaStart = red ? width / 2 : 0;
-    const int areaEnd = areaStart + width / 2 - 1;
-    const int first = std::max(1, areaStart);
-    const int last = std::min(width - 2, areaEnd);
-    Position left{areaStart, 0};
-    Position right{areaEnd, height - 1};
-    int largestLeftX = first - 1;
-    int smallestRightX = last + 1;
-    for (int other = 1; other < height - 1; ++other) {
-        const int x = links[other];
-        if (x < first || x > last)
-            continue;
-        if (other < column) {
-            left = {x, other};
-            largestLeftX = std::max(largestLeftX, x);
-        } else {
-            if (right.y == height - 1)
-                right = {x, other};
-            smallestRightX = std::min(smallestRightX, x);
-        }
-    }
-    // Imported maps can contain intersecting links from random placement.
-    // Keep those mouths and use the adjacent links where they define a range.
-    if (largestLeftX >= smallestRightX) {
-        largestLeftX = left.y == 0 ? first - 1 : left.x;
-        smallestRightX = right.y == height - 1 ? last + 1 : right.x;
-        if (largestLeftX >= smallestRightX) {
-            largestLeftX = first - 1;
-            smallestRightX = last + 1;
-        }
-    }
-    if (largestLeftX + 1 == smallestRightX)
+    if (column < 1 || column >= nestColumns - 1)
         return false;
+    const int x = surfaceX(red, column);
+    const int preferredRow = 1 + draw(height - 2);
 
-    int target = areaStart + column;
-    if (left.x <= right.x) {
-        const int span = right.y - left.y;
-        target = left.x + ((column - left.y) * (right.x - left.x) + span / 2) / span;
-    }
-    const int low = largestLeftX + 1;
-    const int high = smallestRightX - 1;
-    target = std::clamp(target, low, high);
-    const auto available = [&](int x, int y) {
-        const auto tile = ground_[x][y];
-        return life_[x][y] == 0 && antWalkable(x, y) && !isEntrance(x, y) &&
-               (house_ || tile < 0x30 || tile > 0x3e) && !sowBugOccupies({x, y});
-    };
-    const auto fits = [&](int x) {
-        if (house_) {
-            const auto hole = houseHoleTile(ground_[x][column]);
-            if (!allowCrowded)
-                return hole != 0;
-            if (!hole && !bareFloor(x, column))
-                return false;
-        } else if (!allowCrowded) {
-            if (!clear({x, column}))
-                return false;
-            for (std::size_t i = 0; i < dx.size(); ++i)
-                if (!clear({x + dx[i], column + dy[i]}))
-                    return false;
-            return true;
-        }
-
-        if (!available(x, column) || foodAt(x, column))
+    const auto placeAtRow = [&](int y) {
+        if (y < 1 || y >= height - 1)
             return false;
-        for (std::size_t i = 0; i < dx.size(); ++i)
-            if (available(x + dx[i], column + dy[i]))
-                return true;
-        return false;
+        return tryPlaceMound(red, column, {x, y}, allowCrowded);
     };
-    for (int distance = 0; distance <= std::max(target - low, high - target); ++distance) {
-        for (const int x : {target - distance, target + distance}) {
-            if (x < low || x > high || !fits(x))
-                continue;
-            stampEntrance(red, x, column);
+    if (placeAtRow(preferredRow))
+        return true;
+    const int maxOffset = std::max(preferredRow - 1, height - 2 - preferredRow);
+    for (int offset = 1; offset <= maxOffset; ++offset)
+        if (placeAtRow(preferredRow + offset) || placeAtRow(preferredRow - offset))
             return true;
-        }
-    }
     return false;
 }
 
-void SurfaceWorld::stampEntrance(bool red, int x, int y) {
+bool SurfaceWorld::tryPlaceMound(bool red, int column, GridPoint mouth, bool allowCrowded) {
+    const auto [x, y] = mouth;
+    if (!entranceFootprintClear(x, y))
+        return false;
+
+    if (!allowCrowded) {
+        if (house_) {
+            if (!houseHoleTile(ground_[x][y]))
+                return false;
+        } else {
+            if (Footprint::centeredSquare(mouth, 1).collidesWith(
+                    [&](GridPoint cell) { return life_[cell.x][cell.y] != 0; }))
+                return false;
+        }
+    } else {
+        const auto available = [&](int sx, int sy) {
+            const auto tile = ground_[sx][sy];
+            return !life_[sx][sy] && antWalkable(sx, sy) && !isEntrance(sx, sy) &&
+                   (house_ || tile < 0x30 || tile > 0x3e) && !sowBugOccupies({sx, sy});
+        };
+        if (!available(x, y) || foodAt(x, y) ||
+            (house_ && !bareFloor(x, y) && !houseHoleTile(ground_[x][y])))
+            return false;
+        bool landing = false;
+        for (std::size_t i = 0; i < dx.size() && !landing; ++i)
+            landing = available(x + dx[i], y + dy[i]);
+        if (!landing)
+            return false;
+    }
+    if (!entranceRowRecoverable(column, mouth))
+        return false;
+    stampEntrance(red, column, mouth);
+    return true;
+}
+
+void SurfaceWorld::stampEntrance(bool red, int column, GridPoint mouth) {
+    const auto [x, y] = mouth;
     if (house_) {
         const auto tile = houseHoleTile(ground_[x][y]);
         ground_[x][y] = tile ? tile : std::uint8_t{0x86};
@@ -404,22 +410,38 @@ void SurfaceWorld::stampEntrance(bool red, int x, int y) {
         ground_[x][y] = 0x50;
         for (int d = 0; d < 8; ++d) {
             const int nx = x + dx[d], ny = y + dy[d];
-            if (ground_[nx][ny] < 0x30 && life_[nx][ny] == 0)
-                ground_[nx][ny] = border[d];
+            ground_[nx][ny] = border[d];
         }
     }
     const int side = red ? 1 : 0;
-    entrances_[side][y] = x;
-    lastEntranceColumns_[side] = y;
+    entrances_[side][column] = mouth;
+    lastEntranceColumns_[side] = column;
     ++terrainRevision_;
 }
 
-bool SurfaceWorld::placeStartingEntrance(bool red, int nestX) {
-    return placeMappedEntrance(red, nestX, true);
+bool SurfaceWorld::placeStartingEntrance(bool red, int nestColumn) {
+    return placeMappedEntrance(red, nestColumn, true);
 }
 
-int SurfaceWorld::entranceX(bool red, int nestX) const {
-    return entrances_[red ? 1 : 0].at(nestX);
+std::optional<GridPoint> SurfaceWorld::entrance(bool red, int nestColumn) const {
+    const auto mouth = entrances_[red ? 1 : 0].at(nestColumn);
+    if (!mouth.x)
+        return std::nullopt;
+    return mouth;
+}
+
+std::optional<int> SurfaceWorld::entranceColumnAt(bool red, GridPoint hole) const noexcept {
+    if (!hole.x)
+        return std::nullopt;
+    const auto &links = entrances_[red ? 1 : 0];
+    const auto match = std::ranges::find(links, hole);
+    if (match == links.end())
+        return std::nullopt;
+    return static_cast<int>(match - links.begin());
+}
+
+int SurfaceWorld::entranceX(bool red, int nestColumn) const {
+    return entrance(red, nestColumn).value_or(GridPoint{}).x;
 }
 
 int SurfaceWorld::lastEntranceColumn(bool red) const {
@@ -441,45 +463,44 @@ bool SurfaceWorld::takeFood(int x, int y) {
     return true;
 }
 
-bool SurfaceWorld::dropHouseFood(int x, int y) {
-    const auto direction = static_cast<std::size_t>(dropDirection_ * 2);
-    while (inSurface(x, y)) {
-        if (bareFloor(x, y) && !life_[x][y]) {
-            auto &tile = ground_[x][y];
-            tile = static_cast<std::uint8_t>(0x18 + tile * 4);
-            ++foodUnits_;
-            ++terrainRevision_;
-            return true;
+std::optional<SurfaceWorld::FoodPlacement> SurfaceWorld::foodPlacement(int x, int y) const {
+    auto tile = ground_.at(x).at(y);
+    if (sowBugOccupies({x, y}))
+        return std::nullopt;
+    if (house_) {
+        if (addHouseFood(tile))
+            return FoodPlacement{{x, y}, tile};
+        if (tile >= 0x40)
+            return std::nullopt;
+        const auto direction = static_cast<std::size_t>(dropDirection_ * 2);
+        while (inSurface(x, y)) {
+            if (bareFloor(x, y) && !life_[x][y])
+                return FoodPlacement{{x, y}, static_cast<std::uint8_t>(0x18 + ground_[x][y] * 4)};
+            x += dx[direction];
+            y += dy[direction];
         }
-        x += dx[direction];
-        y += dy[direction];
+        return std::nullopt;
     }
-    return false;
+    if (tile >= 0x48 && tile < 0x4b)
+        return FoodPlacement{{x, y}, static_cast<std::uint8_t>(tile + 1)};
+    if (tile < 16)
+        return FoodPlacement{{x, y}, 0x48};
+    return std::nullopt;
+}
+
+void SurfaceWorld::placeFood(FoodPlacement placement) {
+    auto &tile = ground_[placement.at.x][placement.at.y];
+    if (!foodUnitsForTile(tile))
+        ++terrainRevision_;
+    tile = placement.tile;
+    ++foodUnits_;
 }
 
 bool SurfaceWorld::putFood(int x, int y) {
-    auto &tile = ground_.at(x).at(y);
-    if (sowBugOccupies({x, y}))
+    const auto placement = foodPlacement(x, y);
+    if (!placement)
         return false;
-    if (house_) {
-        const bool onPile = houseFood(tile);
-        if (!addHouseFood(tile))
-            return tile < 0x40 && dropHouseFood(x, y);
-        ++foodUnits_;
-        if (!onPile)
-            ++terrainRevision_;
-        return true;
-    }
-    if (tile >= 0x48 && tile < 0x4b) {
-        ++tile;
-        ++foodUnits_;
-        return true;
-    }
-    if (tile >= 16)
-        return false;
-    tile = 0x48;
-    ++foodUnits_;
-    ++terrainRevision_;
+    placeFood(*placement);
     return true;
 }
 

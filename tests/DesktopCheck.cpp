@@ -3,6 +3,7 @@
 #include "IndexedFrameOracle.h"
 #include "GuiResources.h"
 #include "InfoCard.h"
+#include "MenuBar.h"
 #include "QuickGame.h"
 #include "Resources.h"
 #include "DosSimSave.h"
@@ -33,7 +34,6 @@ using Side = Nest::Colony;
 constexpr std::uint16_t testSeed = 14161;
 constexpr int fileMenu = 20, windowMenu = 65, viewMenu = 112, optionsMenu = 160, speedMenu = 218;
 constexpr int menuBarY = 8;
-constexpr std::array initialExit{232, 49};
 constexpr std::array sides{Side::Black, Side::Red};
 
 void require(bool condition, const char *reason) {
@@ -99,6 +99,11 @@ void menu(GameDesktop &desktop, QuickGame &game, int titleX, int item) {
 }
 
 constexpr int archiveCloseInset = 7;
+
+void restoreEdit(GameDesktop &desktop, QuickGame &game) {
+    click(desktop, game, desktop.width() - archiveCloseInset, MenuBar::barHeight + 8);
+    desktop.observe(game);
+}
 
 ui::Rect windowBounds(const Resources &resources, int id) {
     return ui::readWindow(resources, id).front().rect;
@@ -193,24 +198,43 @@ void walkPlane(GameDesktop &desktop, QuickGame &game, bool below) {
             "Desktop viewport command did not cross planes and follow the player");
 }
 
-void clickSurfaceEntrance(GameDesktop &desktop, QuickGame &game) {
-    constexpr int column = 32;
-    const int holeX = game.surfaceEntranceX(Side::Black, column);
+void clickWorld(GameDesktop &desktop, QuickGame &game, GridPoint target) {
     const auto [left, top] = game.viewOrigin();
-    const auto view = desktop.viewBounds();
-    click(desktop, game, view[0] + (holeX - left) * 16 + 8, view[1] + (column - top) * 16 + 8);
+    const auto [viewLeft, viewTop, viewRight, viewBottom] = desktop.viewBounds();
+    const int x = viewLeft + (target.x - left) * 16 + 8;
+    const int y = viewTop + (target.y - top) * 16 + 8;
+    require(x >= viewLeft && x < viewRight && y >= viewTop && y < viewBottom,
+            "A desktop test targeted an offscreen map tile");
+    click(desktop, game, x, y);
+}
+
+void clickSurfaceEntrance(GameDesktop &desktop, QuickGame &game, int column) {
+    const auto mouth = game.surfaceEntrance(Side::Black, column);
+    require(mouth.has_value(), "The desktop entrance fixture lacked its paired surface mouth");
+    clickWorld(desktop, game, *mouth);
+}
+
+void requireMaximizedEdit(const Resources &resources, const GameDesktop &desktop) {
+    const auto layout = ui::readWindow(resources, 0);
+    const auto &frame = layout.front().rect;
+    const auto &map = layout.at(4).rect;
+    const int left = map.left() - frame.left();
+    const int top = MenuBar::barHeight + map.top() - frame.top();
+    const int right = left + (desktop.width() - 2 - left) / 16 * 16;
+    const int bottom = top + (desktop.height() - 17 - top) / 16 * 16;
+    require(desktop.viewBounds() == std::array{left, top, right, bottom},
+            "Edit did not fill the desktop under the menu bar");
 }
 
 void checkDefaultViewport(const Resources &resources) {
     QuickGame game(resources, testSeed);
     GameDesktop desktop(resources, 30);
     desktop.begin(game);
+    requireMaximizedEdit(resources, desktop);
     const auto start = draw(desktop, game);
-    require(game.viewOrigin() == std::array{22, 0} &&
-                desktop.viewBounds() == std::array{64, 41, 416, 361},
-            "The starting Edit view does not show the nest mouth");
-    click(desktop, game, initialExit[0], initialExit[1]);
-    require(worldClicks(game) == 1, "Default nest exit did not map to world tile (32,0)");
+    const int column = game.lastEntranceColumn(Side::Black);
+    clickWorld(desktop, game, {column, 0});
+    require(worldClicks(game) == 1, "Default nest exit click did not issue a world command");
     walkPlane(desktop, game, false);
     const auto surface = draw(desktop, game);
     const auto landing = game.yellow();
@@ -218,11 +242,11 @@ void checkDefaultViewport(const Resources &resources) {
                 std::clamp(landing.x - game.viewColumns() / 2, 0, SurfaceWorld::width - game.viewColumns()),
                 std::clamp(landing.y - game.viewRows() / 2, 0, SurfaceWorld::height - game.viewRows())},
             "Surface Edit rendering or tracking failed");
-    clickSurfaceEntrance(desktop, game);
+    clickSurfaceEntrance(desktop, game, column);
     require(worldClicks(game) == 2, "The surface entrance click did not issue a world command");
     walkPlane(desktop, game, true);
     const auto player = game.yellow();
-    require(player.colony == Side::Black && player.x == 32 && player.y == 1 &&
+    require(player.colony == Side::Black && player.x == column && player.y == 1 &&
                 draw(desktop, game) != surface,
             "Returning to the black nest did not reach the expected landing and render it");
 }
@@ -231,7 +255,10 @@ void checkResponsiveViewport(const Resources &resources) {
     QuickGame game(resources, testSeed, GameMode::Experimental);
     GameDesktop desktop(resources, 30);
     desktop.begin(game);
+    requireMaximizedEdit(resources, desktop);
+    restoreEdit(desktop, game);
     const auto classic = desktop.viewBounds();
+    require(classic == std::array{64, 41, 416, 361}, "Edit did not restore the original viewport");
     desktop.resize(1440, 768);
     game.showPlane(false, Side::Black);
     desktop.observe(game);
@@ -272,10 +299,10 @@ void checkResponsiveViewport(const Resources &resources) {
           stock.top() + 8);
     desktop.observe(game);
     const auto maximized = desktop.viewBounds();
+    requireMaximizedEdit(resources, desktop);
     require(maximized[2] > right && maximized[3] > bottom && game.viewColumns() > (right - left) / 16,
             "Maximizing Local View did not use the enlarged desktop work area");
-    click(desktop, game, 1440 - archiveCloseInset, 25);
-    desktop.observe(game);
+    restoreEdit(desktop, game);
     require(desktop.viewBounds() == std::array{left, top, right, bottom},
             "Restoring Local View on a wide desktop lost the responsive layout");
 
@@ -348,7 +375,10 @@ void checkWindowCommands(const Resources &resources) {
             "Escape did not cancel the popup");
 
     // Hide the initial Edit window before testing the seven open commands in isolation.
-    closeArchiveWindow(resources, desktop, game, 0);
+    const auto closeEdit = [&] {
+        click(desktop, game, archiveCloseInset, MenuBar::barHeight + 9);
+    };
+    closeEdit();
     const auto background = draw(desktop, game);
     const auto desktopPixels = std::span{background}.subspan(17 * QuickGame::width);
     require(background != initial &&
@@ -360,7 +390,10 @@ void checkWindowCommands(const Resources &resources) {
     for (std::size_t i = 0; i < windowIds.size(); ++i) {
         menu(desktop, game, windowMenu, static_cast<int>(i));
         require(draw(desktop, game) != background, "A Window menu command did not show its panel");
-        closeArchiveWindow(resources, desktop, game, windowIds[i]);
+        if (windowIds[i] == 0)
+            closeEdit();
+        else
+            closeArchiveWindow(resources, desktop, game, windowIds[i]);
         require(draw(desktop, game) == background,
                 "A Window menu command opened the wrong panel or its close button failed");
     }
@@ -376,6 +409,7 @@ void checkLowerPanel(const Resources &resources) {
     QuickGame game(resources, testSeed);
     GameDesktop desktop(resources, 30);
     desktop.begin(game);
+    restoreEdit(desktop, game);
     const auto localOnly = draw(desktop, game);
     menu(desktop, game, windowMenu, 1);
     const auto mapFront = draw(desktop, game);
@@ -412,6 +446,7 @@ void checkNestedHitsAndDrag(const Resources &resources) {
     QuickGame game(resources, testSeed);
     GameDesktop desktop(resources, 30);
     desktop.begin(game);
+    restoreEdit(desktop, game);
     const auto initial = draw(desktop, game);
     require(desktop.key(game, 'M') && draw(desktop, game) != initial,
             "M did not open the mini map");
@@ -472,8 +507,8 @@ void checkNestedHitsAndDrag(const Resources &resources) {
     require(restoredTitle && desktop.viewBounds() == draggedBounds && worldClicks(game) == 0,
             "Restoring the maximized window lost the dragged layout or leaked a world command");
 
-    // The row-zero mouth moved by the same amount as the title bar and still maps to world (32,0).
-    click(desktop, game, initialExit[0] + 27, initialExit[1] + 20);
+    // The row-zero mouth moved by the same amount as the title bar.
+    clickWorld(desktop, game, {game.lastEntranceColumn(Side::Black), 0});
     require(worldClicks(game) == 1,
             "Moving and restoring a window changed its nested world hit mapping");
 }
@@ -1089,14 +1124,13 @@ void checkStateSave(const Resources &resources) {
     require(source.simulation().allocation(true) != initialCaste,
             "Caste control did not change allocation");
     menu(desktop, source, windowMenu, 0);
-    click(desktop, source, initialExit[0], initialExit[1]);
+    const int column = source.lastEntranceColumn(Side::Black);
+    clickWorld(desktop, source, {column, 0});
     walkPlane(desktop, source, false);
     draw(desktop, source);
-    clickSurfaceEntrance(desktop, source);
+    clickSurfaceEntrance(desktop, source, column);
     walkPlane(desktop, source, true);
-    const auto [left, top] = source.viewOrigin();
-    const auto bounds = desktop.viewBounds();
-    click(desktop, source, bounds[0] + (32 - left) * 16 + 8, bounds[1] - top * 16 + 8);
+    clickWorld(desktop, source, {column, 0});
     const SaveFixture fixture;
     auto save = source.toDos();
     desktop.writeDosOptions(save);
@@ -1109,6 +1143,7 @@ void checkStateSave(const Resources &resources) {
     GameDesktop ui(resources, 30);
     ui.begin(*restored);
     ui.readDosOptions(*restored, file);
+    requireMaximizedEdit(resources, ui);
     walkPlane(ui, *restored, false);
     require(restored->turns() >= source.turns(),
             "Restoring a pending movement order reset game time");
@@ -1152,6 +1187,16 @@ void checkDesktop(const antcolonysim::Resources &resources) {
          {GameMode::Quick, GameMode::Tutorial, GameMode::Full, GameMode::Experimental}) {
         QuickGame game(resources, testSeed, mode);
         GameDesktop desktop(resources, 30);
+        desktop.begin(game);
+        requireMaximizedEdit(resources, desktop);
+        auto saved = game.toDos();
+        desktop.writeDosOptions(saved);
+        auto loaded = QuickGame::fromDos(resources, saved);
+        desktop.begin(*loaded);
+        desktop.readDosOptions(*loaded, saved);
+        require(!desktop.yardInFront() && loaded->mode() == mode,
+                "The local save did not restore its gameplay mode and view");
+        requireMaximizedEdit(resources, desktop);
         desktop.begin(game);
         for (int pass = 0; pass < 2; ++pass) {
             for (int item = 0; item < 7; ++item) {

@@ -310,6 +310,12 @@ def smoke(candidate, data, report, require_audio, forage, verifier=None,
     def click(x, y, double=False):
         return api.click(process, window, (x,y), double, state())
 
+    def require_expanded_edit(snap):
+        right_gutter = int(snap["frame_width"]) - int(snap["view_x"]) - int(snap["view_width"])
+        bottom_gutter = int(snap["frame_height"]) - int(snap["view_y"]) - int(snap["view_height"])
+        if not (2 <= right_gutter < 18 and 17 <= bottom_gutter < 33):
+            raise RuntimeError("Edit did not fill the game desktop with whole map tiles")
+
     def resize(width, height):
         result = ctypes.c_size_t()
 
@@ -337,13 +343,25 @@ def smoke(candidate, data, report, require_audio, forage, verifier=None,
             if process.poll() is None:
                 sizing(WM_EXITSIZEMOVE)
         snap = state()
+        require_expanded_edit(snap)
         print(f"Rendered {width}x{height} with logical frame {snap['frame_width']}x{snap['frame_height']} "
               f"and local viewport {snap['view_width']}x{snap['view_height']} ({snap['renderer']}).")
 
-    def world(x,y,double=False):
-        snap=state()
-        click(int(snap["view_x"])+(x-int(snap["left"]))*16+8,
-              int(snap["view_y"])+(y-int(snap["top"]))*16+8,double)
+    def world(x, y, double=False):
+        def projected_tile():
+            snap = state()
+            dx = (x - int(snap["left"])) * 16 + 8
+            dy = (y - int(snap["top"])) * 16 + 8
+            if 0 <= dx < int(snap["view_width"]) and 0 <= dy < int(snap["view_height"]):
+                return ((int(snap["view_x"]) + dx, int(snap["view_y"]) + dy), snap)
+            return None
+
+        target = projected_tile()
+        if target is None:
+            api.key(process, window, 0x08)  # Backspace centers on the ant after a resize.
+            target = wait_for(process, 6, f"visible world tile ({x}, {y})", projected_tile)
+        point, snap = target
+        return api.click(process, window, point, double, snap)
 
     try:
         window = wait_for(process, 8, f"{GAME_WINDOW_TITLE} window",
@@ -353,30 +371,38 @@ def smoke(candidate, data, report, require_audio, forage, verifier=None,
         until("title screen", lambda s:s["opening_scene"]=="1" and s["volume_percent"]=="30",8)
         api.key(process,window,VK_RETURN)
         until("title goes straight to scenario chooser",lambda s:s["opening_scene"]=="2" and s["in_game"]=="0")
+        chooser_size = api.client_size(window)
         click(370,165)
         until("Quick Game", lambda s:s["sessions"]=="1")
+        initial = state()
+        require_expanded_edit(initial)
         normal_size = api.client_size(window)
+        if normal_size != chooser_size or initial["windowed_maximized"] != "0" or initial["fullscreen"] != "0":
+            raise RuntimeError("Starting with Edit expanded changed the host window placement")
         if responsive and normal_size != (800, 600):
             raise RuntimeError(f"125% startup scale produced {normal_size} instead of 800x600")
         session_started = time.monotonic()
         snapshot = settings / "Saves" / "Autosave.ant"
         if verifier:
-            initial = state()
             if "autosaves_written" not in initial:
                 raise RuntimeError("The runtime report lacks the autosave counter")
             if initial["autosaves_written"] != "0" or snapshot.exists():
                 raise RuntimeError("A fresh session did not start with an empty autosave counter and directory")
         if responsive:
             resize(1440, 810)
-        world(32,0)
-        until("nest exit",lambda s:s["under"]=="0")
+        entrance_x, entrance_y = (int(initial[key]) for key in ("black_entrance_x", "black_entrance_y"))
+        entrance_column = int(initial["black_entrance_column"])
+        world(entrance_column, 0)
+        until("nest exit", lambda s: s["under"] == "0" and
+              abs(int(s["ant_x"]) - entrance_x) <= 1 and abs(int(s["ant_y"]) - entrance_y) <= 1)
         if responsive:
             resize(480, 720)
-        world(int(state()["black_entrance_x"]), 32)
-        until("return down the hole",lambda s:s["under"]=="1")
+        world(entrance_x, entrance_y)
+        until("return down the hole", lambda s: s["under"] == "1" and
+              int(s["ant_x"]) == entrance_column and int(s["ant_y"]) == 1)
         if responsive:
             resize(*normal_size)
-        world(37,3,True)
+        world(entrance_column + 5, 3, True)
         until("excavation",lambda s:int(s["dig_events"])>0)
         # Both diagram modes used to terminate the shipping executable on first paint.
         for row, mode in [(2, "2"), (3, "3")]:

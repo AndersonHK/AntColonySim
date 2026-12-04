@@ -102,6 +102,7 @@ class GameWindow {
           volume_(settings_.loadVolumePercent()),
           desktop_(resources_, volume_), reportPath_(options.runtimeReport),
           pixels_(Opening::width * Opening::height), seed_(options.seed) {
+        desktop_.setDoubleClickInterval(std::chrono::milliseconds(GetDoubleClickTime()));
         desktop_.setDisplayScalePercent(displaySettings_.load());
         if (const auto dir = settings_.directory(); !dir.empty())
             autosaves_.emplace(dir / L"Saves");
@@ -179,10 +180,13 @@ class GameWindow {
             auto a = session_->yellow();
             auto o = session_->viewOrigin();
             auto v = desktop_.viewBounds();
+            const int entranceColumn = session_->lastEntranceColumn(Nest::Colony::Black);
+            const auto mouth = session_->surfaceEntrance(Nest::Colony::Black, entranceColumn).value_or(GridPoint{});
             report << "turn=" << session_->turns() << "\npatch_seed=" << session_->yard().currentSeed()
                    << "\nunder=" << a.underground
                    << "\nview_under=" << session_->underground() << "\ncarrying=" << a.carryingFood
-                   << "\nblack_entrance_x=" << session_->surfaceEntranceX(Nest::Colony::Black, 32)
+                   << "\nblack_entrance_column=" << entranceColumn
+                   << "\nblack_entrance_x=" << mouth.x << "\nblack_entrance_y=" << mouth.y
                    << "\nant_x=" << a.x << "\nant_y=" << a.y << "\nleft=" << o[0]
                    << "\ntop=" << o[1] << "\nview_x=" << v[0] << "\nview_y=" << v[1]
                    << "\nview_width=" << v[2] - v[0] << "\nview_height=" << v[3] - v[1]

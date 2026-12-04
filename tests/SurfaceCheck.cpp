@@ -1,5 +1,6 @@
 #include "../foundation/DosSimSave.h"
 #include "../foundation/DosSimPoint.h"
+#include "../foundation/Footprint.h"
 #include "../foundation/SurfaceWorld.h"
 
 #include <algorithm>
@@ -10,6 +11,11 @@
 #include <string>
 
 namespace {
+
+constexpr antcolonysim::Footprint mound = antcolonysim::Footprint::centeredSquare({20, 20}, 1);
+static_assert(mound.overlaps(antcolonysim::Footprint{{21, 21}, 2, 1}));
+static_assert(!mound.overlaps(antcolonysim::Footprint{{22, 21}, 2, 1}));
+static_assert(mound.cellAt(mound.indexOf({19, 21})) == antcolonysim::GridPoint{19, 21});
 
 struct Snapshot {
     int step;
@@ -103,6 +109,79 @@ void checkCompleteFoodErase() {
             "A food erasure did not remove exactly the target stack from stock");
 }
 
+void checkEntranceFootprints() {
+    using antcolonysim::DosSimSave;
+    using antcolonysim::GridPoint;
+    using antcolonysim::SurfaceWorld;
+    constexpr auto offset = [](int x, int y) { return x * SurfaceWorld::height + y; };
+    SurfaceWorld world(0x3751);
+
+    DosSimSave founding;
+    founding.set("HoleMapB", 63, 32);
+    founding.set("MapA", 0x50, offset(63, 32));
+    // The imported center has no border tiles. The founding mound would share its corner.
+    world.readDos(founding);
+    const auto foundingRevision = world.terrainRevision();
+    const auto foundingTerrain = hashTerrain(world);
+    if (world.foundingSiteClear(true, 65, 34) || world.placeEntranceAt(true, 65, 34) ||
+        world.entrance(true, 32) || world.terrainRevision() != foundingRevision ||
+        hashTerrain(world) != foundingTerrain)
+        throw std::runtime_error("Founding overlapped a black mound across the colony boundary");
+    if (!world.placeEntranceAt(true, 66, 34) || world.entrance(true, 2) != GridPoint{66, 34} ||
+        !world.isEntrance(66, 34))
+        throw std::runtime_error("Founding rejected a mound three columns away");
+
+    for (const auto place : {&SurfaceWorld::placeStartingEntrance, &SurfaceWorld::placeEntrance,
+                             &SurfaceWorld::placeDugEntrance}) {
+        DosSimSave excavation;
+        auto map = excavation.record("MapA");
+        std::ranges::fill(map, std::uint8_t{0x68});
+        for (int x = 61; x <= 63; ++x)
+            for (int y = 30; y <= 32; ++y)
+                map[offset(x, y)] = 0;
+        map[offset(60, 31)] = 0x4a;
+        map[offset(64, 29)] = 0x50;
+        excavation.set("HoleMapR", 64, 29);
+        world.readDos(excavation);
+        const auto excavationRevision = world.terrainRevision();
+        const auto excavationTerrain = hashTerrain(world);
+        if ((world.*place)(false, 62) || world.entrance(false, 62) ||
+            world.terrainRevision() != excavationRevision || hashTerrain(world) != excavationTerrain ||
+            world.foodAt(60, 31) != 3 || world.foodUnits() != 3)
+            throw std::runtime_error("A mapped mouth overlapped a red mound or changed surface stock");
+
+        map[offset(64, 29)] = 0x68;
+        excavation.set("HoleMapR", 0, 29);
+        world.readDos(excavation);
+        if (!(world.*place)(false, 62) || world.entrance(false, 62) != GridPoint{62, 31} ||
+            world.foodAt(60, 31) != 3 || world.foodUnits() != 3)
+            throw std::runtime_error("The clear mapped site was rejected or changed surface stock");
+    }
+
+    // A clear center is insufficient if a twig, pit rim, or rock occupies a mound corner.
+    for (const auto art : {0x24, 0x30, 0x5b}) {
+        DosSimSave scenery;
+        auto map = scenery.record("MapA");
+        std::ranges::fill(map, std::uint8_t{0x68});
+        for (int x = 39; x <= 42; ++x)
+            for (int y = 19; y <= 21; ++y)
+                map[offset(x, y)] = 0;
+        map[offset(41, 19)] = static_cast<std::uint8_t>(art);
+        world.readDos(scenery);
+        const auto before = hashTerrain(world);
+        if (world.placeStartingEntrance(false, 40) || world.placeEntranceAt(false, 40, 20) ||
+            hashTerrain(world) != before || world.entrance(false, 40))
+            throw std::runtime_error("A mound stamped over part of an existing surface object");
+    }
+
+    DosSimSave room;
+    room.set("TERRAINset", 1);
+    world.readDos(room);
+    if (!world.placeEntranceAt(false, 62, 32) || !world.placeEntranceAt(true, 65, 33) ||
+        !world.isEntrance(62, 32) || !world.isEntrance(65, 33))
+        throw std::runtime_error("Neighboring one-tile indoor openings could not coexist");
+}
+
 void checkStartingAdultPlacementLimit() {
     constexpr int blackAttempts = 318, redAttempts = 312;
     constexpr int drawsPerSite = 3, casteSetupDraws = 4, perColorCollisionRetries = 49;
@@ -145,8 +224,8 @@ void checkImportedIndoorSurface() {
     auto map = room.record("MapA");
     map[30 * height + 32] = 2;
     map[31 * height + 32] = 0x1e;
-    map[32 * height + 32] = 0x8a;
-    room.set("HoleMapB", 32, 32);
+    map[64 * height + 32] = 0x8a;
+    room.set("HoleMapB", 64, 32);
     map[33 * height + 32] = 0x90;
     map[34 * height + 32] = 0x91;
     map[35 * height + 32] = 0x74;
@@ -154,14 +233,14 @@ void checkImportedIndoorSurface() {
     map[4 * height + 11] = 3;
     for (int x = 0; x < antcolonysim::SurfaceWorld::width; ++x)
         map[x * height + 27] = 0x91;
-    map[14 * height + 27] = 0;
-    map[15 * height + 27] = 0x1f;
-    map[112 * height + 27] = 0x66;
+    map[27 * height + 27] = 0;
+    map[91 * height + 27] = 0x66;
+    map[56 * height + 27] = 0x1f;
 
     antcolonysim::SurfaceWorld world(0x3751);
     world.readDos(room);
     if (!world.house() || world.dropDirection() != 2 || world.tile(35, 32) != 0x74 ||
-        !world.isEntrance(32, 32) || !world.antWalkable(32, 32) || !world.walkable(33, 32) ||
+        !world.isEntrance(64, 32) || !world.antWalkable(64, 32) || !world.walkable(33, 32) ||
         !world.antWalkable(33, 32) || world.walkable(34, 32) || world.antWalkable(34, 32) ||
         world.foodAt(31, 32) != 3 || world.foodUnits() != 7)
         throw std::runtime_error(
@@ -171,11 +250,14 @@ void checkImportedIndoorSurface() {
     if (world.randomState() != seed || world.tile(0, 0) != 0)
         throw std::runtime_error("A yard sow bug appeared in an imported room");
 
-    world.setAnt(112, 27, 0x90);
-    if (!world.placeEntrance(false, 27) || !world.placeEntrance(true, 27) ||
-        world.entranceX(false, 27) != 14 || world.entranceX(true, 27) != 112 ||
-        !world.isEntrance(14, 27) || !world.isEntrance(112, 27) || world.foodAt(15, 27) != 4 ||
-        world.life(112, 27) != 0x90)
+    world.setAnt(91, 27, 0x90);
+    world.random() = antcolonysim::GameRandom(13); // First row draw is 27.
+    const bool openedBlack = world.placeEntrance(false, 27);
+    world.random() = antcolonysim::GameRandom(13);
+    if (!openedBlack || !world.placeEntrance(true, 27) ||
+        world.entranceX(false, 27) != 27 || world.entranceX(true, 27) != 91 ||
+        !world.isEntrance(27, 27) || !world.isEntrance(91, 27) || world.foodAt(56, 27) != 4 ||
+        world.life(91, 27) != 0x90)
         throw std::runtime_error("An indoor mouth was not paired or modified neighboring food");
 
     for (int stock = 1; stock <= 4; ++stock) {
@@ -197,62 +279,33 @@ void checkImportedIndoorSurface() {
     world.writeDos(room);
     antcolonysim::SurfaceWorld restored(1);
     restored.readDos(room);
-    if (!restored.house() || restored.dropDirection() != 2 || !restored.isEntrance(112, 27) ||
+    if (!restored.house() || restored.dropDirection() != 2 || !restored.isEntrance(91, 27) ||
         restored.foodUnits() != 5 || restored.tile(35, 32) != 0x74)
         throw std::runtime_error("The indoor surface did not survive a DOS save and restore");
 }
 
 void checkMappedEntrances() {
     using antcolonysim::DosSimSave;
+    using antcolonysim::GridPoint;
     using antcolonysim::SurfaceWorld;
     DosSimSave save;
     SurfaceWorld world(0x3751);
     world.readDos(save);
 
-    // Founding places a mouth at the ant's actual surface coordinate.
-    if (!world.placeEntranceAt(false, 14, 32) || !world.placeEntranceAt(true, 113, 32))
-        throw std::runtime_error("The mapping fixture could not found both colony entrances");
-    if (!world.putFood(7, 16))
-        throw std::runtime_error("The preferred entrance lacked the fixture's food obstacle");
-
-    for (const bool red : {false, true}) {
-        if (!world.placeStartingEntrance(red, 48) || !world.placeStartingEntrance(red, 16))
-            throw std::runtime_error("The mapped entrance fixture could not open both shafts");
-        const int left = world.entranceX(red, 16);
-        const int center = world.entranceX(red, 32);
-        const int right = world.entranceX(red, 48);
-        if (left != (red ? 89 : 6) || center != (red ? 113 : 14) || right != (red ? 120 : 39) ||
-            !world.isEntrance(left, 16) || !world.isEntrance(center, 32) || !world.isEntrance(right, 48))
-            throw std::runtime_error("New mouths did not follow the founding mouth from left to right");
-    }
-    if (world.foodAt(7, 16) != 1 || world.foodUnits() != 1)
-        throw std::runtime_error("The mapped entrance destroyed the food at its preferred location");
-
+    if (!world.placeEntranceAt(false, 16, 37) || !world.placeEntranceAt(true, 80, 42) ||
+        world.entrance(false, 16) != GridPoint{16, 37} || world.entrance(true, 16) != GridPoint{80, 42})
+        throw std::runtime_error("Founding did not map into each colony's own half");
+    if (!world.placeDugEntrance(false, 62) || !world.placeDugEntrance(true, 1) ||
+        world.entranceX(false, 62) != 62 || world.entranceX(true, 1) != 65)
+        throw std::runtime_error("Innermost black and red mound positions crossed");
+    if (world.placeDugEntrance(false, 0) || world.placeDugEntrance(true, 63))
+        throw std::runtime_error("An entrance was placed outside the usable nest columns");
     world.writeDos(save);
-    SurfaceWorld restored(1);
-    restored.readDos(save);
-    for (const bool red : {false, true}) {
-        const auto revision = restored.terrainRevision();
-        const auto rng = restored.randomState();
-        for (const int column : {16, 32, 48}) {
-            if (!restored.placeStartingEntrance(red, column) ||
-                restored.entranceX(red, column) != world.entranceX(red, column))
-                throw std::runtime_error("Reloading or reopening a shaft moved its mapped mouth");
-        }
-        if (restored.lastEntranceColumn(red) != 16 || restored.terrainRevision() != revision ||
-            restored.randomState() != rng)
-            throw std::runtime_error("Reopening an existing mouth modified the restored surface");
-    }
-
-    DosSimSave older;
-    older.set("HoleMapB", 40, 16);
-    older.set("HoleMapB", 18, 48);
-    older.set("MapA", 0x50, 40 * SurfaceWorld::height + 16);
-    older.set("MapA", 0x50, 18 * SurfaceWorld::height + 48);
-    restored.readDos(older);
-    if (!restored.placeStartingEntrance(false, 32) || restored.entranceX(false, 32) != 32 ||
-        restored.entranceX(false, 16) != 40 || restored.entranceX(false, 48) != 18)
-        throw std::runtime_error("A new mouth moved existing DOS links laid out in a different order");
+    if (save.get("HoleMapB", 16) != 37 || save.get("HoleMapR", 16) != 42)
+        throw std::runtime_error("Entrance bytes did not store the surface rows");
+    world.readDos(save);
+    if (world.entrance(false, 16) != GridPoint{16, 37} || world.entrance(true, 16) != GridPoint{80, 42})
+        throw std::runtime_error("Reloading changed shifted entrance rows");
 }
 
 } // namespace
@@ -262,6 +315,7 @@ void checkSurface()
     for (const auto& fixture : fixtures) verify(fixture);
     checkProtectedFoodCells();
     checkCompleteFoodErase();
+    checkEntranceFootprints();
     checkStartingAdultPlacementLimit();
     checkImportedIndoorSurface();
     checkMappedEntrances();

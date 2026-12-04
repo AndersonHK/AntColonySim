@@ -3,10 +3,14 @@
 #include "Nest.h"
 #include "SurfaceWorld.h"
 #include "YardLife.h"
+#include "platform/SaveFiles.h"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <filesystem>
 #include <stdexcept>
+#include <string>
 
 namespace {
 
@@ -20,6 +24,84 @@ void require(bool condition, const char *problem) {
 
 constexpr std::size_t mapCell(GridPoint at) {
     return static_cast<std::size_t>(at.x * SurfaceWorld::height + at.y);
+}
+
+class EntranceSaveFixture {
+  public:
+    EntranceSaveFixture() {
+        const auto time = std::chrono::steady_clock::now().time_since_epoch().count();
+        directory = std::filesystem::temp_directory_path() /
+                    ("antcolonysim-entrances-" + std::to_string(storage::processId()) + "-" +
+                     std::to_string(time));
+        require(std::filesystem::create_directory(directory), "Could not reserve an entrance save fixture directory");
+    }
+    ~EntranceSaveFixture() {
+        std::error_code error;
+        std::filesystem::remove(file(), error);
+        std::filesystem::remove(directory, error);
+    }
+    std::filesystem::path file() const { return directory / "entrances.ANT"; }
+
+  private:
+    std::filesystem::path directory;
+};
+
+void checkShiftedEntranceRoundTrip() {
+    constexpr GridPoint oldBlack{9, 25}, oldRed{110, 58};
+    constexpr GridPoint black{54, 20}, earlierBlack{59, 16}, red{92, 23}, earlierRed{90, 17};
+    constexpr GridPoint border{55, 20}, puddle{61, 19};
+    DosSimSave save;
+    auto map = save.record("MapA");
+    for (const auto at : {oldBlack, oldRed})
+        map[mapCell(at)] = 0x50;
+    for (const auto at : {black, border, puddle})
+        map[mapCell(at)] = 0x76;
+    save.set("HoleMapB", oldBlack.x, oldBlack.y);
+    save.set("HoleMapR", oldRed.x, oldRed.y);
+
+    SurfaceWorld surface(13);
+    YardLife weather(13);
+    surface.readDos(save);
+    weather.readDos(save);
+    require(surface.placeEntranceAt(false, earlierBlack.x, earlierBlack.y) &&
+                surface.placeEntranceAt(false, black.x, black.y) &&
+                surface.placeEntranceAt(true, earlierRed.x, earlierRed.y) &&
+                surface.placeEntranceAt(true, red.x, red.y),
+            "Could not place shifted mouths beside older DOS links");
+    const auto moundBorder = surface.tile(border.x, border.y);
+    surface.writeDos(save);
+    weather.writeDos(save);
+    require(readDosPoint(save, "LastNewHoleB") == black && readDosPoint(save, "LastNewExitB") == GridPoint{54, 0} &&
+                readDosPoint(save, "LastNewHoleR") == red && readDosPoint(save, "LastNewExitR") == GridPoint{28, 0} &&
+                save.get("HoleMapB", 54) == black.x && save.get("HoleMapR", 28) == red.x &&
+                !save.get("HoleMapB", black.y) && !save.get("HoleMapR", red.y) &&
+                map[mapCell(black)] == 0x50 && map[mapCell(border)] == moundBorder && map[mapCell(puddle)] == 0x76,
+            "DOS export changed entrance columns, native mound art or unrelated rain");
+
+    const EntranceSaveFixture fixture;
+    saveDosSimSave(fixture.file(), save);
+    auto loaded = loadDosSimSave(fixture.file());
+    require(loaded == save && std::filesystem::file_size(fixture.file()) == DosSimSave::wireSize,
+            "Entrance save did not preserve the English DOS wire layout");
+    SurfaceWorld restored(17);
+    restored.readDos(loaded);
+    require(restored.entrance(false, 25) == oldBlack && restored.entrance(true, 58) == oldRed &&
+                restored.entrance(false, 54) == black && restored.entrance(false, 59) == earlierBlack &&
+                restored.entrance(true, 28) == red && restored.entrance(true, 26) == earlierRed &&
+                restored.lastEntranceColumn(false) == 54 && restored.lastEntranceColumn(true) == 28,
+            "Reloading .ANT mispaired a DOS-compatible or shifted native entrance");
+
+    auto changedMap = loaded.record("MapA");
+    changedMap[mapCell({earlierBlack.x, 37})] = 0x50;
+    changedMap[mapCell({black.x, 39})] = 0x50;
+    changedMap[mapCell({earlierRed.x, 26})] = 0x50;
+    changedMap[mapCell(oldRed)] = 0;
+    changedMap[mapCell({oldRed.x, 41})] = 0x50;
+    restored.readDos(loaded);
+    require(restored.entrance(false, 54) == black && restored.entrance(false, 59) == GridPoint{earlierBlack.x, 59} &&
+                restored.entrance(true, 26) == GridPoint{earlierRed.x, 26} &&
+                restored.entrance(true, 58) == oldRed,
+            "Ambiguous or off-band DOS links were moved to unrelated mouth artwork");
 }
 
 DosSimSave worldFixture() {
@@ -119,6 +201,7 @@ void checkNourishmentDosRoundTrip(SurfaceWorld &surface) {
 } // namespace
 
 void checkWorldDos() {
+    checkShiftedEntranceRoundTrip();
     auto save = worldFixture();
     constexpr std::array<std::uint8_t, 4> pointBytes{5, 0, 9, 0};
     require(std::ranges::equal(save.record("CurYardPnt"), pointBytes),

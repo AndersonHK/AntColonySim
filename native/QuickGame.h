@@ -68,6 +68,9 @@ class QuickGame {
     void showPlane(bool underground, Nest::Colony colony);
     void centerAt(int x, int y);
     [[nodiscard]] int surfaceEntranceX(Nest::Colony colony, int nestColumn) const;
+    [[nodiscard]] bool isSurfaceEntrance(GridPoint at) const;
+    [[nodiscard]] std::optional<GridPoint> surfaceEntrance(Nest::Colony colony, int nestColumn) const;
+    [[nodiscard]] int lastEntranceColumn(Nest::Colony colony) const;
     void setViewport(int columns, int rows);
     [[nodiscard]] int viewColumns() const noexcept { return view_.columns(); }
     [[nodiscard]] int viewRows() const noexcept { return view_.rows(); }
@@ -141,8 +144,12 @@ class QuickGame {
     [[nodiscard]] std::uint8_t groundAt(int x, int y) const;
     [[nodiscard]] bool houseTerrain() const;
     [[nodiscard]] std::uint8_t lifeAt(int x, int y) const;
+    [[nodiscard]] std::uint8_t adultAt(int x, int y) const;
+    [[nodiscard]] std::uint8_t broodAt(int x, int y) const;
     bool command(int x, int y, bool alternate);
     bool commandAtWorld(GridPoint target, bool alternate, bool below, Nest::Colony side);
+    bool holdEggDropMove() noexcept;
+    void releaseEggDropMove(bool cancel) noexcept;
     void setDropAlarm(bool enabled);
     bool dropsAlarm() const noexcept {
         return dropAlarm_;

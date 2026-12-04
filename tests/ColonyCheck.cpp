@@ -25,6 +25,8 @@ using Side = Nest::Colony;
 constexpr std::array sides{Side::Black, Side::Red};
 constexpr std::array sideNames{"black", "red"};
 constexpr unsigned duration = 4'400;
+// This opening starts with no black mobile ants and lets the first hatchling move.
+constexpr std::uint16_t bootstrapSeed = 68;
 
 void require(bool condition, const char *message) {
     if (!condition) {
@@ -175,7 +177,7 @@ ColonyRun runColony(std::uint16_t seed, const std::vector<std::uint8_t> &sine,
     std::optional<GridPoint> firstHatch;
     bool firstHatchInside = true;
     bool hatchMoved = false;
-    const bool noBlackMobiles = seed == 2;
+    const bool noBlackMobiles = seed == bootstrapSeed;
 
     require(initialBoard.surfaceFood > 0 && simulation.turns() == 0,
             "Initial stock or turn count missing");
@@ -388,7 +390,8 @@ void verifyRenderedBrood(const Resources &resources) {
     std::vector<std::uint32_t> frame(QuickGame::width * QuickGame::height);
     const Tiles tiles(resources);
     const auto [startLeft, startTop] = game.viewOrigin();
-    require(game.command((32 - startLeft) * 16 + 8, 8 - startTop * 16, false),
+    const int shaftColumn = game.lastEntranceColumn(Side::Black);
+    require(game.command((shaftColumn - startLeft) * 16 + 8, 8 - startTop * 16, false),
             "Could not move the player away from the visible nursery fixture");
     for (int tick = 0; tick < 32 && game.yellow().underground; ++tick)
         game.update(125ms);
@@ -426,7 +429,8 @@ void verifyRenderedBrood(const Resources &resources) {
 void verifySurfacePlayer(const Resources &resources) {
     QuickGame game(resources, 1);
     const auto [left, top] = game.viewOrigin();
-    require(game.command((32 - left) * 16 + 8, 8 - top * 16, false),
+    const int shaftColumn = game.lastEntranceColumn(Side::Black);
+    require(game.command((shaftColumn - left) * 16 + 8, 8 - top * 16, false),
             "Surface player fixture could not select its exit");
     for (int tick = 0; tick < 128 && game.yellow().underground; ++tick)
         game.update(125ms);
@@ -701,24 +705,36 @@ void verifyRedBreederFloor(const Resources &resources) {
     }
 }
 
-void verifyCasteCohort(const std::vector<std::uint8_t> &sine, const std::optional<RaidPolicy> &policy) {
+void verifyCasteCohort() {
     SurfaceWorld world(2);
-    Nest nest(world);
-    ColonySimulation simulation(world, nest, sine, GameMode::Quick, false, policy);
-    simulation.setAllocation(true, {50, 50, 0});
-    for (unsigned turn = 0; turn < duration; ++turn) {
-        auto before = simulation.census(Side::Black);
-        simulation.step();
-        const auto after = simulation.census(Side::Black);
-        const auto count = after.hatched - before.hatched;
-        if (count < 2 || after.casualties != before.casualties)
-            continue;
-        require(after.workers - before.workers == static_cast<int>(count) ||
-                    after.soldiers - before.soldiers == static_cast<int>(count),
-                "Siblings on one turn used different pre-turn caste decisions");
-        return;
+    Nest nest(world, Nest::Start{0, 0, false});
+    DosSimSave save;
+    save.set("MeMode", 2);
+    save.set("SpidOn", 0);
+    save.set("Cycle", 31);
+    save.set("GameTime", 31);
+    save.set("ModeAuto", 1);
+    constexpr std::array sites{GridPoint{31, 7}, GridPoint{37, 7}};
+    save.set("ListIndexB", static_cast<int>(sites.size()));
+    for (std::size_t slot = 0; slot < sites.size(); ++slot) {
+        const auto at = sites[slot];
+        save.set("MapB", 0, static_cast<std::size_t>(at.x * Nest::height + at.y));
+        save.set("BlistX", at.x, slot);
+        save.set("BlistY", at.y, slot);
+        save.set("BlistT", 7, slot);
+        save.set("BlistM", 8, slot);
     }
-    throw std::runtime_error("No same-turn cohort observed");
+    nest.readDos(save);
+    ColonySimulation simulation(world, nest, {}, GameMode::Experimental);
+    simulation.readDos(save);
+    // Recomputing the quota after the first worker would assign the second egg to soldiers.
+    simulation.setAllocation(true, {50, 50, 0});
+    require(simulation.census(Side::Black).eggs == 2 && !simulation.census(Side::Black).adults(),
+            "The cohort fixture did not start with two ready eggs and an even caste quota");
+    simulation.step();
+    const auto &after = simulation.census(Side::Black);
+    require(after.hatched == 2 && after.workers == 2 && after.soldiers == 0,
+            "Siblings on one turn used different pre-turn caste decisions");
 }
 
 void verifyBreederCensus(const std::vector<std::uint8_t> &sine,
@@ -796,7 +812,7 @@ void checkColony(const antcolonysim::Resources &resources) {
     const auto policy = readEditionProfile(resources.dataDirectory() / editionProfileFilename).raidPolicy;
     std::array<bool, 2> completed{};
     bool queenMoved = false;
-    for (const auto seed : std::array<std::uint16_t, 7>{1, 2, 13, 32, 57, 0x3751, 13518}) {
+    for (const auto seed : std::array<std::uint16_t, 8>{1, 2, 13, 32, 57, bootstrapSeed, 0x3751, 13518}) {
         try {
             const auto run = runColony(seed, *sine, policy);
             for (std::size_t i = 0; i < sides.size(); ++i)
@@ -815,7 +831,7 @@ void checkColony(const antcolonysim::Resources &resources) {
     verifyFreshRedBrood(resources);
     verifyRedWorkforce(resources);
     verifyRedBreederFloor(resources);
-    verifyCasteCohort(*sine, policy);
+    verifyCasteCohort();
     verifyBreederCensus(*sine, policy);
     verifyRenderedBrood(resources);
     verifySurfacePlayer(resources);

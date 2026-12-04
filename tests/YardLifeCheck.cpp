@@ -120,7 +120,7 @@ void verifyFloodArtwork(const Resources &resources) {
     }
 }
 
-void verifyDirectLoad(const Resources &resources, const QuickGame &game) {
+void verifyDirectLoad(const Resources &resources, QuickGame &game) {
     const auto saved = game.toDos();
     const auto restored = QuickGame::fromDos(resources, saved);
     const auto &actual = restored->yardLife();
@@ -135,12 +135,18 @@ void verifyDirectLoad(const Resources &resources, const QuickGame &game) {
                                    }),
                 "Direct DOS load changed a yard actor's picture or position");
     }
+    const bool below = game.underground();
+    const auto side = game.viewedColony();
+    game.showPlane(false, side);
+    restored->showPlane(false, side);
     for (int y = 0; y < SurfaceWorld::height; ++y) {
         for (int x = 0; x < SurfaceWorld::width; ++x) {
-            require(actual.surfaceTile(x, y, 0) == expected.surfaceTile(x, y, 0),
+            const auto visibleRain = [](int tile) { return tile >= 0x74 && tile <= 0x77 ? tile : 0; };
+            require(visibleRain(restored->groundAt(x, y)) == visibleRain(game.groundAt(x, y)),
                     "Direct DOS load changed which surface tiles are visibly wet");
         }
     }
+    game.showPlane(below, side);
 }
 
 void verifySavedActorPhases() {

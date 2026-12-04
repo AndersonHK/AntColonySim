@@ -2,6 +2,7 @@
 #include "../native/EventPictures.h"
 #include "../native/GameDesktop.h"
 #include "../native/GuiResources.h"
+#include "../native/MenuBar.h"
 #include "../native/QuickGame.h"
 #include "../foundation/DosSimSave.h"
 
@@ -66,13 +67,15 @@ void checkDesktopDialogLocations(const Resources &resources) {
     GameDesktop normal(resources, 30), moved(resources, 30), maximized(resources, 30);
     for (auto *desktop : {&normal, &moved, &maximized})
         desktop->begin(*game);
+    for (auto *desktop : {&normal, &moved}) {
+        desktop->down(*game, desktop->width() - 7, MenuBar::barHeight + 8, DesktopClick::Primary);
+        desktop->up(*game, desktop->width() - 7, MenuBar::barHeight + 8);
+    }
     const auto edit = ui::readWindow(resources, 0).front().rect;
     const GridPoint title{(edit.left() + edit.right()) / 2, edit.top() + 8};
     moved.down(*game, title.x, title.y, DesktopClick::Primary);
     moved.move(*game, title.x + 53, title.y + 33);
     moved.up(*game, title.x + 53, title.y + 33);
-    maximized.down(*game, edit.right() - 7, title.y, DesktopClick::Primary);
-    maximized.up(*game, edit.right() - 7, title.y);
     require(moved.viewBounds()[0] == normal.viewBounds()[0] + 53 &&
                 maximized.viewBounds()[2] > moved.viewBounds()[2],
             "The event placement fixture did not move and maximize the local view");
