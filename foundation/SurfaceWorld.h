@@ -20,6 +20,9 @@ class SurfaceWorld {
     [[nodiscard]] std::uint8_t life(int x, int y) const {
         return life_.at(x).at(y);
     }
+    [[nodiscard]] std::uint8_t broodAt(int x, int y) const {
+        return brood_.at(x).at(y);
+    }
     [[nodiscard]] std::uint16_t randomState() const {
         return random_.state();
     }
@@ -38,7 +41,6 @@ class SurfaceWorld {
         return random_;
     }
     void advanceSowBugs();
-    void leaveRemains(int x, int y, bool red);
     void populateStartingAnts(int black = 1, int red = 1);
     bool placeEntrance(bool red, int nestX = 32);
     bool placeStartingEntrance(bool red, int nestX);
@@ -77,6 +79,7 @@ class SurfaceWorld {
     };
     std::array<std::array<std::uint8_t, height>, width> ground_{};
     std::array<std::array<std::uint8_t, height>, width> life_{};
+    std::array<std::array<std::uint8_t, height>, width> brood_{};
     std::array<std::array<std::uint8_t, height>, width> barrierUnderlay_{};
     std::array<SowBug, 3> bugs_{};
     std::array<std::array<int, height>, 2> entrances_{};
@@ -98,6 +101,7 @@ class SurfaceWorld {
     void buildHouse(int layout);
     void restoreDosGround(int x, int y, std::uint8_t ground);
     void buildYard();
+    bool placeMappedEntrance(bool red, int column, bool allowCrowded);
     void stampEntrance(bool red, int x, int y);
 };
 } // namespace antcolonysim

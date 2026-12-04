@@ -33,6 +33,12 @@ std::int64_t distance(CombatPosition first, CombatPosition second) noexcept {
                     std::abs(std::int64_t{first.y} - second.y));
 }
 
+CombatPosition nearestSegment(const Combatant &queen, CombatPosition at) noexcept {
+    if (queen.queenTail && distance(*queen.queenTail, at) < distance(queen.position, at))
+        return *queen.queenTail;
+    return queen.position;
+}
+
 double strength(const Combatant &unit, int health) noexcept {
     return (static_cast<double>(unit.stats.attack) + unit.stats.defense + 1) * health;
 }
@@ -70,6 +76,7 @@ void AntCombat::discard(CombatantId id) noexcept {
     const auto release = [id](CombatState &state) {
         if (state.opponent == id) {
             state.opponent.reset();
+            state.fightAt.reset();
             if (state.phase == CombatPhase::Fighting)
                 state.phase = CombatPhase::Idle;
         }
@@ -92,6 +99,9 @@ std::span<const CombatState> AntCombat::step(std::span<const Combatant> units, G
         const auto &stats = unit.stats;
         if (!unit.id || !valid(unit.side) || !valid(unit.position.plane) || stats.maxHealth <= 0 ||
             stats.attack < 0 || stats.defense < 0 ||
+            (unit.queenTail &&
+             (unit.soldier || unit.queenTail->plane != unit.position.plane ||
+              distance(*unit.queenTail, unit.position) != 1)) ||
             (unit.initialHealth &&
              (*unit.initialHealth < 0 || *unit.initialHealth > stats.maxHealth))) {
             throw std::invalid_argument("Invalid combatant description.");
@@ -107,12 +117,15 @@ std::span<const CombatState> AntCombat::step(std::span<const Combatant> units, G
                                                     CombatPhase::Idle,
                                                     {},
                                                     {},
+                                                    {},
                                                 }});
         entry.unit = unit;
         auto &result = entry.result;
         result.health = std::min(result.health, stats.maxHealth);
         result.phase = result.health > 0 ? CombatPhase::Idle : CombatPhase::Defeated;
         result.destination.reset();
+        if (!result.opponent)
+            result.fightAt.reset();
         entry.engaged = false;
         entry.resting = entry.recovery != 0;
     }
@@ -152,12 +165,20 @@ std::span<const CombatState> AntCombat::step(std::span<const Combatant> units, G
     return states_;
 }
 
-bool AntCombat::inContact(const Entry &first, const Entry &second) noexcept {
-    return first.result.health > 0 && second.result.health > 0 && !first.resting &&
-           !second.resting && first.unit.side != second.unit.side &&
-           (first.unit.stats.attack != 0 || second.unit.stats.attack != 0) &&
-           first.unit.position.plane == second.unit.position.plane &&
-           distance(first.unit.position, second.unit.position) <= 1;
+std::optional<CombatPosition> AntCombat::contact(const Entry &first, const Entry &second) noexcept {
+    const auto &a = first.unit;
+    const auto &b = second.unit;
+    if (first.result.health == 0 || second.result.health == 0 || first.resting || second.resting ||
+        a.side == b.side || a.position.plane != b.position.plane ||
+        (a.stats.attack == 0 && b.stats.attack == 0) ||
+        (a.queenTail && !b.soldier) || (b.queenTail && !a.soldier))
+        return {};
+
+    const auto firstPosition = nearestSegment(a, b.position);
+    const auto secondPosition = nearestSegment(b, a.position);
+    if (distance(firstPosition, secondPosition) > 1)
+        return {};
+    return b.queenTail ? secondPosition : firstPosition;
 }
 
 void AntCombat::indexPositions() {
@@ -179,10 +200,12 @@ AntCombat::Entry *AntCombat::nearest(const Entry &seeker, int range, bool contac
     const auto &group = spatial_[spatialIndex(position.plane, 1 - sideIndex(seeker.unit.side))];
     if (group.empty())
         return nullptr;
-    const auto minX = (std::int64_t{position.x} - range) >> cellShift_;
-    const auto maxX = (std::int64_t{position.x} + range) >> cellShift_;
-    const auto minY = (std::int64_t{position.y} - range) >> cellShift_;
-    const auto maxY = (std::int64_t{position.y} + range) >> cellShift_;
+    // Queens are indexed by their heads. An adjacent tail can be one cell farther out.
+    const auto extent = std::int64_t{range} + contactOnly;
+    const auto minX = (std::int64_t{position.x} - extent) >> cellShift_;
+    const auto maxX = (std::int64_t{position.x} + extent) >> cellShift_;
+    const auto minY = (std::int64_t{position.y} - extent) >> cellShift_;
+    const auto maxY = (std::int64_t{position.y} + extent) >> cellShift_;
     auto bestDistance = std::int64_t{range} + 1;
     Entry *best = nullptr;
     for (auto x = minX; x <= maxX; ++x) {
@@ -191,9 +214,12 @@ AntCombat::Entry *AntCombat::nearest(const Entry &seeker, int range, bool contac
         for (auto it = first; it != group.end() && it->cell.first == x && it->cell.second <= maxY;
              ++it) {
             auto &candidate = *it->entry;
-            if (contactOnly && (candidate.engaged || !inContact(seeker, candidate)))
+            if (contactOnly && (candidate.engaged || !contact(seeker, candidate)))
                 continue;
-            const auto separation = distance(position, candidate.unit.position);
+            const auto separation =
+                contactOnly ? distance(nearestSegment(seeker.unit, candidate.unit.position),
+                                       nearestSegment(candidate.unit, position))
+                            : distance(position, candidate.unit.position);
             if (separation < bestDistance ||
                 (best && separation == bestDistance && candidate.unit.id < best->unit.id)) {
                 best = &candidate;
@@ -209,8 +235,9 @@ void AntCombat::advanceFights(GameRandom &random) {
         if (!first.result.opponent || first.engaged)
             continue;
         auto *second = find(next_, *first.result.opponent);
-        if (!second || second->result.opponent != first.unit.id || !inContact(first, *second)) {
+        if (!second || second->result.opponent != first.unit.id || !contact(first, *second)) {
             first.result.opponent.reset();
+            first.result.fightAt.reset();
             continue;
         }
         if (first.unit.id > second->unit.id)
@@ -254,6 +281,7 @@ void AntCombat::startFights(GameRandom &random) {
         a.result.phase = b.result.phase = CombatPhase::Fighting;
         a.result.opponent = b.unit.id;
         b.result.opponent = a.unit.id;
+        a.result.fightAt = b.result.fightAt = contact(a, b);
         nextEvents_.push_back({CombatEventKind::Engaged, a.unit.id, b.unit.id});
     }
 }

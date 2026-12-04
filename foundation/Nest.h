@@ -23,7 +23,7 @@ class Nest {
         NewQueen = 0x40,
         Queen = 0x60
     };
-    enum class StepResult { Idle, Moved, Dug, Rejected, FoodHandled };
+    enum class StepResult { Idle, Moved, Digging, Dug, Rejected, FoodHandled, BroodHandled };
 
     struct Ant {
         int x;
@@ -104,7 +104,6 @@ class Nest {
     bool hasOrder() const {
         return command_.has_value() || travel_.has_value();
     }
-    bool excavateWorker(int x, int y, Colony colony);
 
     bool command(int x, int y, bool alternate = false) noexcept;
     bool commandInView(int x, int y, bool alternate, bool underground, Colony colony);
@@ -138,10 +137,12 @@ class Nest {
         Grid life{};  // Mobile ants and queen segments occupy space.
         Grid brood{}; // Ground brood remains visible whenever the cell has no adult.
         Grid foodUnderlay{};
+        Grid firstDig{};
         int foodUnits{}, excavated{};
     };
 
-    enum class Action { Move, Dig, Food };
+    enum class Action { Move, Dig, Food, Brood };
+    enum class DigResult { Blocked, Digging, Dug };
     struct Command {
         Position target;
         Action action;
@@ -151,6 +152,7 @@ class Nest {
         int searchDirection = 0;
         int rotation = 0;
         unsigned blockedTicks{};
+        std::optional<Position> diggingTarget{};
     };
     struct TravelOrder {
         Position destination;
@@ -171,7 +173,13 @@ class Nest {
     Pose yellow_{32, 1, 2, Colony::Black};
     Pose birthplace_{};
     Caste controlledCaste_ = Caste::Worker;
-    int dosCargoType_{};
+    bool carryingSoil_{};
+    struct CarriedEgg {
+        Colony side;
+        int stage;
+        std::uint8_t marker() const { return static_cast<std::uint8_t>(stage + (side == Colony::Red ? 0x80 : 0)); }
+    };
+    std::optional<CarriedEgg> carriedEgg_;
     int controlledEggStage_{};
     Nourishment body_{};
     unsigned yellowMealSurplus_{}, hungerSetpoint_{30};
@@ -194,6 +202,8 @@ class Nest {
     void digEstablishedNest(Colony colony, int size);
     void placeQueen(Colony colony, int entranceColumn);
     void dig(Colony colony, Position at);
+    DigResult digStep(Colony colony, Position at, bool linkSurface);
+    DigResult excavateWorker(Colony colony, Position at);
     void smooth(Colony colony, Position at);
     [[nodiscard]] bool canMove(Position at) const noexcept;
     [[nodiscard]] bool validOnCurrentPlane(Position at) const noexcept;

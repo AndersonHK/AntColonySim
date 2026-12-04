@@ -36,21 +36,52 @@ void checkPackedScent(const antcolonysim::Tiles &tiles, const antcolonysim::Pale
     }};
     std::array<std::uint32_t, Tiles::pixelCount> expected{}, packed{};
     for (const auto sprite : sprites) {
-        for (SurfaceScentField::Concentration scent = 0; scent <= SurfaceScentField::maximum; ++scent) {
-            const auto band = scent < 34 ? 0 : scent / 32;
-            const auto ground = static_cast<std::uint8_t>(band == 0 ? 0 : 240 + band);
-            tiles.compose(expected, ground, sprite);
-            tiles.packScent(packed, scent, sprite);
-            for (std::size_t pixel = 0; pixel < packed.size(); ++pixel) {
-                const auto value = packed[pixel];
-                const bool covers = value & (1u << 17);
-                const auto color = covers ? (value >> 18) & 15u : atlas[band * Tiles::pixelCount + pixel];
-                const auto invert = (value >> 22) & 15u;
-                if (!(value & Tiles::scentPixelFlag) || (value & 511u) != scent ||
-                    ((value >> 9) & 255u) != pixel || palette[color ^ invert] != expected[pixel])
-                    throw std::runtime_error("Packed native scent or the heat tile's sprite masks differ");
+        for (const auto corpse : {std::optional<TileSprite>{}, std::optional{TileSprite{4, Corpse, None}}}) {
+            for (SurfaceScentField::Concentration scent = 0; scent <= SurfaceScentField::maximum; ++scent) {
+                const auto band = scent < 34 ? 0 : scent / 32;
+                const auto ground = static_cast<std::uint8_t>(band == 0 ? 0 : 240 + band);
+                tiles.compose(expected, ground, sprite, corpse);
+                tiles.packScent(packed, scent, sprite, corpse);
+                for (std::size_t pixel = 0; pixel < packed.size(); ++pixel) {
+                    const auto value = packed[pixel];
+                    const bool covers = value & (1u << 17);
+                    const auto color = covers ? (value >> 18) & 15u : atlas[band * Tiles::pixelCount + pixel];
+                    const auto invert = (value >> 22) & 15u;
+                    if (!(value & Tiles::scentPixelFlag) || (value & 511u) != scent ||
+                        ((value >> 9) & 255u) != pixel || palette[color ^ invert] != expected[pixel])
+                        throw std::runtime_error("Packed native scent or the heat tile's sprite masks differ");
+                }
             }
         }
+    }
+}
+
+void checkCorpsePixels(const antcolonysim::Tiles &tiles, const antcolonysim::Palette &palette) {
+    using antcolonysim::TileSprite;
+    using enum TileSprite::Bank;
+    using enum TileSprite::Inversion;
+    constexpr std::uint8_t foodGround = 0x48;
+    std::array<std::uint32_t, 256> expected{}, food{}, corpse{}, ant{}, both{};
+    tiles.draw(food, foodGround);
+    const TileSprite worker{0x12, Surface, None};
+    tiles.compose(ant, foodGround, worker);
+    for (unsigned pose = 0; pose < 12; ++pose) {
+        const TileSprite remains{static_cast<std::uint8_t>(pose), Corpse, None};
+        tiles.draw(expected, static_cast<std::uint8_t>(0x98 + (pose < 8 ? pose : pose - 4)));
+        tiles.compose(corpse, foodGround, {}, remains);
+        tiles.compose(both, foodGround, worker, remains);
+        bool showsCorpse = false, showsAnt = false;
+        for (std::size_t pixel = 0; pixel < corpse.size(); ++pixel) {
+            const auto source = expected[pixel];
+            const auto color = source == palette[15] ? palette[15] : source == palette[3]
+                ? palette[pose < 8 ? 3 : 1] : food[pixel];
+            if (corpse[pixel] != color)
+                throw std::runtime_error("A corpse imported DOS ground pixels or lost its body color");
+            showsCorpse |= both[pixel] == corpse[pixel] && corpse[pixel] != food[pixel];
+            showsAnt |= both[pixel] == ant[pixel] && ant[pixel] != food[pixel];
+        }
+        if (!showsCorpse || !showsAnt)
+            throw std::runtime_error("The foreground ant cannot share its tile with a visible corpse");
     }
 }
 
@@ -76,6 +107,8 @@ void checkTiles(const antcolonysim::Resources& resources)
     checkTile(house, 0x01, {}, 0xe99ec967ceb97125ull, "House ground tile differs");
     checkPackedScent(yard, resources.palette());
     checkPackedScent(house, resources.palette());
-    std::cout << "Verified yard and nest ground, 3 sprite mask modes and house tiles.\n";
+    checkCorpsePixels(yard, resources.palette());
+    checkCorpsePixels(house, resources.palette());
+    std::cout << "Verified yard and nest ground, 3 sprite mask modes, house tiles and corpse blending.\n";
 }
 

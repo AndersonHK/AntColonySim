@@ -148,6 +148,25 @@ void checkAntCombat() {
                 !event(contactTie, CombatEventKind::Defeated, 1, 2),
             "Removing an ant outside combat left a fight or credited a defeat");
 
+    AntCombat queenContact;
+    constexpr CombatPosition tail{16, 7, CombatPlane::RedNest};
+    std::array queenAnts{
+        Combatant{1, CombatSide::Black, {15, 7, CombatPlane::RedNest}, {}, false, 0, {}, false, tail},
+        Combatant{2, CombatSide::Red, {17, 7, CombatPlane::RedNest}, {}, false, 0, {}},
+    };
+    tick(queenContact, queenAnts, random);
+    require(queenContact.events().empty(), "An enemy worker engaged a queen by her tail");
+    queenAnts[1].soldier = true;
+    tick(queenContact, queenAnts, random);
+    require(queenContact.state(1)->fightAt == tail && queenContact.state(2)->fightAt == tail &&
+                event(queenContact, CombatEventKind::Engaged, 1, 2),
+            "A soldier did not engage the nearer queen segment across a spatial cell boundary");
+    queenAnts[1].position = tail;
+    tick(queenContact, queenAnts, random);
+    require(queenContact.state(1)->phase == CombatPhase::Fighting &&
+                queenContact.state(2)->fightAt == tail && queenContact.events().empty(),
+            "Moving a soldier onto the queen's tail interrupted its fight");
+
     AntCombat raidTie;
     constexpr int edge = std::numeric_limits<int>::min();
     const std::array raidAnts{

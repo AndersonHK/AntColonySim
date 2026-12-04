@@ -34,7 +34,6 @@ constexpr std::uint16_t testSeed = 14161;
 constexpr int fileMenu = 20, windowMenu = 65, viewMenu = 112, optionsMenu = 160, speedMenu = 218;
 constexpr int menuBarY = 8;
 constexpr std::array initialExit{232, 49};
-constexpr std::array surfaceHole{232, 209};
 constexpr std::array sides{Side::Black, Side::Red};
 
 void require(bool condition, const char *reason) {
@@ -194,6 +193,14 @@ void walkPlane(GameDesktop &desktop, QuickGame &game, bool below) {
             "Desktop viewport command did not cross planes and follow the player");
 }
 
+void clickSurfaceEntrance(GameDesktop &desktop, QuickGame &game) {
+    constexpr int column = 32;
+    const int holeX = game.surfaceEntranceX(Side::Black, column);
+    const auto [left, top] = game.viewOrigin();
+    const auto view = desktop.viewBounds();
+    click(desktop, game, view[0] + (holeX - left) * 16 + 8, view[1] + (column - top) * 16 + 8);
+}
+
 void checkDefaultViewport(const Resources &resources) {
     QuickGame game(resources, testSeed);
     GameDesktop desktop(resources, 30);
@@ -206,10 +213,13 @@ void checkDefaultViewport(const Resources &resources) {
     require(worldClicks(game) == 1, "Default nest exit did not map to world tile (32,0)");
     walkPlane(desktop, game, false);
     const auto surface = draw(desktop, game);
-    require(surface != start && game.viewOrigin() == std::array{0, 22},
+    const auto landing = game.yellow();
+    require(surface != start && game.viewOrigin() == std::array{
+                std::clamp(landing.x - game.viewColumns() / 2, 0, SurfaceWorld::width - game.viewColumns()),
+                std::clamp(landing.y - game.viewRows() / 2, 0, SurfaceWorld::height - game.viewRows())},
             "Surface Edit rendering or tracking failed");
-    click(desktop, game, surfaceHole[0], surfaceHole[1]);
-    require(worldClicks(game) == 2, "Default surface hole did not map to world tile (10,32)");
+    clickSurfaceEntrance(desktop, game);
+    require(worldClicks(game) == 2, "The surface entrance click did not issue a world command");
     walkPlane(desktop, game, true);
     const auto player = game.yellow();
     require(player.colony == Side::Black && player.x == 32 && player.y == 1 &&
@@ -403,6 +413,10 @@ void checkNestedHitsAndDrag(const Resources &resources) {
     GameDesktop desktop(resources, 30);
     desktop.begin(game);
     const auto initial = draw(desktop, game);
+    require(desktop.key(game, 'M') && draw(desktop, game) != initial,
+            "M did not open the mini map");
+    require(desktop.key(game, 'M') && draw(desktop, game) == initial,
+            "M did not close the mini map");
     click(desktop, game, 35, 49);
     require(draw(desktop, game) != initial,
             "The Edit panel's map control did not open the mini map");
@@ -413,6 +427,14 @@ void checkNestedHitsAndDrag(const Resources &resources) {
     require(game.viewOrigin() == std::array{19, 30},
             "Mini map click did not center the Edit viewport on world tile (30,40)");
     click(desktop, game, 545, 66);
+    const auto tools = ui::readWindow(resources, 0).at(7).rect;
+    for (const auto side : {Side::Red, Side::Black}) {
+        click(desktop, game, (tools.left() + tools.right()) / 2,
+              (tools.top() + tools.bottom()) / 2);
+        click(desktop, game, 110, side == Side::Black ? 88 : 110);
+        require(game.underground() && game.viewedColony() == side,
+                "Tools did not show the queen selected in its first two rows");
+    }
     menu(desktop, game, windowMenu, 1);
     click(desktop, game, 251, 317);
     require(game.underground() && game.viewedColony() == Side::Red,
@@ -1070,7 +1092,7 @@ void checkStateSave(const Resources &resources) {
     click(desktop, source, initialExit[0], initialExit[1]);
     walkPlane(desktop, source, false);
     draw(desktop, source);
-    click(desktop, source, surfaceHole[0], surfaceHole[1]);
+    clickSurfaceEntrance(desktop, source);
     walkPlane(desktop, source, true);
     const auto [left, top] = source.viewOrigin();
     const auto bounds = desktop.viewBounds();
@@ -1165,6 +1187,6 @@ void checkDesktop(const antcolonysim::Resources &resources) {
     checkStatusValues(resources);
     checkInfoCatalogThroughDesktop(resources);
     checkStateSave(resources);
-    std::cout << "Desktop seed 14161: Edit exit (232,49), surface hole (232,209), controls and "
+    std::cout << "Desktop seed 14161: paired nest and surface entrances, controls and "
                  "DOS state restore verified.\n";
 }

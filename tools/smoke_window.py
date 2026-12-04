@@ -372,7 +372,7 @@ def smoke(candidate, data, report, require_audio, forage, verifier=None,
         until("nest exit",lambda s:s["under"]=="0")
         if responsive:
             resize(480, 720)
-        world(10,32)
+        world(int(state()["black_entrance_x"]), 32)
         until("return down the hole",lambda s:s["under"]=="1")
         if responsive:
             resize(*normal_size)

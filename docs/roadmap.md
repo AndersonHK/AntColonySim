@@ -1,10 +1,10 @@
 # Gameplay roadmap
 
-## After 0.1.7
+## After 0.1.8
 
-**0.1.7 is the playtested baseline.** Red workers were able to discover food and return loads even with a small workforce. Repeated circuits on irregular home-scent patterns remain an open surface-foraging issue.
+**0.1.8 is the playtested baseline.** Both queens can turn around in narrow tunnels. The yellow worker and breeders can move brood, nest exits follow surface order, and digging takes two strikes. Combat leaves a survivor and a corpse on one tile. The spider can wander out of all four corners.
 
-**0.1.8 is optional.** First trace a worker through a repeated circuit and record its heading, legal steps, and local food and home scent at each choice. If the loop occurs on flat or weak scent, try one local change: retain the current heading more often while the gradient is weak. Compare repeated laps, first discovery and successful deliveries on an established trail against 0.1.7. Skip this milestone if a simple rule cannot reduce loops while preserving useful trails.
+Surface gathering remains an open experiment. First trace a worker through a repeated circuit and record its heading, legal steps, and local food and home scent at each choice. If the loop occurs on flat or weak scent, try retaining the current heading more often. Compare repeated laps, first discovery and successful deliveries on an established trail against 0.1.7.
 
 **0.2 — Parallel yard simulation and versioned saves.** Keep every patch alive as a real simulated patch and advance patches in parallel. Exchange migrants and other cross-patch events in a deterministic order at tick boundaries. Verify that changing thread scheduling produces the same yard state. The native save stores all patches and can resume a game while the player is elsewhere. Loading a DOS save converts its representable state into the new model; DOS cannot load a 0.2+ native save.
 

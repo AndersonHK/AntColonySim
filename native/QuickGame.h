@@ -67,6 +67,7 @@ class QuickGame {
     void switchView();
     void showPlane(bool underground, Nest::Colony colony);
     void centerAt(int x, int y);
+    [[nodiscard]] int surfaceEntranceX(Nest::Colony colony, int nestColumn) const;
     void setViewport(int columns, int rows);
     [[nodiscard]] int viewColumns() const noexcept { return view_.columns(); }
     [[nodiscard]] int viewRows() const noexcept { return view_.rows(); }

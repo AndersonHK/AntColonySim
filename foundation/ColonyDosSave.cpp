@@ -2,6 +2,7 @@
 #include "DosSimSave.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -41,6 +42,10 @@ enum class BodyKind : int {
 };
 
 enum class Cargo { Empty, Food, Soil, Brood };
+
+// Breeder types have no DOS cargo variants. A pending departure keeps its normal mode
+// and uses these status values so the native loader can resume unloading it first.
+constexpr int pendingBreederCargo = 0xb0;
 
 struct LifeType {
     int raw;
@@ -267,17 +272,20 @@ void ColonySimulation::readDos(const DosSimSave &save) {
         group.queenDirection = 2;
     }
     encounters_ = {};
-    fightCells_.clear();
+    fights_.clear();
     observers_.clear();
     prey_.clear();
     battles_ = AntCombat(fightRules());
     interaction_.reset();
     emptyHealthTurns_ = 0;
-    defeatedPlayer_ = nest_.controlledCaste() == Nest::Caste::NewQueen && save.get("MeMode") == 1 &&
-                      save.get("MeHealth") == 0;
+    defeatedPlayer_ = save.get("MeMode") == 1;
     nextId_ = 4;
     playerId_ = 1;
     dormantDosLife_.clear();
+    displacedBrood_.clear();
+    surfaceCorpses_.fill(AntCorpse::None);
+    for (auto &nestCorpses : nestCorpses_)
+        nestCorpses.fill(AntCorpse::None);
 
     std::array<std::optional<LifeRecord>, 2> queenHeads{}, queenTails{};
     for (std::size_t plane = 0; plane < rosters.size(); ++plane) {
@@ -298,7 +306,8 @@ void ColonySimulation::readDos(const DosSimSave &save) {
             const int direction = type.direction();
             if (type.brood()) {
                 if (!inside || physical != side) {
-                    retain(record);
+                    displacedBrood_.push_back({record.at, static_cast<CombatPlane>(plane),
+                                               {side, direction}, static_cast<int>(record.mode), record.status});
                     continue;
                 }
                 group.brood.push_back({record.at, direction});
@@ -324,12 +333,24 @@ void ColonySimulation::readDos(const DosSimSave &save) {
             newWorker(group, side, record.at, caste, direction, inside);
             auto &ant = group.ants.back();
             ant.nestSide = inside ? physical : side;
-            const auto cargo = type.cargo();
+            const bool breeder = isBreeder(caste);
+            ant.migrating = breeder && (record.mode == DosMode::BreederExit ||
+                                         record.mode == DosMode::BreederFlight);
+            auto cargo = type.cargo();
+            const int stage = record.status & 7;
+            if (breeder) {
+                if (ant.migrating && (record.status & 0xf8) == pendingBreederCargo)
+                    cargo = stage ? Cargo::Brood : Cargo::Food;
+                else if (record.mode == DosMode::ReturnFood)
+                    cargo = Cargo::Food;
+                else if (record.mode == DosMode::NurseOrHeadHome && record.status == stage && stage)
+                    cargo = Cargo::Brood;
+            }
             ant.carrying = cargo == Cargo::Food;
             ant.carryingDirt = cargo == Cargo::Soil;
-            ant.migrating = (kind == BodyKind::Male || kind == BodyKind::NewQueen) &&
-                            (record.mode == DosMode::BreederExit ||
-                             record.mode == DosMode::BreederFlight);
+            if ((breeder || (inside && physical == side)) && cargo == Cargo::Brood && stage &&
+                (record.mode == DosMode::NurseOrHeadHome || ant.migrating))
+                group.brood.push_back({record.at, stage, ant.id});
             if (inside && physical != side) {
                 // There is no native equivalent of the special DOS red-nest stay order.
                 const bool advancing = record.mode == DosMode::Raid && !ant.carrying;
@@ -341,18 +362,16 @@ void ColonySimulation::readDos(const DosSimSave &save) {
             } else if (inside && record.mode == DosMode::NurseOrHeadHome) {
                 ant.nestTask = 2;
                 ant.dutyTurns = 16;
-                if (cargo == Cargo::Brood && (record.status & 7))
-                    group.brood.push_back({record.at, record.status & 7, ant.id});
             } else if (inside && record.mode == DosMode::DigOrHeadHome) {
                 ant.nestTask = 1;
                 ant.dutyTurns = 16;
             }
             mark(record.at, inside, ant.nestSide,
-                 static_cast<std::uint8_t>((type.raw & 0x80) + caste + direction +
-                                           (ant.carrying ? 8 : 0)));
+                 static_cast<std::uint8_t>((type.raw & 0x80) + adultBodyType(ant) + direction));
         }
     }
     std::ranges::reverse(dormantDosLife_);
+    std::ranges::reverse(displacedBrood_);
     for (const auto side : sides) {
         const auto i = index(side);
         auto &group = colonies_[i];
@@ -399,6 +418,9 @@ void ColonySimulation::readDos(const DosSimSave &save) {
         if ((!inside || stage > 7) && !occupant(life.at, inside, physical))
             mark(life.at, inside, physical, static_cast<std::uint8_t>(life.type));
     }
+    for (const auto &away : displacedBrood_)
+        if (away.plane == CombatPlane::Surface)
+            surface_.brood_[away.at.x][away.at.y] = away.egg.marker();
     auto &black = colonies_[0].census;
     black.broodLost = nonnegative(save, "TotalEggsDiedB");
     black.laid = std::max(nonnegative(save, "TotalEggsLaidB"),
@@ -474,7 +496,83 @@ void ColonySimulation::readDos(const DosSimSave &save) {
 }
 
 void ColonySimulation::writeDos(DosSimSave &save) const {
+    // DOS stores corpses as floor tiles. Preserve food, water and other terrain
+    // that has no corpse tile, and encode the controlled ant as its DOS team.
+    const auto surfaceMap = save.record("MapA");
+    for (std::size_t cell = 0; cell < surfaceCorpses_.size(); ++cell) {
+        const auto corpse = surfaceCorpses_[cell];
+        if (corpse == AntCorpse::None)
+            continue;
+        const GridPoint at{static_cast<int>(cell / SurfaceWorld::height),
+                           static_cast<int>(cell % SurfaceWorld::height)};
+        const int ground = surface_.tile(at.x, at.y);
+        const bool red = corpse == AntCorpse::Red;
+        const int pose = corpsePoseAt(at);
+        if (surface_.house() && ground < 4)
+            surfaceMap[cell] = static_cast<std::uint8_t>(0x08 + 4 * ground + 2 * red + pose % 2);
+        else if (!surface_.house() && ground < 0x18)
+            surfaceMap[cell] = static_cast<std::uint8_t>(0x10 + 4 * red + pose);
+    }
+    for (const auto side : sides) {
+        const auto map = save.record(side == Side::Black ? "MapB" : "MapR");
+        const auto &corpses = nestCorpses_[index(side)];
+        for (std::size_t cell = 0; cell < corpses.size(); ++cell) {
+            const auto corpse = corpses[cell];
+            if (corpse == AntCorpse::None)
+                continue;
+            const GridPoint at{static_cast<int>(cell / Nest::height), static_cast<int>(cell % Nest::height)};
+            const int ground = nest_.tile(at.x, at.y, side);
+            if (ground < 0x10)
+                map[cell] = static_cast<std::uint8_t>(0x08 + 4 * (corpse == AntCorpse::Red) +
+                                                       corpsePoseAt(at));
+        }
+    }
+
     std::array<std::vector<LifeRecord>, 3> rosters;
+    std::array<std::vector<GridPoint>, 3> separatedTiles;
+    std::vector<std::pair<CombatantId, GridPoint>> separatedAnts;
+    // DOS actor records cannot represent two active adults in one cell. Keep the host
+    // in place and snapshot the other ant at its pre-fight tile if it is still free.
+    for (const auto &fight : fights_) {
+        const bool below = fight.at.plane != CombatPlane::Surface;
+        const auto physical = fight.at.plane == CombatPlane::RedNest ? Side::Red : Side::Black;
+        auto &reserved = separatedTiles[below ? index(physical) + 1 : 0];
+        const int width = below ? Nest::width : SurfaceWorld::width;
+        const auto free = [&](GridPoint at) {
+            return within(at, width, below ? 1 : 0) && !occupant(at, below, physical) &&
+                   (below ? !nest_.flooded(at.y) && nest_.tile(at.x, at.y, physical) < 0x20
+                          : surface_.antWalkable(at.x, at.y)) &&
+                   std::ranges::find(reserved, at) == reserved.end();
+        };
+        GridPoint origin{fight.guestOrigin.x, fight.guestOrigin.y};
+        if (!free(origin)) {
+            std::optional<GridPoint> nearest;
+            int bestDistance = SurfaceWorld::width;
+            for (int y = below ? 1 : 0; y < Nest::height; ++y)
+                for (int x = 0; x < width; ++x) {
+                    const int distance = std::max(std::abs(x - fight.at.x), std::abs(y - fight.at.y));
+                    if (distance < bestDistance && free({x, y})) {
+                        bestDistance = distance;
+                        nearest = GridPoint{x, y};
+                    }
+                }
+            if (!nearest)
+                throw std::runtime_error("No free tile to save both ants in a fight.");
+            origin = *nearest;
+        }
+        reserved.push_back(origin);
+        separatedAnts.emplace_back(fight.guest, origin);
+        if (fight.guest == playerId_) {
+            save.set("MeLocX", origin.x);
+            save.set("MeLocY", origin.y);
+            save.set("MeLastX", origin.x);
+            save.set("MeLastY", origin.y);
+            if (!save.get("MeMoveMe")) {
+                save.set("MeGoalX", origin.x);
+                save.set("MeGoalY", origin.y);
+            }
+        }
+    }
     for (const auto side : sides) {
         const auto i = index(side);
         const int color = side == Side::Red ? 0x80 : 0;
@@ -489,17 +587,20 @@ void ColonySimulation::writeDos(DosSimSave &save) const {
             auto &list = rosters[ant.inside ? index(ant.nestSide) + 1 : 0];
             const auto brood = std::ranges::find(group.brood, std::optional{ant.id}, &Egg::carrier);
             const bool atHome = ant.inside && ant.nestSide == side;
-            const bool carryingBrood = brood != group.brood.end() && ant.caste == 0x10 && atHome;
+            const bool breeder = isBreeder(ant.caste);
+            const bool carryingBrood = brood != group.brood.end() && (breeder || (atHome && ant.caste == 0x10));
             const Cargo cargo = carryingBrood ? Cargo::Brood
                                 : ant.carryingDirt ? Cargo::Soil
                                 : ant.carrying ? Cargo::Food : Cargo::Empty;
             const auto mode = [&] {
+                if (ant.migrating)
+                    return ant.inside ? DosMode::BreederExit : DosMode::BreederFlight;
                 if (cargo == Cargo::Brood)
                     return DosMode::NurseOrHeadHome;
                 if (cargo == Cargo::Soil)
                     return DosMode::CarrySoil;
-                if (ant.migrating)
-                    return ant.inside ? DosMode::BreederExit : DosMode::BreederFlight;
+                if (breeder && cargo == Cargo::Food)
+                    return DosMode::ReturnFood;
                 if (ant.raid == RaidPhase::Advancing && !atHome)
                     return DosMode::Raid;
                 // A surface homeward order also represents ordinary trips in DOS.
@@ -510,15 +611,21 @@ void ColonySimulation::writeDos(DosSimSave &save) const {
                     return DosMode::DigOrHeadHome;
                 return ant.carrying ? DosMode::ReturnFood : DosMode::Forage;
             }();
-            list.push_back({ant.at, color + adultType(ant.caste, cargo) + ant.direction, mode,
-                            carryingBrood ? brood->stage : 0});
+            const auto separated = std::ranges::find(separatedAnts, ant.id,
+                                                    &std::pair<CombatantId, GridPoint>::first);
+            const auto location = separated == separatedAnts.end() ? ant.at : separated->second;
+            const int stage = carryingBrood ? brood->stage : 0;
+            const int status = breeder && ant.migrating && (carryingBrood || ant.carrying) ?
+                                   pendingBreederCargo | stage : stage;
+            const int type = breeder ? ant.caste : adultType(ant.caste, cargo);
+            list.push_back({location, color + type + ant.direction, mode, status});
         }
         for (const auto &egg : group.brood) {
             auto at = egg.at;
             if (egg.carrier) {
                 const auto carrier = std::ranges::find(group.ants, *egg.carrier, &Worker::id);
-                if (carrier != group.ants.end() && carrier->caste == 0x10 && carrier->inside &&
-                    carrier->nestSide == side)
+                if (carrier != group.ants.end() && (isBreeder(carrier->caste) ||
+                    (carrier->caste == 0x10 && carrier->inside && carrier->nestSide == side)))
                     continue;
                 if (carrier != group.ants.end() && carrier->inside && carrier->nestSide == side)
                     at = carrier->at;
@@ -547,6 +654,9 @@ void ColonySimulation::writeDos(DosSimSave &save) const {
     for (const auto &life : dormantDosLife_)
         rosters[life.plane].push_back({life.at, life.type, static_cast<DosMode>(life.mode),
                                       life.status});
+    for (const auto &away : displacedBrood_)
+        rosters[static_cast<std::size_t>(away.plane)].push_back({away.at, away.egg.marker(),
+            away.mode < 0 ? DosMode::Egg : static_cast<DosMode>(away.mode), away.status});
     for (std::size_t plane = 0; plane < rosters.size(); ++plane)
         writeLife(save, columns[plane], rosters[plane]);
 

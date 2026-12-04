@@ -67,6 +67,7 @@ void SurfaceWorld::readDos(const DosSimSave &save) {
             foodUnits_ += foodUnitsForTile(ground_[x][y]);
         }
         life_[x].fill(0);
+        brood_[x].fill(0);
         barrierUnderlay_[x].fill(0);
     }
     for (std::size_t side = 0; side < entrances_.size(); ++side) {
@@ -120,6 +121,7 @@ void Nest::readDos(const DosSimSave &save) {
             room.life[x].fill(0);
             room.brood[x].fill(0);
             room.foodUnderlay[x].fill(0);
+            room.firstDig[x].fill(0);
         }
     };
     loadLayer(black_, "MapB", "TilesDugB");
@@ -134,7 +136,8 @@ void Nest::readDos(const DosSimSave &save) {
                ranged(save, "MeLocY", 0, height - 1), ranged(save, "MeDir", 0, 7),
                plane == 3 ? Colony::Red : Colony::Black, below};
     playerActive_ = mode != 2;
-    dosCargoType_ = 0;
+    carryingSoil_ = false;
+    carriedEgg_.reset();
     controlledEggStage_ = 0;
     switch (kind) {
     case 0:
@@ -157,11 +160,16 @@ void Nest::readDos(const DosSimSave &save) {
         break;
     case 0x48:
         controlledCaste_ = Caste::Soldier;
-        dosCargoType_ = kind;
+        carryingSoil_ = true;
         break;
-    case 0x08:
+    case 0x08: {
+        const auto brood = save.get("MeEgg");
+        controlledCaste_ = Caste::Worker;
+        carriedEgg_ = CarriedEgg{brood & 0x80 ? Colony::Red : Colony::Black, std::clamp(brood & 7, 1, 7)};
+        break;
+    }
     case 0x28:
-        dosCargoType_ = kind;
+        carryingSoil_ = true;
         [[fallthrough]];
     default:
         controlledCaste_ = Caste::Worker;
@@ -201,7 +209,10 @@ void Nest::restoreDosPlayerOrder(const DosSimSave &save) {
     const auto side = plane == 3 ? Colony::Red : Colony::Black;
     const Position target{ranged(save, "MeGoalX", 0, (below ? width : SurfaceWorld::width) - 1),
                           ranged(save, "MeGoalY", 0, height - 1)};
-    const auto action = kind == 0 ? Action::Move : kind == 1 ? Action::Food : Action::Dig;
+    const auto brood = below ? layer(side).brood[target.x][target.y] : surface_.broodAt(target.x, target.y);
+    const bool handlesBrood = carriedEgg_ || (!body_.hasWholeRation() && brood);
+    const auto action = kind == 0 ? Action::Move : kind == 2 ? Action::Dig :
+                        handlesBrood ? Action::Brood : Action::Food;
     if (!below && action == Action::Dig) {
         if (save.get("CurGameType") != 2 || save.get("MeNestStarted") ||
             !commandFoundingHole(target.x, target.y))

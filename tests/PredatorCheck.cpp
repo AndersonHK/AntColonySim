@@ -1,6 +1,8 @@
 #include "Predator.h"
+#include "SurfaceWorld.h"
 
 #include <array>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 
@@ -77,6 +79,46 @@ void checkTerrainAndRandomWalk() {
             "Unscented predator did not mix occasional wandering with idle turns");
 }
 
+void checkSpiderWandering() {
+    constexpr PredatorConfig spiderConfig{20, 4, 32, 2, 8};
+    constexpr std::uint16_t seed = 0x3751;
+    constexpr auto passable = [](GridPoint) { return true; };
+    Predator openGround({0, 0}, Direction::North, spiderConfig);
+    GameRandom random(seed);
+    std::array<bool, clockwiseDirections.size()> headings{};
+    for (int turn = 0; turn < 2048; ++turn) {
+        const auto previous = openGround.state().position;
+        (void)openGround.step({}, passable, random);
+        const auto state = openGround.state();
+        if (state.position != previous)
+            headings[static_cast<std::size_t>(state.heading)] = true;
+    }
+    for (const bool visited : headings)
+        require(visited, "Spider wandering excluded a heading on open ground");
+
+    constexpr int width = SurfaceWorld::width, height = SurfaceWorld::height;
+    constexpr auto onPatch = [](GridPoint point) {
+        return point.x >= 0 && point.x < width && point.y >= 0 && point.y < height;
+    };
+    constexpr std::array corners{GridPoint{0, 0}, GridPoint{width - 1, 0},
+                                 GridPoint{0, height - 1}, GridPoint{width - 1, height - 1}};
+    constexpr int duration = 48000;
+    for (const auto corner : corners) {
+        Predator spider(corner, Direction::North, spiderConfig);
+        GameRandom wandering(seed);
+        int turnsNearCorner = 0;
+        for (int turn = 0; turn < duration; ++turn) {
+            (void)spider.step({}, onPatch, wandering);
+            const auto at = spider.state().position;
+            require(onPatch(at), "Wandering spider left the surface patch");
+            if (std::abs(at.x - corner.x) <= 4 && std::abs(at.y - corner.y) <= 4)
+                ++turnsNearCorner;
+        }
+        require(turnsNearCorner < duration / 2,
+                "Wandering spider spent most of the run at its starting corner");
+    }
+}
+
 void checkPitsAndLimits() {
     constexpr std::array pits{GridPoint{1, 1}, GridPoint{4, 5}};
     constexpr std::array prey{PredatorPrey{2, {1, 0}}, PredatorPrey{8, {1, 1}},
@@ -108,5 +150,6 @@ void checkPitsAndLimits() {
 void checkPredator() {
     checkMovingPrey();
     checkTerrainAndRandomWalk();
+    checkSpiderWandering();
     checkPitsAndLimits();
 }

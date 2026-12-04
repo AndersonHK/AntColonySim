@@ -161,7 +161,8 @@ void checkWorldDos() {
     campaign.writeDos(save);
     nest.writeDos(save);
     weather.writeDos(save);
-    for (const auto name : {"MapA", "MapB", "MapR", "YMapPopB", "YMapPopR", "YMapSeeds", "RxTab"}) {
+    for (const auto name : {"MapA", "MapB", "MapR", "HoleMapB", "HoleMapR",
+                           "YMapPopB", "YMapPopR", "YMapSeeds", "RxTab"}) {
         require(std::ranges::equal(save.record(name), templateBytes.record(name)),
                 "DOS export did not reconstruct the original mapped terrain or seed values");
     }
@@ -219,6 +220,13 @@ void checkWorldDos() {
     const auto arrived = nest.yellow();
     require(!nest.hasOrder() && !arrived.underground && arrived.x == 15 && arrived.y == 25,
             "The restored DOS order failed to cross planes and reach its destination");
+    require(nest.command(9, 25), "The imported surface mouth rejected a return command");
+    for (int turn = 0; turn < 80 && nest.hasOrder(); ++turn)
+        static_cast<void>(nest.step());
+    const auto returned = nest.yellow();
+    require(returned.underground && returned.colony == Side::Black && returned.x == 25 &&
+                returned.y == 1 && returned.carryingFood,
+            "The imported surface mouth failed to return to its saved shaft");
 
     auto dig = templateBytes;
     dig.set("MeMoveMe", 1);
@@ -231,9 +239,21 @@ void checkWorldDos() {
     nest.readDos(dig);
     nest.restoreDosPlayerMarker();
     nest.restoreDosPlayerOrder(dig);
-    require(nest.hasOrder() && nest.step() == Nest::StepResult::Dug &&
+    require(nest.hasOrder() && nest.step() == Nest::StepResult::Digging &&
+                nest.yellow().y == 3 && nest.terrainTile(12, 4, Side::Black) >= 0x20,
+            "The restored DOS dig order did not begin with a strike in place");
+    nest.writeDos(dig);
+    nest.readDos(dig);
+    nest.restoreDosPlayerMarker();
+    nest.restoreDosPlayerOrder(dig);
+    require(nest.step() == Nest::StepResult::Digging && nest.yellow().y == 3 &&
+                nest.terrainTile(12, 4, Side::Black) >= 0x20,
+            "DOS load did not restart the partial dig order with an intact tile");
+    require(nest.step() == Nest::StepResult::Dug && nest.yellow().y == 3 &&
                 nest.terrainTile(12, 4, Side::Black) < 0x20,
-            "The restored DOS dig order failed to excavate its selected tile");
+            "The second strike did not excavate the selected tile in place");
+    require(nest.step() == Nest::StepResult::Moved && nest.yellow().y == 4 && !nest.hasOrder(),
+            "The restored DOS dig order did not enter the tile after excavating it");
 
     auto invalid = templateBytes;
     invalid.set("DogDir", 6);

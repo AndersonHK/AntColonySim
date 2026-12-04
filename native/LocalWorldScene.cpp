@@ -48,7 +48,9 @@ void describeLocalWorld(const QuickGame &game, LocalWorldScene &scene, int eggSt
     const auto yellowTile = [&](int direction) {
         return selected(bank, yellowType + (yellowType < 8 ? 0 : direction));
     };
-    const bool showPose = pose && pose->position.plane == plane;
+    const bool showPose = pose && pose->position.plane == plane &&
+                          (!pose->fighting ||
+                           colony.fightingAt(pose->position.x, pose->position.y, underground, side));
     const GridPoint replace = showPose ? GridPoint{pose->position.x, pose->position.y}
                                        : GridPoint{-1, -1};
     const bool showEgg = underground && eggStage >= 1 && eggStage <= 7;
@@ -67,17 +69,21 @@ void describeLocalWorld(const QuickGame &game, LocalWorldScene &scene, int eggSt
             } else {
                 cell.ground = static_cast<std::uint8_t>(game.groundAt(at.x, at.y) + (underground ? 0x90u : 0u));
             }
+            if (const auto corpse = colony.corpseAt({at.x, at.y, plane})) {
+                const auto poseIndex = corpsePoseAt(at) + (static_cast<int>(*corpse) - 1) * 4;
+                cell.corpse = TileSprite{static_cast<std::uint8_t>(poseIndex), Bank::Corpse, Inversion::None};
+            }
             const auto life = game.lifeAt(at.x, at.y);
             if (showPose && at == replace) {
                 cell.sprite = pose->fighting ? ambient(bank, fightBase + pose->direction)
                                              : yellowTile(pose->direction);
+            } else if (colony.fightingAt(at.x, at.y, underground, side)) {
+                cell.sprite = battle;
             } else if (!life || (animal && life == ColonySimulation::caterpillarMarker) ||
                        (showPose && life == controlledMarker)) {
                 continue;
             } else if (life == controlledMarker && showEgg) {
                 cell.sprite = firstBrood ? ambient(bank, eggStage) : selected(bank, eggStage);
-            } else if (colony.fightingAt(at.x, at.y, underground, side)) {
-                cell.sprite = battle;
             } else if (life == controlledMarker) {
                 cell.sprite = yellowTile(yellow.direction);
             } else if (firstBrood && underground && side == Side::Black && (life & 0xf0) == 0x60) {
@@ -99,6 +105,7 @@ void describeLocalWorld(const QuickGame &game, LocalWorldScene &scene, int eggSt
                 auto &cell = cellAt(scene, at);
                 cell.ground = caterpillarTiles::encode(tile);
                 cell.scent.reset();
+                cell.corpse.reset();
             }
         }
     }

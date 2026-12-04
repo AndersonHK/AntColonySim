@@ -55,6 +55,22 @@ void verifyMarker(const SurfaceWorld& world, const Nest& nest) {
             "Yellow ant marker and position disagree");
 }
 
+void verifyExitLanding(const SurfaceWorld &world, const Nest &nest, GridPoint mouth, bool red) {
+    const auto ant = nest.yellow();
+    const int preferredDirection = red ? 6 : 2;
+    const auto preferred = gridNeighbor(mouth, clockwiseDirections[preferredDirection]);
+    const auto occupant = world.life(preferred.x, preferred.y);
+    const GridPoint landing{ant.x, ant.y};
+    if (world.walkable(preferred.x, preferred.y) && (occupant == 0 || occupant == 0xff)) {
+        require(landing == preferred && ant.direction == preferredDirection,
+                "Exit skipped the free preferred landing");
+    } else {
+        require(landing == gridNeighbor(mouth, clockwiseDirections[ant.direction]) &&
+                    world.walkable(ant.x, ant.y),
+                "Exit did not use a free landing beside its paired mouth");
+    }
+}
+
 std::array<int, 2> foodTarget(const SurfaceWorld& world, Nest::Ant ant) {
     std::array result{-1, -1};
     int best = 128 * 128 + 64 * 64;
@@ -85,8 +101,7 @@ void roundTrip(std::uint16_t seed, std::span<const std::uint8_t> sine) {
     require(!nest.command(-1, 0), "An off-map target was accepted");
     require(nest.command(32,0), "Black exit command failed");
     travel(nest, [&] { return !nest.yellow().underground; }, "Black tunnel route failed");
-    require(nest.yellow().x == blackEntrance + 1 && nest.yellow().y == 32 && nest.yellow().direction == 2,
-            "Exit did not choose the original east-facing preferred cell");
+    verifyExitLanding(world, nest, {blackEntrance, 32}, false);
     verifyMarker(world, nest);
 
     const auto [foodX,foodY] = foodTarget(world, nest.yellow());
@@ -118,8 +133,7 @@ void roundTrip(std::uint16_t seed, std::span<const std::uint8_t> sine) {
             "Entering the red portal used the wrong nest");
     require(nest.command(32,0), "Red exit command failed");
     travel(nest, [&] { return !nest.yellow().underground; }, "Red tunnel route failed");
-    require(nest.yellow().x == redEntrance - 1 && nest.yellow().y == 32 && nest.yellow().direction == 6,
-            "Exit did not choose the original west-facing preferred cell");
+    verifyExitLanding(world, nest, {redEntrance, 32}, true);
     verifyMarker(world,nest);
 }
 
@@ -145,10 +159,12 @@ void checkObstructedRoute() {
 void checkNewEntrance() {
     SurfaceWorld world(0x3751);
     Nest nest(world);
-    require(world.entranceX(false,20) == 0 && nest.command(20,1,true), "New entrance fixture could not target the grass");
-    travel(nest, [&] { return nest.yellow().x == 20 && nest.yellow().y == 1; }, "Dig could not reach row one");
+    require(world.entranceX(false,20) == 0 && nest.command(20,0),
+            "New entrance fixture could not target the grass");
+    travel(nest, [&] { return !nest.hasOrder(); }, "Dig could not open the grass");
     const int exit = world.entranceX(false,20);
-    require(exit != 0 && world.tile(exit,20) == 0x50 && nest.tile(20,0) == 0x18,
+    require(exit > 0 && exit < world.entranceX(false,32) && world.tile(exit,20) == 0x50 &&
+                nest.tile(20,0) == 0x18 && nest.yellow().underground,
             "Dig failed to link both entrance endpoints");
     require(nest.commandInView(exit + 1,20,false,false,Nest::Colony::Black),
             "The newest entrance did not accept a command to the surface");
@@ -164,7 +180,7 @@ void checkEntrancePreservesStock() {
     constexpr int column = 20;
     SurfaceWorld world(0x3751);
     Nest nest(world);
-    for (int x = 1; x <= 34; ++x) {
+    for (int x = column - 2; x <= column + 2; ++x) {
         for (int y = column - 1; y <= column + 1; ++y) {
             if (!world.life(x, y))
                 (void)world.putFood(x, y);
@@ -207,7 +223,7 @@ void checkBlockedEntranceHasNoMouth() {
     constexpr int column = 20;
     SurfaceWorld world(0x3751);
     Nest nest(world);
-    for (int x = 2; x < SurfaceWorld::width / 2; ++x) {
+    for (int x = 1; x < SurfaceWorld::width / 2; ++x) {
         world.setAnt(x, column, 0x10);
     }
     require(nest.command(column, 1, true), "Blocked entrance fixture could not start digging");
@@ -224,7 +240,7 @@ void checkCrowdedRockEntrance() {
     const auto rock = world.tile(x + 1, y);
     require(rock == 0x5b && world.tile(x, y) < 0x10 && world.tile(x, y + 1) < 0x10,
             "Rock fallback fixture lacked a soil center and side landing");
-    for (int col = 2; col <= 34; ++col)
+    for (int col = 1; col < SurfaceWorld::width / 2; ++col)
         if (col != x && col != x + 1)
             world.setAnt(col, y, 0x10);
     require(world.placeStartingEntrance(false, y) && world.entranceX(false, y) == x &&

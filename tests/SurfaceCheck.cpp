@@ -202,6 +202,59 @@ void checkImportedIndoorSurface() {
         throw std::runtime_error("The indoor surface did not survive a DOS save and restore");
 }
 
+void checkMappedEntrances() {
+    using antcolonysim::DosSimSave;
+    using antcolonysim::SurfaceWorld;
+    DosSimSave save;
+    SurfaceWorld world(0x3751);
+    world.readDos(save);
+
+    // Founding places a mouth at the ant's actual surface coordinate.
+    if (!world.placeEntranceAt(false, 14, 32) || !world.placeEntranceAt(true, 113, 32))
+        throw std::runtime_error("The mapping fixture could not found both colony entrances");
+    if (!world.putFood(7, 16))
+        throw std::runtime_error("The preferred entrance lacked the fixture's food obstacle");
+
+    for (const bool red : {false, true}) {
+        if (!world.placeStartingEntrance(red, 48) || !world.placeStartingEntrance(red, 16))
+            throw std::runtime_error("The mapped entrance fixture could not open both shafts");
+        const int left = world.entranceX(red, 16);
+        const int center = world.entranceX(red, 32);
+        const int right = world.entranceX(red, 48);
+        if (left != (red ? 89 : 6) || center != (red ? 113 : 14) || right != (red ? 120 : 39) ||
+            !world.isEntrance(left, 16) || !world.isEntrance(center, 32) || !world.isEntrance(right, 48))
+            throw std::runtime_error("New mouths did not follow the founding mouth from left to right");
+    }
+    if (world.foodAt(7, 16) != 1 || world.foodUnits() != 1)
+        throw std::runtime_error("The mapped entrance destroyed the food at its preferred location");
+
+    world.writeDos(save);
+    SurfaceWorld restored(1);
+    restored.readDos(save);
+    for (const bool red : {false, true}) {
+        const auto revision = restored.terrainRevision();
+        const auto rng = restored.randomState();
+        for (const int column : {16, 32, 48}) {
+            if (!restored.placeStartingEntrance(red, column) ||
+                restored.entranceX(red, column) != world.entranceX(red, column))
+                throw std::runtime_error("Reloading or reopening a shaft moved its mapped mouth");
+        }
+        if (restored.lastEntranceColumn(red) != 16 || restored.terrainRevision() != revision ||
+            restored.randomState() != rng)
+            throw std::runtime_error("Reopening an existing mouth modified the restored surface");
+    }
+
+    DosSimSave older;
+    older.set("HoleMapB", 40, 16);
+    older.set("HoleMapB", 18, 48);
+    older.set("MapA", 0x50, 40 * SurfaceWorld::height + 16);
+    older.set("MapA", 0x50, 18 * SurfaceWorld::height + 48);
+    restored.readDos(older);
+    if (!restored.placeStartingEntrance(false, 32) || restored.entranceX(false, 32) != 32 ||
+        restored.entranceX(false, 16) != 40 || restored.entranceX(false, 48) != 18)
+        throw std::runtime_error("A new mouth moved existing DOS links laid out in a different order");
+}
+
 } // namespace
 
 void checkSurface()
@@ -211,5 +264,6 @@ void checkSurface()
     checkCompleteFoodErase();
     checkStartingAdultPlacementLimit();
     checkImportedIndoorSurface();
+    checkMappedEntrances();
     std::cout << "Verified first-yard terrain and RNG state at 10 surface checkpoints.\n";
 }

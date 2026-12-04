@@ -340,6 +340,56 @@ struct WorkerJobFixture {
     }
 };
 
+void verifyDigCadence(bool growth, bool shared = false) {
+    constexpr auto side = Side::Black;
+    constexpr GridPoint start{32, 3}, player{33, 2};
+    const GridPoint target = growth ? GridPoint{33, 4} : GridPoint{32, 2};
+    WorkerJobFixture fixture;
+    std::ranges::fill(fixture.save.record("MapB"), std::uint8_t{0x2f});
+    fixture.floor({32, 0}, 0x18);
+    fixture.floor({32, 1});
+    fixture.floor(start);
+    fixture.floor(target, 0x2e);
+    if (growth) {
+        fixture.floor({33, 3}, 0x2e);
+        fixture.floor({33, 5}, 0x2e);
+    }
+    if (shared) {
+        fixture.floor(player);
+        fixture.save.set("MeMode", 0);
+        fixture.save.set("MeType", 0x10);
+        fixture.save.set("MeHealth", 100);
+        fixture.save.set("MePlane", 2);
+        fixture.save.set("MeLocX", player.x);
+        fixture.save.set("MeLocY", player.y);
+    }
+    fixture.load(start, 0x10, growth ? 4 : 0, {0, 100, 0});
+    if (shared)
+        fixture.nest.restoreDosPlayerMarker();
+    const auto workerAt = [&](GridPoint cell) {
+        return (fixture.nest.adultAt(cell.x, cell.y, side) & 0xf8) == 0x10;
+    };
+    const auto ground = [&] { return fixture.nest.terrainTile(target.x, target.y, side); };
+    const auto excavated = fixture.nest.excavatedCells(side);
+    fixture.colony.step();
+    require(workerAt(start) && ground() == 0x2e && fixture.nest.excavatedCells(side) == excavated,
+            "The first worker strike opened the tile or moved the worker");
+    if (shared) {
+        require(fixture.nest.command(target.x, target.y) && fixture.nest.step() == Nest::StepResult::Dug &&
+                    fixture.nest.yellow().x == player.x && fixture.nest.yellow().y == player.y,
+                "The player did not finish the worker's partial excavation in place");
+    } else {
+        fixture.colony.step();
+    }
+    require(workerAt(start) && ground() < 0x20 && fixture.nest.excavatedCells(side) == excavated + 1,
+            "The second strike did not clear the dirt exactly once while keeping the worker in place");
+    require(fixture.colony.census(side).dugTiles == static_cast<unsigned>(growth),
+            "The growth job did not count exactly one completed excavation");
+    fixture.colony.step();
+    require(workerAt(target) && !workerAt(start) && fixture.nest.excavatedCells(side) == excavated + 1,
+            "The worker did not move into the excavated tile on its next action");
+}
+
 void verifyWorkerJobBoundaries() {
     constexpr ColonySimulation::Weights forage{100, 0, 0}, dig{0, 100, 0}, nurse{0, 0, 100};
     constexpr int forageMode = 2, digMode = 4, nurseMode = 1;
@@ -479,7 +529,8 @@ void verifyUrgentSurfaceMeal(Side side) {
         return right;
     };
     Nourishment expected;
-    for (int turn = 0; turn < 256 && !expected.wantsFood(Nourishment::urgentHungerThreshold); ++turn) {
+    // At the current movement debit, even an uninterrupted walk needs 350 turns.
+    for (int turn = 0; turn < 512 && !expected.wantsFood(Nourishment::urgentHungerThreshold); ++turn) {
         const auto previous = position();
         colony.step();
         expected.advanceTurn();
@@ -511,6 +562,9 @@ void verifyUrgentSurfaceMeal(Side side) {
 } // namespace
 
 void checkColonyTraffic(const antcolonysim::Resources &resources) {
+    verifyDigCadence(true);
+    verifyDigCadence(false);
+    verifyDigCadence(false, true);
     verifyWorkerJobBoundaries();
     verifyBreederQueue(resources, GameMode::Quick);
     verifyBreederQueue(resources, GameMode::Full);

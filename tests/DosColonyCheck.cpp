@@ -121,6 +121,34 @@ void checkWorkerStarvation() {
     require(black.casualties == 1 && red.casualties == 2 && events.mobileAntStarvations == 3 &&
                 events.deaths == 3 && !black.fightsWon && !red.fightsWon,
             "Mobile starvation was wrongly scored as combat or counted more than once");
+    require(colony.corpseAt({nursingWorker.x, nursingWorker.y, CombatPlane::BlackNest}) ==
+                    AntCorpse::Black &&
+                colony.corpseAt({breeder.x, breeder.y, CombatPlane::RedNest}) == AntCorpse::Red &&
+                colony.corpseAt({emptySoldier.x, emptySoldier.y, CombatPlane::Surface}) ==
+                    AntCorpse::Red &&
+                !colony.corpseAt({breeder.x, breeder.y, CombatPlane::BlackNest}) &&
+                !colony.corpseAt({loadedSoldier.x, loadedSoldier.y, CombatPlane::Surface}) &&
+                !world.surface.tile(emptySoldier.x, emptySoldier.y),
+            "A starvation corpse changed the terrain or used the wrong plane, color, or ant");
+
+    require(world.nest.storeFood(nursingWorker.x, nursingWorker.y, Side::Black),
+            "A starvation corpse blocked food storage");
+    DosSimSave afterStarvation;
+    world.surface.writeDos(afterStarvation);
+    world.nest.writeDos(afterStarvation);
+    colony.writeDos(afterStarvation);
+    const auto cell = [](GridPoint at) { return at.x * SurfaceWorld::height + at.y; };
+    require(afterStarvation.get("MapA", cell(emptySoldier)) == 0x14 + corpsePoseAt(emptySoldier) &&
+                afterStarvation.get("MapR", cell(breeder)) == 0x0c + corpsePoseAt(breeder) &&
+                afterStarvation.get("MapB", cell(nursingWorker)) == 0x10,
+            "DOS corpse export omitted ordinary floor or replaced a real food pile");
+    load(restored, afterStarvation);
+    require(restored.surface.tile(emptySoldier.x, emptySoldier.y) ==
+                    afterStarvation.get("MapA", cell(emptySoldier)) &&
+                restored.nest.tile(breeder.x, breeder.y, Side::Red) ==
+                    afterStarvation.get("MapR", cell(breeder)) &&
+                restored.nest.foodUnits(Side::Black) == 1,
+            "DOS map corpse art or protected food stock did not restore after export");
     colony.step();
     require(black.adults() == 1 && red.adults() == 2 && events.mobileAntStarvations == 3,
             "Rescued ants failed to reset their starvation grace");
@@ -139,7 +167,8 @@ void verifyLife(const World &world) {
     require(red.workers == 2 && world.surface.life(90, 45) == 0x9a &&
                 world.nest.life(13, 8, Side::Black) == 0x9a,
             "A foreign DOS ant lost its physical plane or its colony identity");
-    require(world.surface.life(30, 20) == 4 && world.surface.life(50, 20) == 0x62 &&
+    require(world.surface.broodAt(30, 20) == 4 && world.surface.life(30, 20) == 0 &&
+                world.surface.life(50, 20) == 0x62 &&
                 world.surface.life(49, 20) == 0x6a,
             "Unmanaged surface life did not restore as visible legacy records");
     require(world.colony.scent(Side::Black, false, 12, 8) == 414 &&

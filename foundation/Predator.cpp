@@ -75,7 +75,8 @@ std::optional<GridDirection> Predator::chase(GridPoint target, const Passable &p
 }
 
 std::optional<GridDirection> Predator::wander(const Passable &passable, GameRandom &random) const {
-    const int start = random.draw(static_cast<int>(clockwiseDirections.size()));
+    // The preceding wander gate constrains the shift register's low bits.
+    const int start = random.next() >> 13;
     std::optional<GridDirection> backwards;
     for (int offset = 0; offset < static_cast<int>(clockwiseDirections.size()); ++offset) {
         const auto direction = clockwiseDirections[(start + offset) % 8];

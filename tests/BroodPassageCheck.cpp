@@ -89,6 +89,61 @@ void checkVisibleEgg(const Resources &resources, QuickGame &game) {
 
 void checkBroodPassage(const Resources &resources) {
     auto save = corridor(resources);
+    {
+        auto outside = save;
+        outside.set("MePlane", 1);
+        outside.set("MeLocX", 70);
+        outside.set("MeLocY", 20);
+        outside.set("ListIndexA", 1);
+        outside.set("AlistX", 71, 0);
+        outside.set("AlistY", 20, 0);
+        outside.set("AlistT", 0x83, 0);
+        outside.set("AlistM", 8, 0);
+        auto player = QuickGame::fromDos(resources, outside);
+        const auto handle = [&](int x) {
+            return player->commandWorld(x, 20, true, false, Side::Black) &&
+                   player->update(125ms) == Nest::StepResult::BroodHandled;
+        };
+        require(handle(71) && player->toDos().get("MeEgg") == 0x83,
+                "Yellow failed to pick up a red surface egg");
+        player = QuickGame::fromDos(resources, player->toDos());
+        require(handle(70), "Yellow failed to set the egg down on its current tile");
+        const auto dropped = player->toDos();
+        require(dropped.get("ListIndexA") == 1 && dropped.get("AlistX", 0) == 70 &&
+                    dropped.get("AlistT", 0) == 0x83,
+                "The surface drop lost the red egg's identity or position");
+        require(handle(70), "The surface egg under yellow could not be picked up again");
+    }
+    {
+        auto foodFloor = save;
+        foodFloor.record("MapB")[destination.x * Nest::height + destination.y] = 0x11;
+        auto courier = QuickGame::fromDos(resources, foodFloor);
+        const auto handle = [&](GridPoint at) {
+            require(courier->commandWorld(at.x, at.y, true, true, Side::Black),
+                    "Yellow ant rejected a brood order");
+            for (int turn = 0; turn < 8; ++turn) {
+                const auto step = courier->update(125ms);
+                if (step == Nest::StepResult::BroodHandled || step == Nest::StepResult::Rejected)
+                    return step;
+            }
+            throw std::runtime_error("Yellow ant did not complete its brood order");
+        };
+        require(handle(stacked) == Nest::StepResult::BroodHandled &&
+                    courier->controlledType() == 8 && courier->simulation().groundBroodAt(Side::Black, stacked) == 1,
+                "Picking up one egg also moved its stack mate");
+        const auto loaded = courier->toDos();
+        require(loaded.get("MeEgg") == 2 && loaded.get("ListIndexB") == 1,
+                "Saving a carried egg duplicated it or lost its stage");
+        courier = QuickGame::fromDos(resources, loaded);
+        require(handle(stacked) == Nest::StepResult::Rejected && courier->controlledType() == 8,
+                "Player stacked eggs or lost the rejected drop");
+        require(handle(destination) == Nest::StepResult::BroodHandled &&
+                    courier->controlledType() == 0x10 &&
+                    courier->simulation().groundBroodAt(Side::Black, destination) == 1 &&
+                    courier->simulation().census(Side::Black).food == 2 &&
+                    courier->simulation().census(Side::Black).eggs == 2,
+                "The delivered egg or its underlying food stack was lost");
+    }
     auto player = QuickGame::fromDos(resources, save);
     player->showPlane(true, Side::Black);
     require(player->lifeAt(stacked.x, stacked.y) == 2 &&

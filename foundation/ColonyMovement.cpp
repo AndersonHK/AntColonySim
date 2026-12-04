@@ -104,6 +104,8 @@ void ColonySimulation::exchangeTunnelCells(Worker &first, Worker &second, Side s
     const auto firstType = occupant(first.at, true, side) & 0xf8;
     const auto secondType = occupant(second.at, true, side) & 0xf8;
     std::swap(first.at, second.at);
+    first.digging.reset();
+    second.digging.reset();
     first.direction = static_cast<int>(direction);
     second.direction = (first.direction + 4) % 8;
     first.body.successfulStep();
@@ -130,7 +132,8 @@ bool ColonySimulation::passIdleBreeder(Colony &group, Side side, Worker &outboun
             continue;
         auto resident = std::ranges::find_if(group.ants, [&](const Worker &worker) {
             return worker.inside && worker.nestSide == side && worker.at == next && !worker.migrating &&
-                   !worker.carrying && !worker.carryingDirt && worker.raid == RaidPhase::Idle;
+                   !worker.carrying && !worker.carryingDirt && !worker.dutyTurns &&
+                   worker.raid == RaidPhase::Idle;
         });
         if (resident == group.ants.end())
             continue;
@@ -166,7 +169,7 @@ void ColonySimulation::yieldEntrance(Colony &g, Side side, Worker &inbound) {
         if (outbound == g.ants.end())
             continue;
         const auto *status = battles_.state(outbound->id);
-        if (status && status->phase == CombatPhase::Fighting)
+        if (status && (status->phase == CombatPhase::Fighting || status->phase == CombatPhase::Recovering))
             continue;
 
         // Both ants already occupy this single-file passage. Update its two cells together.
@@ -255,6 +258,49 @@ void ColonySimulation::surfaceForage(Colony &g, Side side, Worker &ant,
     }
     move(ant, side, gridNeighbor(ant.at, *direction), false, static_cast<int>(*direction));
 }
+bool ColonySimulation::digWorkerStep(Colony &g, Side side, Worker &ant, GridDirection direction,
+                                     DigTask task) {
+    const auto next = gridNeighbor(ant.at, direction);
+    const Nest::Position at{next.x, next.y};
+    const bool newEntrance = task == DigTask::Grow && next.y <= 1 &&
+                             !surface_.entranceX(side == Side::Red, next.x);
+    const auto result = task == DigTask::Escape ? nest_.digStep(side, at, false)
+                                               : nest_.excavateWorker(side, at);
+    if (result == Nest::DigResult::Blocked)
+        return false;
+
+    ant.digging = WorkerDig{direction, task};
+    ant.direction = static_cast<int>(direction);
+    const auto marker = occupant(ant.at, true, side);
+    mark(ant.at, true, side, static_cast<std::uint8_t>((marker & 0xf8) | ant.direction));
+    if (result == Nest::DigResult::Dug) {
+        if (next.y == 0)
+            ant.digging.reset();
+        if (task == DigTask::Grow) {
+            ++g.census.dugTiles;
+            if (newEntrance && surface_.entranceX(side == Side::Red, next.x))
+                ++g.census.madeEntrances;
+            ant.carryingDirt = true;
+        }
+    }
+    return true;
+}
+
+bool ColonySimulation::continueWorkerDig(Colony &g, Side side, Worker &ant) {
+    const auto [direction, task] = *ant.digging;
+    ant.digging.reset();
+    const auto next = gridNeighbor(ant.at, direction);
+    if (!ant.inside || ant.nestSide != side || !Nest::valid({next.x, next.y}) ||
+        nest_.flooded(std::max(1, next.y)) || occupant(next, true, side))
+        return false;
+    const auto tile = nest_.tile(next.x, next.y, side);
+    if (next.y > 0 && tile < 0x20) {
+        move(ant, side, next, true, static_cast<int>(direction));
+        return true;
+    }
+    return digWorkerStep(g, side, ant, direction, task);
+}
+
 void ColonySimulation::growNest(Colony &g, Side side, Worker &ant) {
     auto &rng = surface_.random();
     std::array<GridDirection, 8> free{};
@@ -292,15 +338,8 @@ void ColonySimulation::growNest(Colony &g, Side side, Worker &ant) {
             const auto p = gridNeighbor(ant.at, clockwiseDirections[d]);
             if (p.x < 1 || p.x >= 63 || p.y < 0 || p.y >= 63 || occupant(p, true, side))
                 continue;
-            if (nest_.excavateWorker(p.x, p.y, side)) {
-                ++g.census.dugTiles;
-                if (p.y <= 1)
-                    ++g.census.madeEntrances;
-                ant.carryingDirt = true;
-                if (p.y > 0)
-                    move(ant, side, p, true, d);
+            if (digWorkerStep(g, side, ant, clockwiseDirections[d], DigTask::Grow))
                 return;
-            }
         }
         if (ant.caste != static_cast<int>(Nest::Caste::Worker)) {
             ant.dutyTurns = 0;
@@ -313,32 +352,5 @@ void ColonySimulation::growNest(Colony &g, Side side, Worker &ant) {
         auto d = free[rng.draw(static_cast<int>(n))];
         move(ant, side, gridNeighbor(ant.at, d), true, static_cast<int>(d));
     }
-}
-bool ColonySimulation::moveQueenForLaying(Colony &g, Side side) {
-    const auto center = nest_.chamberCenter(side);
-    const GridPoint target = center ? GridPoint{center->x, center->y} : g.head;
-    const auto distance = [&](GridPoint at) {
-        const int dx = at.x - target.x, dy = at.y - target.y;
-        return dx * dx + dy * dy;
-    };
-    std::optional<GridDirection> best;
-    int bestDistance = 0;
-    for (const auto direction : clockwiseDirections) {
-        const auto opposite = clockwiseDirections[(static_cast<std::size_t>(direction) + 4) % 8];
-        const auto newLaying = gridNeighbor(g.head, opposite);
-        if (!queenCanStep(g, side, direction))
-            continue;
-        if (!canLayAt(side, newLaying, g.tail))
-            continue;
-        const int nextDistance = distance(gridNeighbor(g.head, direction));
-        if (!best || nextDistance < bestDistance) {
-            best = direction;
-            bestDistance = nextDistance;
-        }
-    }
-    if (!best)
-        return false;
-    stepQueen(g, side, *best);
-    return true;
 }
 } // namespace antcolonysim

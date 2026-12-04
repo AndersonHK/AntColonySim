@@ -225,6 +225,225 @@ void checkSoldierBrood() {
             "A soldier took brood cargo that cannot be represented in a DOS soldier record");
 }
 
+struct BreederCare {
+    SurfaceWorld world{7};
+    Nest nest{world, Nest::Start{0, 0, false}};
+    ColonySimulation colony{world, nest, {}, GameMode::Experimental};
+    const Side side;
+    const int caste;
+    const int tint;
+    const std::string list, map, count;
+
+    BreederCare(Side owner, int type, bool food)
+        : side(owner), caste(type), tint(owner == Side::Red ? 0x80 : 0),
+          list(tint ? "Rlist" : "Blist"), map(tint ? "MapR" : "MapB"),
+          count(tint ? "ListIndexR" : "ListIndexB") {
+        DosSimSave save;
+        world.writeDos(save);
+        save.set("MeMode", 2);
+        save.set("SpidOn", 0);
+        save.set("GameTime", 2);
+        save.set("Cycle", 2);
+        save.set(tint ? "HealthR" : "HealthB", food ? 10 : 100);
+        std::ranges::fill(save.record(map), std::uint8_t{0x2e});
+        for (int x = 23; x <= 38; ++x)
+            for (int y = 6; y <= 12; ++y)
+                save.set(map, 0, x * Nest::height + y);
+        save.set(count, food ? 3 : 4);
+        append(save, list, 0, {34, 8}, tint + 0x62, 9);
+        append(save, list, 1, {33, 8}, tint + 0x6a, 9);
+        append(save, list, 2, food ? GridPoint{26, 8} : GridPoint{31, 8}, tint + caste + 2, 2);
+        if (food)
+            save.set(map, 0x10, 24 * Nest::height + 8);
+        else
+            append(save, list, 3, {32, 8}, tint + 4, 8);
+        load(save);
+    }
+
+    static void append(DosSimSave &save, const std::string &roster, std::size_t slot, GridPoint at,
+                       int type, int mode) {
+        save.set(roster + "X", at.x, slot);
+        save.set(roster + "Y", at.y, slot);
+        save.set(roster + "T", type, slot);
+        save.set(roster + "M", mode, slot);
+        save.set(roster + "S", 0, slot);
+    }
+
+    void load(const DosSimSave &save) {
+        world.readDos(save);
+        nest.readDos(save);
+        colony.readDos(save);
+        colony.rebuildDosRoutes();
+        colony.setAllocation(false, {0, 0, 100});
+    }
+
+    DosSimSave save() const {
+        DosSimSave snapshot;
+        world.writeDos(snapshot);
+        nest.writeDos(snapshot);
+        colony.writeDos(snapshot);
+        return snapshot;
+    }
+
+    std::size_t slot(const DosSimSave &data) const {
+        for (int i = 0; i < data.get(count); ++i) {
+            const auto at = static_cast<std::size_t>(i);
+            if ((data.get(list + "T", at) & 0xf8) == (tint + caste))
+                return at;
+        }
+        throw std::runtime_error("A breeder lost its caste in the DOS roster");
+    }
+
+    GridPoint position(const DosSimSave &data) const {
+        const auto at = slot(data);
+        return {data.get(list + "X", at), data.get(list + "Y", at)};
+    }
+
+    const ColonyCensus &census() const { return colony.census(side); }
+};
+
+void checkBreederCare(Side side, int caste) {
+    const bool male = caste == static_cast<int>(Nest::Caste::Male);
+    BreederCare nurse(side, caste, false);
+    nurse.colony.step();
+    const auto broodSave = nurse.save();
+    const auto nurseAt = nurse.position(broodSave);
+    require(nurse.colony.carriedBroodStage(side, nurseAt) == 4 && nurse.census().workers == 0 &&
+                nurse.census().carriedBrood == 1 && !nurse.colony.groundBroodAt(side, {32, 8}),
+            "An idle breeder did not take an existing egg without a forager");
+    nurse.load(broodSave);
+    require(nurse.colony.carriedBroodStage(side, nurseAt) == 4 && nurse.census().eggs == 1 &&
+                nurse.census().maleBreeders == static_cast<int>(male) &&
+                nurse.census().newQueens == static_cast<int>(!male),
+            "A breeder or its single carried egg changed caste or stage on reload");
+    for (int i = 0; i < 8 && !nurse.census().broodRelocations; ++i)
+        nurse.colony.step();
+    require(nurse.census().broodRelocations == 1 && !nurse.census().carriedBrood &&
+                nurse.census().eggs == 1,
+            "A loaded breeder did not finish moving the same single egg to nursery floor");
+
+    BreederCare courier(side, caste, true);
+    for (int i = 0; i < 8 && !courier.census().queenRationsFetched; ++i)
+        courier.colony.step();
+    const auto foodSave = courier.save();
+    const auto foodAt = courier.position(foodSave);
+    require(courier.census().queenRationsFetched == 1 && !courier.census().food &&
+                !courier.census().queenMeals && foodSave.get(courier.list + "M", courier.slot(foodSave)) == 3 &&
+                (courier.nest.adultAt(foodAt.x, foodAt.y, side) & 0xf8) == (courier.tint + caste),
+            "An idle breeder failed to collect one ration or took the soil-carrier caste marker");
+    courier.load(foodSave);
+    for (int i = 0; i < 12 && !courier.census().queenMeals; ++i)
+        courier.colony.step();
+    const auto delivered = courier.save();
+    require(courier.census().queenMeals == 1 && !courier.census().queenRationsFetched &&
+                courier.census().maleBreeders == static_cast<int>(male) &&
+                courier.census().newQueens == static_cast<int>(!male) &&
+                delivered.get(courier.list + "M", courier.slot(delivered)) != 3,
+            "A reloaded breeder did not deliver the same ration without changing caste");
+}
+
+void checkBroodBeforeFlight(Side side, bool blocked) {
+    constexpr int male = static_cast<int>(Nest::Caste::Male);
+    constexpr int newQueen = static_cast<int>(Nest::Caste::NewQueen);
+    constexpr GridPoint pocket{20, 10}, adjacent{21, 10};
+    BreederCare nurse(side, male, false);
+    nurse.colony.step();
+    auto save = nurse.save();
+    const auto slot = nurse.slot(save);
+    auto at = nurse.position(save);
+    if (blocked) {
+        at = pocket;
+        save.set(nurse.list + "X", at.x, slot);
+        save.set(nurse.list + "Y", at.y, slot);
+        save.set(nurse.map, 0x15, at.x * Nest::height + at.y);
+    }
+    if (side == Side::Red) {
+        save.set("ListIndexA", 1);
+        BreederCare::append(save, "Alist", 0, {100, 45}, 0x80 + newQueen, 2);
+    }
+    nurse.load(save);
+    unsigned swarm = 0;
+    nurse.colony.flyBreeders(side, 1, swarm);
+    save = nurse.save();
+    require(!swarm && save.get(nurse.list + "M", nurse.slot(save)) == 15,
+            "The mating call did not retain the egg holder as a pending departure");
+    nurse.load(save);
+    require(nurse.colony.carriedBroodStage(side, at) == 4,
+            "Reloading a pending mating call lost its attached egg");
+    const auto deadline = blocked ? YardCampaign::matingTurns + 1 : 0;
+    for (unsigned turn = 0; turn < deadline; ++turn) {
+        nurse.colony.step();
+        nurse.colony.flyBreeders(side, 0, swarm);
+    }
+    if (blocked) {
+        const auto waiting = nurse.save();
+        require(nurse.colony.carriedBroodStage(side, pocket) == 4 && !swarm &&
+                    waiting.get(nurse.list + "M", nurse.slot(waiting)) == 15,
+                "A sealed breeder lost its cargo or mating call before finding a drop site");
+        nurse.nest.excavate(adjacent.x, adjacent.y, side);
+        nurse.colony.step();
+        require(nurse.colony.carriedBroodStage(side, adjacent) == 4 &&
+                    !nurse.colony.groundBroodAt(side, adjacent),
+                "The breeder deposited in the same action that moved it to the drop site");
+        at = adjacent;
+    }
+    nurse.colony.step();
+    require(!nurse.census().carriedBrood && nurse.colony.groundBroodAt(side, at) == 1 &&
+                nurse.position(nurse.save()) == at && !swarm,
+            "The breeder did not put its egg down in a separate action before responding");
+}
+
+void checkSurfaceCargoBeforeFlight(Side side, bool blocked, bool egg = false) {
+    constexpr int male = static_cast<int>(Nest::Caste::Male);
+    constexpr int newQueen = static_cast<int>(Nest::Caste::NewQueen);
+    constexpr GridPoint start{100, 45}, open{101, 45}, partner{110, 45};
+    BreederCare fixture(side, male, !egg);
+    unsigned swarm = 0;
+    if (egg) {
+        fixture.colony.step();
+        fixture.colony.flyBreeders(side, 1, swarm);
+    }
+    DosSimSave save = fixture.save();
+    const int broodStatus = egg ? save.get(fixture.list + "S", fixture.slot(save)) : 0;
+    save.set(fixture.count, 2);
+    save.set("ListIndexA", side == Side::Red ? 2 : 1);
+    std::ranges::fill(save.record("MapA"), std::uint8_t{0x54});
+    save.set("MapA", blocked ? (egg ? 0x20 : 0x4b) : 0,
+             start.x * SurfaceWorld::height + start.y);
+    save.set("MapA", 0, open.x * SurfaceWorld::height + open.y);
+    save.set("MapA", 0, partner.x * SurfaceWorld::height + partner.y);
+    BreederCare::append(save, "Alist", 0, start, fixture.tint + male, egg ? 16 : 3);
+    save.set("AlistS", broodStatus, 0);
+    if (side == Side::Red)
+        BreederCare::append(save, "Alist", 1, partner, fixture.tint + newQueen, 2);
+    fixture.load(save);
+    fixture.world.random() = GameRandom(16);
+    fixture.colony.flyBreeders(side, 1, swarm);
+    require(!swarm, "A breeder flew away before it could put its cargo down");
+    fixture.load(fixture.save());
+    const auto drop = blocked ? open : start;
+    const auto deposited = [&] {
+        return egg ? fixture.world.broodAt(drop.x, drop.y) == (fixture.tint + 4) :
+                     fixture.world.foodAt(drop.x, drop.y) == 1;
+    };
+    if (blocked) {
+        fixture.colony.step();
+        require((fixture.world.life(drop.x, drop.y) & 0xf8) == (fixture.tint + male) &&
+                    !deposited(),
+                "The breeder could not leave an unusable tile or dropped cargo during its move");
+    }
+    fixture.colony.step();
+    fixture.world.random() = GameRandom(16);
+    fixture.colony.flyBreeders(side, 0, swarm);
+    require(!swarm && deposited(),
+            "The breeder lost reloaded cargo or took off on the same turn it put it down");
+    fixture.colony.step();
+    fixture.world.random() = GameRandom(16);
+    fixture.colony.flyBreeders(side, 0, swarm);
+    require(swarm == (side == Side::Red ? 2u : 1u) && deposited(),
+            "The breeder did not respond after unloading or removed its cargo during takeoff");
+}
+
 void checkLosses() {
     Nursery struck;
     const auto target = waitForPickup(struck).carrying.at;
@@ -290,14 +509,15 @@ void checkBlockedLaying(Side side, LayingFixture fixture = {}) {
     auto map = save.record(red ? "MapR" : "MapB");
     std::ranges::fill(map, std::uint8_t{0x2e});
     const auto floor = [&](GridPoint at) { map[static_cast<std::size_t>(at.x * Nest::height + at.y)] = 0; };
-    for (const auto cell : {head, tail, blocked}) floor(cell);
+    for (const auto cell : {head, tail}) floor(cell);
     if (hasRoom) {
+        floor(blocked);
         for (int x = 35; x <= 42; ++x) floor({x, 9});
         floor({35, 8});
         floor({33, 10});
     } else {
-        // A real head step toward the centroid exists but leaves no new laying floor.
-        for (int x = 35; x <= 42; ++x) floor({x, 8});
+        // The head can step into the alcove, but no reachable pose opens a laying cell.
+        floor({35, 8});
     }
     const std::string list = red ? "Rlist" : "Blist";
     const auto actor = [&](std::size_t i, GridPoint at, int type, int mode) {
@@ -306,15 +526,16 @@ void checkBlockedLaying(Side side, LayingFixture fixture = {}) {
         save.set(list + "T", color + type, i);
         save.set(list + "M", mode, i);
     };
-    save.set(red ? "ListIndexR" : "ListIndexB", (blockedSite ? 4 : 2) + int(hiddenTailEgg));
+    const bool importedStack = blockedSite && hasRoom;
+    save.set(red ? "ListIndexR" : "ListIndexB", (importedStack ? 4 : 2) + int(hiddenTailEgg));
     actor(0, head, 0x62, 9);
     actor(1, tail, 0x6a, 9);
-    if (blockedSite) {
+    if (importedStack) {
         actor(2, blocked, 3, 8);
         actor(3, blocked, 5, 8);
     }
     if (hiddenTailEgg)
-        actor(blockedSite ? 4u : 2u, tail, 4, 8);
+        actor(importedStack ? 4u : 2u, tail, 4, 8);
     nest.readDos(save);
     ColonySimulation colony(world, nest, {}, GameMode::Experimental);
     colony.readDos(save);
@@ -327,7 +548,7 @@ void checkBlockedLaying(Side side, LayingFixture fixture = {}) {
     world.random() = GameRandom(ready ? 0 : 31);
     colony.step();
     const auto healthAfterFirstTurn = colony.census(side).queenReserve;
-    require(colony.groundBroodAt(side, blocked) == (blockedSite ? 2u : unsigned(ready)),
+    require(colony.groundBroodAt(side, blocked) == (importedStack ? 2u : unsigned(ready && !blockedSite)),
             "A laying attempt changed an existing imported brood stack");
     require(!covered || nest.adultAt(blocked.x, blocked.y, side) == 0xff,
             "Queen laying disturbed the player covering imported brood");
@@ -410,20 +631,26 @@ void checkFoodMovementDefersLaying(Side side) {
 }
 
 void checkHatch(const Resources &resources, std::uint16_t seed, int nurse) {
-    QuickGame manual(resources, seed), automatic(resources, seed);
-    for (auto *game : {&manual, &automatic}) {
-        require(game->commandAtWorld({32, 0}, false, true, Side::Black),
-                "The hatch fixture could not leave the only starting laying cell");
-        for (int turn = 0; turn < 64 && game->yellow().underground; ++turn)
-            game->update(125ms);
-        require(!game->yellow().underground, "The hatch fixture did not clear the queen's chamber");
-    }
+    QuickGame opening(resources, seed);
+    require(opening.commandAtWorld({32, 0}, false, true, Side::Black),
+            "The hatch fixture could not leave the only starting laying cell");
+    for (int turn = 0; turn < 64 && opening.yellow().underground; ++turn)
+        opening.update(125ms);
+    require(!opening.yellow().underground, "The hatch fixture did not clear the queen's chamber");
+
+    // Keep the seeded nest and let its brood mature even if a queen dies across the patch.
+    auto fixture = opening.toDos();
+    fixture.set("CurGameType", 3); // DOS Experimental Game
+    const auto manualGame = QuickGame::fromDos(resources, fixture);
+    const auto automaticGame = QuickGame::fromDos(resources, fixture);
+    auto &manual = *manualGame;
+    auto &automatic = *automaticGame;
     manual.setAllocation(false, {100 - nurse, 0, nurse});
     automatic.setAllocation(false, {100 - nurse, 0, nurse}, true);
     manual.setAllocation(true, {0, 100, 0});
     automatic.setAllocation(true, {0, 100, 0});
     require(!manual.simulation().automaticNursing() && automatic.simulation().automaticNursing(),
-            "Quick Game did not retain the selected nursing mode");
+            "The hatch fixture did not retain the selected nursing mode");
     const auto &rejected = manual.simulation().census(Side::Black);
     const auto &black = automatic.simulation().census(Side::Black);
     unsigned laidAt = 0, manualTrial = 0, automaticHatch = 0;
@@ -446,7 +673,10 @@ void checkHatch(const Resources &resources, std::uint16_t seed, int nurse) {
     if (!laidAt || automaticHatch != manualTrial || automaticHatch < laidAt + 7)
         throw std::runtime_error("Manual and Auto did not reach the first maturity trial together after laying (" +
                                  std::to_string(laidAt) + ", " + std::to_string(manualTrial) + ", " +
-                                 std::to_string(automaticHatch) + ")");
+                                 std::to_string(automaticHatch) + ") for seed " + std::to_string(seed) +
+                                 " at game turn " + std::to_string(automatic.turns()) + ". Brood " +
+                                 std::to_string(black.eggs) + " remaining, " + std::to_string(black.broodLost) +
+                                 " lost, queen reserve " + std::to_string(black.queenReserve));
     require(rejected.hatched == 0 && rejected.soldiers == previous.soldiers &&
                 rejected.workers == previous.workers,
             "Manual low nursing did not withhold the first mature brood from the adult census");
@@ -468,7 +698,7 @@ void checkHatch(const Resources &resources, std::uint16_t seed, int nurse) {
     const auto &replayed = restored.simulation().census(Side::Black);
     require(restored.simulation().automaticNursing() && replayed.soldiers == black.soldiers &&
                 replayed.hatched == black.hatched && replayed.broodLost == black.broodLost,
-            "Automatic nursery admission changed across journal replay");
+            "Automatic nursery admission changed across DOS save restore");
 }
 
 void checkBacklog(const Resources &resources, bool allowNursing, bool spareForager, bool assigned) {
@@ -546,12 +776,17 @@ void checkNursing(const antcolonysim::Resources &resources) {
     checkFreshPickup(true);
     checkSoldierBrood();
     for (const auto side : {Side::Black, Side::Red}) {
+        for (const auto caste : {Nest::Caste::Male, Nest::Caste::NewQueen})
+            checkBreederCare(side, static_cast<int>(caste));
+        checkBroodBeforeFlight(side, side == Side::Red);
+        checkSurfaceCargoBeforeFlight(side, side == Side::Black);
         checkBlockedLaying(side);
         checkBlockedLaying(side, {.hasRoom = false});
         checkBlockedLaying(side, {.reblock = true});
         checkFoodMovementDefersLaying(side);
     }
     checkBlockedLaying(Side::Black, {.covered = true});
+    checkSurfaceCargoBeforeFlight(Side::Black, true, true);
     checkBlockedLaying(Side::Black, {.ready = false});
     checkBlockedLaying(Side::Black, {.blockedSite = false});
     checkBlockedLaying(Side::Black, {.hiddenTailEgg = true});

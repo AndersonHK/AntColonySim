@@ -62,6 +62,7 @@ void checkDesktopDialogLocations(const Resources &resources) {
     save.set("MeHealth", 0);
     save.set("SpidOn", 0);
     auto game = QuickGame::fromDos(resources, save);
+    const auto deathSite = game->yellow();
     GameDesktop normal(resources, 30), moved(resources, 30), maximized(resources, 30);
     for (auto *desktop : {&normal, &moved, &maximized})
         desktop->begin(*game);
@@ -78,8 +79,11 @@ void checkDesktopDialogLocations(const Resources &resources) {
 
     for (int turn = 0; turn < 120 && !game->simulation().encounters().playerStarvations; ++turn)
         game->update(125ms);
-    require(game->simulation().encounters().playerStarvations == 1,
-            "The centered dialog fixture never reached actual player starvation");
+    const auto plane = !deathSite.underground ? CombatPlane::Surface
+        : deathSite.colony == Nest::Colony::Black ? CombatPlane::BlackNest : CombatPlane::RedNest;
+    require(game->simulation().encounters().playerStarvations == 1 &&
+                game->simulation().corpseAt({deathSite.x, deathSite.y, plane}) == AntCorpse::Yellow,
+            "The centered dialog fixture did not leave a corpse at the player's starvation site");
 
     const auto palette = resources.palette();
     const auto starved = resources.picture(9154);

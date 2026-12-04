@@ -421,7 +421,7 @@ struct GameDesktop::State {
         stack.add(
             {Population, {205, 130, 451, 311}, "Colony population", false, true, false, true});
         stack.add({Experiment, {74, 62, 292, 359}, "Experimental tools", false, true, false, true});
-        stack.add({Tools, {74, 62, 292, 271}, "Tools", false, true, false, true});
+        stack.add({Tools, {74, 62, 292, 227}, "Tools", false, true, false, true});
         stack.resizeDesktop({0, MenuBar::barHeight, canvas.width(), canvas.height()});
     }
     const IndexedPicture &image(int id) {
@@ -999,10 +999,8 @@ void GameDesktop::State::renderPanel(const QuickGame &g, const WindowState &w) {
                   g.yellow().underground ? "Start Brood" : "Dig Hole");
             break;
         }
-        const std::array names{"Center on yellow ant",
-                               "Black queen",
+        const std::array names{"Black queen",
                                "Red queen",
-                               "Mini map",
                                "Request food (F)",
                                "Offer food (G)",
                                "Attack nearest red ant (A)",
@@ -1429,25 +1427,20 @@ void GameDesktop::State::click(QuickGame &g, unsigned id, int x, int y, bool alt
         return;
     }
     if (id == Tools) {
-        const int choice = (y - stack.chrome(Tools)->client.top - 5) / 22;
+        const int offset = y - stack.chrome(Tools)->client.top - 5;
+        if (offset < 0 || offset / 22 >= 6)
+            return;
+        const int choice = offset / 22;
         stack.hide(Tools);
-        if (choice == 7)
+        if (choice == 5)
             g.setDropAlarm(!g.dropsAlarm());
-        else if (choice >= 4 && choice <= 6) {
-            g.approachAnt(choice == 6, choice == 5);
-        } else if (choice == 3)
-            stack.show(MiniMap);
-        else if (choice >= 0 && choice < 3) {
-            auto a = g.yellow();
-            if (choice == 0) {
-                g.showPlane(a.underground, a.colony);
-                g.centerAt(a.x, a.y);
-            } else {
-                const auto c = choice == 1 ? Side::Black : Side::Red;
-                auto q = g.simulation().queen(c);
-                g.showPlane(true, c);
-                g.centerAt(q.x, q.y);
-            }
+        else if (choice >= 2) {
+            g.approachAnt(choice == 4, choice == 3);
+        } else {
+            const auto side = choice == 0 ? Side::Black : Side::Red;
+            const auto queen = g.simulation().queen(side);
+            g.showPlane(true, side);
+            g.centerAt(queen.x, queen.y);
         }
         return;
     }
@@ -1983,6 +1976,13 @@ bool GameDesktop::key(QuickGame &g, int key) {
     }
     if (key == 'F' || key == 'G' || key == 'A') {
         g.approachAnt(key == 'A', key == 'G');
+        return true;
+    }
+    if (key == 'M') {
+        if (s.stack.front() == MiniMap)
+            s.stack.hide(MiniMap);
+        else
+            s.stack.show(MiniMap);
         return true;
     }
     if (key == 32) {

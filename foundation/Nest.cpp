@@ -110,8 +110,10 @@ void Nest::relocatePlayer(Pose destination) {
 int Nest::controlledType() const noexcept {
     if (controlledCaste_ == Caste::Egg)
         return controlledEggStage_;
-    if (dosCargoType_)
-        return dosCargoType_;
+    if (carriedEgg_)
+        return 0x08;
+    if (carryingSoil_)
+        return static_cast<int>(controlledCaste_) + 0x18;
     return static_cast<int>(controlledCaste_) + (body_.hasWholeRation() ? 8 : 0);
 }
 
@@ -137,7 +139,8 @@ bool Nest::rebirth() {
     destination.y = at.y;
     relocatePlayer(destination);
     controlledCaste_ = Caste::Worker;
-    dosCargoType_ = 0;
+    carriedEgg_.reset();
+    carryingSoil_ = false;
     controlledEggStage_ = 0;
     body_ = Nourishment{};
     return true;
@@ -194,7 +197,8 @@ bool Nest::startBrood() {
     relocatePlayer({worker.x, worker.y, oppositeFacing, Colony::Black});
     birthplace_ = yellow_;
     controlledCaste_ = Caste::Worker;
-    dosCargoType_ = 0;
+    carriedEgg_.reset();
+    carryingSoil_ = false;
     controlledEggStage_ = 0;
     body_ = Nourishment{};
     return true;
@@ -215,6 +219,7 @@ bool Nest::editTunnel(int x, int y, Colony colony, bool fill) {
         return false;
     if (tile >= 0x10 && tile <= 0x13)
         room.foodUnits -= tile - 0x10 + 1;
+    room.firstDig[x][y] = 0;
     tile = solidDirt;
     for (const int direction : {0, 2, 4, 6})
         smooth(colony, neighbor({x, y}, direction));
@@ -336,6 +341,9 @@ void Nest::placeQueen(Colony colony, int entranceColumn) {
 }
 
 void Nest::dig(Colony colony, Position at) {
+    if (!valid(at))
+        return;
+    layer(colony).firstDig[at.x][at.y] = 0;
     const auto room = [&](bool red) -> Layer & { return red ? red_ : black_; };
     const auto terrain = [&](bool red, construction::Cell cell) -> std::uint8_t & {
         return room(red).ground[cell.column][cell.row];
@@ -405,6 +413,11 @@ bool Nest::commandHere(Position target, bool alternate) noexcept
     }
     const auto terrain = terrainAt(target);
     const auto occupant = occupantAt(target);
+    const auto brood = yellow_.underground ? layer(yellow_.colony).brood[target.x][target.y]
+                                           : surface_.broodAt(target.x, target.y);
+    const bool groundEgg = (brood & 0x7f) >= 1 && (brood & 0x7f) <= 7;
+    const bool broodOrder = alternate && (carriedEgg_ ||
+        (groundEgg && !body_.hasWholeRation() && !carryingSoil_ && controlledCaste_ == Caste::Worker));
     if (occupant != 0 && occupant != yellowLife) {
         return false;
     }
@@ -414,7 +427,9 @@ bool Nest::commandHere(Position target, bool alternate) noexcept
     if (alternate) {
         const bool food = yellow_.underground ? terrain >= 0x10 && terrain <= 0x13
                                               : surface_.foodAt(target.x, target.y) > 0;
-        if (action != Action::Dig && (body_.hasWholeRation() || food))
+        if (broodOrder)
+            action = Action::Brood;
+        else if (action != Action::Dig && (body_.hasWholeRation() || food))
             action = Action::Food;
         else if (yellow_.underground) action = Action::Dig;
     }
@@ -423,7 +438,7 @@ bool Nest::commandHere(Position target, bool alternate) noexcept
         return false;
     const bool enteringAtCurrentTile =
         !yellow_.underground && surface_.isEntrance(target.x, target.y);
-    if (target == position && action != Action::Food && !enteringAtCurrentTile) command_.reset();
+    if (target == position && action != Action::Food && action != Action::Brood && !enteringAtCurrentTile) command_.reset();
     else command_ = Command{target, action, position};
     return true;
 }
@@ -436,7 +451,7 @@ bool Nest::routeToEntrance()
     const auto tryColumn = [&](int column) {
         if (column == 0) return false;
         const int surfaceX = surface_.entranceX(red, column);
-        if (surfaceX == 0) return false;
+        if (surfaceX == 0 || !surface_.isEntrance(surfaceX, column)) return false;
         const Position waypoint = yellow_.underground ? Position{column, 0} : Position{surfaceX, column};
         return commandHere(waypoint, false) && (waypoint == current || routeHeading(current) >= 0);
     };
@@ -494,7 +509,7 @@ bool Nest::canMove(Position at) const noexcept
 
 bool Nest::atGoal(Position at) const noexcept
 {
-    if (command_->action == Action::Food) {
+    if (command_->action == Action::Food || command_->action == Action::Brood) {
         return distanceSquared(at, command_->target) <= 2;
     }
     return at == command_->target;
@@ -519,10 +534,10 @@ bool Nest::exitNest(int nestColumn)
 {
     const bool red = yellow_.colony == Colony::Red;
     int surfaceX = surface_.entranceX(red, nestColumn);
-    if (surfaceX == 0 && surface_.placeEntrance(red, nestColumn)) {
+    if (surfaceX == 0 && surface_.placeStartingEntrance(red, nestColumn)) {
         surfaceX = surface_.entranceX(red, nestColumn);
     }
-    if (surfaceX == 0) return false;
+    if (surfaceX == 0 || !surface_.isEntrance(surfaceX, nestColumn)) return false;
 
     const Position hole{surfaceX, nestColumn};
     Position destination = hole;
@@ -545,7 +560,11 @@ bool Nest::exitNest(int nestColumn)
 
 bool Nest::enterNest(Position hole)
 {
-    const auto colony = hole.x < SurfaceWorld::width / 2 ? Colony::Black : Colony::Red;
+    const bool redHalf = hole.x >= SurfaceWorld::width / 2;
+    const bool red = surface_.entranceX(redHalf, hole.y) == hole.x ? redHalf : !redHalf;
+    if (hole.x == 0 || surface_.entranceX(red, hole.y) != hole.x)
+        return false;
+    const auto colony = red ? Colony::Red : Colony::Black;
     auto& destination = layer(colony);
     if (flooded(1) || destination.life[hole.y][1] != 0)
         return false;
@@ -568,24 +587,47 @@ void Nest::excavate(int x, int y, Colony colony) {
         dig(colony, {x, y});
 }
 
-bool Nest::excavateWorker(int x,int y,Colony side) {
-    if (x <= 0 || x >= width - 1 || y < 0 || y >= height || flooded(std::max(1, y)))
-        return false;
-    const auto& map=layer(side).ground;
-    if(y+1<height && !dirt(map[x][y+1])) return false;
-    if(y>2 && !dirt(map[x][y-1])) return false;
-    if(!y) {
-        if(!surface_.entranceX(side==Colony::Red,x) && !surface_.placeStartingEntrance(side==Colony::Red,x)) return false;
-        layer(side).ground[x][0]=tunnelMouth;
-        dig(side,{x,1});
-    } else {
-        if(!dirt(map[x][y])) return false;
-        dig(side,{x,y});
-        if(y==1 && !surface_.entranceX(side==Colony::Red,x)) {
-            if(surface_.placeStartingEntrance(side==Colony::Red,x)) layer(side).ground[x][0]=tunnelMouth;
+Nest::DigResult Nest::digStep(Colony side, Position at, bool linkSurface) {
+    if (!valid(at) || flooded(std::max(1, at.y)) || (at.y == 0 && !linkSurface))
+        return DigResult::Blocked;
+    auto &room = layer(side);
+    auto &tile = room.ground[at.x][at.y];
+    if (!dirt(tile) && !grass(tile))
+        return DigResult::Blocked;
+    auto &firstDig = room.firstDig[at.x][at.y];
+    if (!firstDig) {
+        firstDig = 1;
+        return DigResult::Digging;
+    }
+    if (linkSurface && at.y <= 1) {
+        const bool red = side == Colony::Red;
+        if (surface_.entranceX(red, at.x) || surface_.placeStartingEntrance(red, at.x)) {
+            room.ground[at.x][0] = tunnelMouth;
+            room.firstDig[at.x][0] = 0;
+        } else if (at.y == 0) {
+            return DigResult::Blocked;
         }
     }
-    return true;
+    firstDig = 0;
+    if (at.y == 0) {
+        if (dirt(room.ground[at.x][1]))
+            dig(side, {at.x, 1});
+    } else {
+        if (grass(tile))
+            tile = solidDirt;
+        dig(side, at);
+    }
+    return DigResult::Dug;
+}
+
+Nest::DigResult Nest::excavateWorker(Colony side, Position at) {
+    const auto [x, y] = at;
+    if (x <= 0 || x >= width - 1 || y < 0 || y >= height)
+        return DigResult::Blocked;
+    const auto &map = layer(side).ground;
+    if ((y + 1 < height && !dirt(map[x][y + 1])) || (y > 2 && !dirt(map[x][y - 1])))
+        return DigResult::Blocked;
+    return digStep(side, at, true);
 }
 
 bool Nest::editFood(int x, int y, Colony side, bool erase) {
@@ -641,7 +683,7 @@ bool Nest::handleFood(Position from, Position target)
     const int direction = from == target ? yellow_.direction : directionTo(from, target);
     if (!body_.hasWholeRation()) {
         const bool hungry = wantsFood();
-        if (!hungry && (dosCargoType_ ||
+        if (!hungry && (carryingSoil_ || carriedEgg_ ||
                         (controlledCaste_ != Caste::Worker && controlledCaste_ != Caste::Soldier)))
             return false;
         if (yellow_.underground) {
@@ -698,7 +740,10 @@ Nest::StepResult Nest::step()
         command_.reset();
         return finishTransition(enterNest(target));
     }
-    const int direction = routeHeading(from);
+    const auto diggingTarget = std::exchange(command_->diggingTarget, std::nullopt);
+    const int direction = diggingTarget && canMove(*diggingTarget)
+                              ? directionTo(from, *diggingTarget)
+                              : routeHeading(from);
     if (direction < 0) {
         if (direction == -2 && command_->action == Action::Dig && command_->blockedTicks++ < 16)
             return StepResult::Idle;
@@ -722,31 +767,32 @@ Nest::StepResult Nest::step()
         if (next == target && command_->action != Action::Food) command_.reset();
         return StepResult::Moved;
     }
-    if (next.y == 0) {
-        if (command_->action == Action::Dig) {
-            const bool red = yellow_.colony == Colony::Red;
-            command_.reset();
-            if (!surface_.entranceX(red, next.x) && !surface_.placeStartingEntrance(red, next.x))
-                return StepResult::Rejected;
-            auto &ground = layer(yellow_.colony).ground;
-            ground[next.x][0] = tunnelMouth;
-            if (dirt(ground[next.x][1]))
-                dig(yellow_.colony, {next.x, 1});
-            return StepResult::Dug;
-        }
-        command_.reset();
-        return finishTransition(exitNest(next.x));
-    }
-
-    auto& current = layer(yellow_.colony);
+    const auto &current = layer(yellow_.colony);
     const int tile = current.ground[next.x][next.y];
+    const bool diggingRoof = command_->action == Action::Dig && target.y == 0;
     if (dirt(tile) || grass(tile)) {
-        if (next.y == 1) {
-            const bool red=yellow_.colony==Colony::Red;
-            if(surface_.entranceX(red,next.x) || surface_.placeStartingEntrance(red,next.x))
-                current.ground[next.x][0]=tunnelMouth;
+        yellow_.direction = direction;
+        const bool linkSurface = !diggingRoof || next.y != 1 || next.x != target.x;
+        switch (digStep(yellow_.colony, next, linkSurface)) {
+        case DigResult::Digging:
+            command_->diggingTarget = next;
+            return StepResult::Digging;
+        case DigResult::Dug:
+            if (next.y == 0)
+                command_.reset();
+            else
+                command_->diggingTarget = next;
+            return StepResult::Dug;
+        case DigResult::Blocked:
+            stop();
+            return StepResult::Rejected;
         }
-        dig(yellow_.colony, next);
+    }
+    if (next.y == 0) {
+        command_.reset();
+        if (diggingRoof)
+            return StepResult::Idle;
+        return finishTransition(exitNest(next.x));
     }
 
     auto destination = yellow_.colony;
@@ -759,7 +805,7 @@ Nest::StepResult Nest::step()
         command_.reset();
     }
     relocatePlayer({next.x, next.y, direction, destination});
-    return dirt(tile) || grass(tile) ? StepResult::Dug : StepResult::Moved;
+    return StepResult::Moved;
 }
 
 } // namespace antcolonysim

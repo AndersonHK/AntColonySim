@@ -182,6 +182,7 @@ class GameWindow {
             report << "turn=" << session_->turns() << "\npatch_seed=" << session_->yard().currentSeed()
                    << "\nunder=" << a.underground
                    << "\nview_under=" << session_->underground() << "\ncarrying=" << a.carryingFood
+                   << "\nblack_entrance_x=" << session_->surfaceEntranceX(Nest::Colony::Black, 32)
                    << "\nant_x=" << a.x << "\nant_y=" << a.y << "\nleft=" << o[0]
                    << "\ntop=" << o[1] << "\nview_x=" << v[0] << "\nview_y=" << v[1]
                    << "\nview_width=" << v[2] - v[0] << "\nview_height=" << v[3] - v[1]
@@ -586,7 +587,7 @@ class GameWindow {
                 animating = desktop_.advancePresentation(*session_, elapsed);
                 const auto event = animating ? Nest::StepResult::Idle
                                              : session_->update(gameElapsed(elapsed), true);
-                if (event == Nest::StepResult::Dug)
+                if (event == Nest::StepResult::Digging || event == Nest::StepResult::Dug)
                     play(SoundEffect::Dig);
                 else if (event == Nest::StepResult::Rejected)
                     play(SoundEffect::Reject);
@@ -661,7 +662,7 @@ class GameWindow {
         }
         case WM_KEYDOWN:
             if (session_) {
-                if (w == VK_F10 && (l & (1L << 30)))
+                if ((w == VK_F10 || w == 'M') && (l & (1L << 30)))
                     return 0;
                 if (desktop_.key(*session_, static_cast<int>(w))) {
                     applyEvent(hwnd);

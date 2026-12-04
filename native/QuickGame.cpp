@@ -255,13 +255,19 @@ void QuickGame::showPlane(bool below, Nest::Colony side) {
 void QuickGame::centerAt(int x, int y) {
     view_.centerAt(x, y);
 }
+int QuickGame::surfaceEntranceX(Nest::Colony colony, int nestColumn) const {
+    return patch_->world.entranceX(colony == Nest::Colony::Red, nestColumn);
+}
 std::uint8_t QuickGame::groundAt(int x, int y) const {
     return underground()
                ? patch_->nest.tile(x, y, viewedColony())
                : static_cast<std::uint8_t>(yardLife_.surfaceTile(x, y, patch_->world.tile(x, y)));
 }
 std::uint8_t QuickGame::lifeAt(int x, int y) const {
-    return underground() ? patch_->nest.life(x, y, viewedColony()) : patch_->world.life(x, y);
+    if (underground())
+        return patch_->nest.life(x, y, viewedColony());
+    const auto adult = patch_->world.life(x, y);
+    return adult ? adult : patch_->world.broodAt(x, y);
 }
 
 void QuickGame::pan(int dx, int dy) {
@@ -337,7 +343,7 @@ bool QuickGame::approachAnt(bool enemy, bool give) {
     if (mode_ == GameMode::Experimental || foundingQueen() ||
         outcome() != CampaignOutcome::InProgress)
         return false;
-    auto at = patch_->colony.nearestAnt(enemy);
+    auto at = patch_->colony.nearestAnt(enemy, give);
     if (!at)
         return false;
     const auto a = patch_->nest.yellow();
@@ -660,7 +666,7 @@ Nest::StepResult QuickGame::advanceTurn() {
     patch_->colony.step();
     const auto step = mode_ == GameMode::Experimental || patch_->colony.fightingPlayer()
                           ? Nest::StepResult::Idle
-                          : patch_->nest.step();
+                          : patch_->colony.stepPlayer();
     reconcilePlayerStep(previous, step);
 
     // Project the committed local state into campaign or tutorial progress before late wildlife.
@@ -691,8 +697,9 @@ Nest::StepResult QuickGame::update(std::chrono::milliseconds delta, bool stopAtP
                battles = encounter.playerBattleDeaths, starved = encounter.playerStarvations;
     while (clock_.ready()) {
         const auto step = advanceTurn();
-        if (step == Nest::StepResult::Dug || step == Nest::StepResult::Rejected ||
-            step == Nest::StepResult::FoodHandled)
+        if (step == Nest::StepResult::Digging || step == Nest::StepResult::Dug ||
+            step == Nest::StepResult::Rejected ||
+            step == Nest::StepResult::FoodHandled || step == Nest::StepResult::BroodHandled)
             event = step;
         if (outcome() != CampaignOutcome::InProgress) {
             patch_->nest.stop();

@@ -23,6 +23,64 @@ bool queenFloor(const Nest &nest, Side side, GridPoint at) {
 constexpr std::size_t nestSlot(GridPoint cell) noexcept {
     return static_cast<std::size_t>(cell.y * Nest::width + cell.x);
 }
+
+template <typename CanEnter, typename IsGoal>
+std::optional<GridDirection> findQueenStep(GridPoint head, GridPoint tail,
+                                           std::span<const GridDirection> preferred, bool canReverse,
+                                           CanEnter canEnter, IsGoal isGoal) {
+    constexpr std::size_t cells = Nest::width * Nest::height;
+    constexpr std::size_t headings = clockwiseDirections.size();
+    struct Step {
+        GridPoint head;
+        GridDirection arrival, first;
+    };
+    enum class Floor : std::uint8_t { Unchecked, Blocked, Open };
+    std::array<bool, cells * headings> visited{};
+    std::array<Floor, cells> floor{};
+    std::vector<Step> queue;
+    const auto open = [&](GridPoint cell) {
+        if (!inNest(cell))
+            return false;
+        auto &status = floor[nestSlot(cell)];
+        if (status == Floor::Unchecked)
+            status = canEnter(cell) ? Floor::Open : Floor::Blocked;
+        return status == Floor::Open;
+    };
+    const auto enqueue = [&](GridPoint from, GridPoint abdomen, std::span<const GridDirection> directions,
+                             std::optional<GridDirection> first) {
+        const auto add = [&](GridPoint next, GridDirection heading) {
+            const auto state = nestSlot(next) * headings + static_cast<std::size_t>(heading);
+            if (!visited[state]) {
+                visited[state] = true;
+                queue.push_back({next, heading, first.value_or(heading)});
+            }
+        };
+        std::optional<GridDirection> reversal;
+        for (const auto heading : directions) {
+            const auto next = gridNeighbor(from, heading);
+            if (next == abdomen) {
+                reversal = heading;
+            } else if (open(next)) {
+                add(next, heading);
+            }
+        }
+        // Enqueue the segment swap last so forward steps win ties.
+        if (canReverse && reversal && open(abdomen))
+            add(abdomen, *reversal);
+    };
+
+    // Arrival direction fixes the abdomen's position and the next laying cell.
+    enqueue(head, tail, preferred, std::nullopt);
+    for (std::size_t i = 0; i < queue.size(); ++i) {
+        const auto step = queue[i];
+        const auto back = clockwiseDirections[(static_cast<unsigned>(step.arrival) + 4) % headings];
+        const auto abdomen = gridNeighbor(step.head, back);
+        if (isGoal(step.head, abdomen, back))
+            return step.first;
+        enqueue(step.head, abdomen, clockwiseDirections, step.first);
+    }
+    return std::nullopt;
+}
 } // namespace
 
 void ColonySimulation::setQueenReserve(Colony &group, int reserve) noexcept {
@@ -30,7 +88,8 @@ void ColonySimulation::setQueenReserve(Colony &group, int reserve) noexcept {
 }
 
 std::optional<CombatantId> ColonySimulation::advanceQueenCare(Colony &group, Side side) {
-    if (!group.census.queenAlive || group.census.queenReserve > queenMealThreshold * queenUnit) {
+    if (!group.census.queenAlive || queenCombatLocked(side) ||
+        group.census.queenReserve > queenMealThreshold * queenUnit) {
         group.queenCourier.reset();
         return std::nullopt;
     }
@@ -41,11 +100,13 @@ std::optional<CombatantId> ColonySimulation::advanceQueenCare(Colony &group, Sid
         return std::nullopt;
     }
     const auto available = [&](const Worker &ant) {
-        if (ant.caste != static_cast<int>(Nest::Caste::Worker) || ant.migrating || ant.carryingDirt ||
+        const bool breeder = isBreeder(ant.caste) && (ant.carrying || (ant.inside && !ant.dutyTurns));
+        if ((ant.caste != static_cast<int>(Nest::Caste::Worker) && !breeder) ||
+            ant.migrating || ant.carryingDirt ||
             ant.raid != RaidPhase::Idle || (ant.inside && ant.nestSide != side) ||
             (!ant.carrying && !hasStock) || !ant.body.alive())
             return false;
-        if (std::ranges::any_of(group.brood, [&](const Egg &egg) { return egg.carrier == ant.id; }))
+        if (hasBroodCargo(group, ant.id))
             return false;
         const auto *state = battles_.state(ant.id);
         return !state || (state->phase != CombatPhase::Fighting && state->phase != CombatPhase::Recovering);
@@ -82,6 +143,15 @@ void ColonySimulation::recordQueenMeal(Colony &group) noexcept {
     ++group.census.queenMeals;
 }
 
+bool ColonySimulation::offerQueenRation(Colony &group, Side side) {
+    if (!group.census.queenAlive || queenCombatLocked(side) ||
+        group.census.queenReserve > queenMealThreshold * queenUnit ||
+        !nest_.nourishment().dropWholeRation())
+        return false;
+    recordQueenMeal(group);
+    return true;
+}
+
 bool ColonySimulation::eatQueenLocalFood(Colony &group, Side side) {
     const auto eat = [&](GridPoint cell) {
         if (!inNest(cell) || !nest_.takeFood(cell.x, cell.y, side))
@@ -100,10 +170,9 @@ bool ColonySimulation::eatQueenLocalFood(Colony &group, Side side) {
     return false;
 }
 
-bool ColonySimulation::queenCanStep(const Colony &group, Side side, GridDirection direction) const {
-    const auto next = gridNeighbor(group.head, direction);
-    return queenFloor(nest_, side, group.head) && queenFloor(nest_, side, next) &&
-           next != group.tail && !occupant(next, true, side) && !hasGroundBrood(side, next);
+bool ColonySimulation::queenCanEnter(const Colony &group, Side side, GridPoint cell) const {
+    return queenFloor(nest_, side, cell) &&
+           (cell == group.head || cell == group.tail || !occupant(cell, true, side));
 }
 
 void ColonySimulation::stepQueen(Colony &group, Side side, GridDirection direction) {
@@ -140,51 +209,44 @@ bool ColonySimulation::seekQueenFood(Colony &group, Side side) {
     };
     if (canEat(group.head, group.tail))
         return true;
+    if (!queenFloor(nest_, side, group.head))
+        return false;
 
-    // Arrival direction identifies the abdomen. Remember it so a route can turn
-    // around a corridor loop without walking the head through its own abdomen.
-    struct Step {
-        GridPoint head;
-        GridDirection arrival, first;
+    const auto step = findQueenStep(group.head, group.tail, clockwiseDirections, false,
+                                    [&](GridPoint cell) { return queenCanEnter(group, side, cell); },
+                                    [&](GridPoint head, GridPoint tail, GridDirection) {
+                                        return canEat(head, tail);
+                                    });
+    if (!step)
+        return false;
+    stepQueen(group, side, *step);
+    return true;
+}
+
+bool ColonySimulation::moveQueenForLaying(Colony &group, Side side) {
+    if (!queenFloor(nest_, side, group.head))
+        return false;
+
+    const auto center = nest_.chamberCenter(side);
+    const GridPoint target = center ? GridPoint{center->x, center->y} : group.head;
+    const auto distance = [&](GridDirection direction) {
+        const auto at = gridNeighbor(group.head, direction);
+        const int dx = at.x - target.x, dy = at.y - target.y;
+        return dx * dx + dy * dy;
     };
-    constexpr std::size_t cells = Nest::width * Nest::height;
-    constexpr std::size_t headings = clockwiseDirections.size();
-    std::array<bool, cells * headings> visited{};
-    std::array<std::uint8_t, cells> passable{};
-    std::vector<Step> queue;
-    const auto enqueue = [&](GridPoint head, GridDirection arrival, GridDirection first) {
-        const auto state = nestSlot(head) * headings + static_cast<std::size_t>(arrival);
-        if (!visited[state]) {
-            visited[state] = true;
-            queue.push_back({head, arrival, first});
-        }
-    };
-    for (const auto heading : clockwiseDirections)
-        if (queenCanStep(group, side, heading))
-            enqueue(gridNeighbor(group.head, heading), heading, heading);
-    const auto open = [&](GridPoint cell) {
-        if (!queenFloor(nest_, side, cell))
-            return false;
-        auto &status = passable[nestSlot(cell)];
-        if (!status)
-            status = otherAdult(cell) || hasGroundBrood(side, cell) ? 1 : 2;
-        return status == 2;
-    };
-    for (std::size_t i = 0; i < queue.size(); ++i) {
-        const auto step = queue[i];
-        const auto back = clockwiseDirections[(static_cast<unsigned>(step.arrival) + 4) % headings];
-        const auto tail = gridNeighbor(step.head, back);
-        if (canEat(step.head, tail)) {
-            stepQueen(group, side, step.first);
-            return true;
-        }
-        for (const auto heading : clockwiseDirections) {
-            const auto next = gridNeighbor(step.head, heading);
-            if (next != tail && open(next))
-                enqueue(next, heading, step.first);
-        }
-    }
-    return false;
+    auto preferred = clockwiseDirections;
+    std::ranges::stable_sort(preferred, {}, distance);
+
+    // Reversing swaps the two occupied cells and lets a queen leave a dead end.
+    const auto step = findQueenStep(group.head, group.tail, preferred, true,
+                                    [&](GridPoint cell) { return queenCanEnter(group, side, cell); },
+                                    [&](GridPoint, GridPoint tail, GridDirection back) {
+                                        return canLayAt(side, gridNeighbor(tail, back), &group);
+                                    });
+    if (!step)
+        return false;
+    stepQueen(group, side, *step);
+    return true;
 }
 
 bool ColonySimulation::provisionQueen(Colony &group, Side side, Worker &ant) {

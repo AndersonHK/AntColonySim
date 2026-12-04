@@ -51,6 +51,65 @@ std::optional<NursePath> findPath(GridPoint from, const Open &open, const Goal &
 }
 } // namespace
 
+void ColonySimulation::placeDisplacedEgg(GridPoint at, CombatPlane plane, Nest::CarriedEgg egg) {
+    displacedBrood_.push_back({at, plane, egg});
+    if (plane == CombatPlane::Surface)
+        surface_.brood_[at.x][at.y] = egg.marker();
+}
+
+Nest::StepResult ColonySimulation::stepPlayer() {
+    if (!nest_.command_ || nest_.command_->action != Nest::Action::Brood ||
+        !nest_.atGoal({nest_.yellow_.x, nest_.yellow_.y}))
+        return nest_.step();
+
+    const auto target = nest_.command_->target;
+    nest_.stop();
+    const GridPoint cell{target.x, target.y};
+    const auto player = nest_.yellow();
+    const auto physical = player.colony;
+    const auto plane = !player.underground ? CombatPlane::Surface :
+        physical == Nest::Colony::Black ? CombatPlane::BlackNest : CombatPlane::RedNest;
+    auto &cargo = nest_.carriedEgg_;
+    auto &room = colonies_[index(physical)];
+    const auto atTarget = [&](const DisplacedEgg &egg) { return egg.plane == plane && egg.at == cell; };
+    const auto displaced = std::ranges::find_if(displacedBrood_, atTarget);
+    const auto local = std::ranges::find_if(room.brood, [&](const Egg &egg) {
+        return player.underground && !egg.carrier && egg.at == cell;
+    });
+    if (cargo) {
+        const auto actor = occupant(cell, player.underground, physical);
+        const bool floor = player.underground ? cell.y > 0 && nest_.tile(cell.x, cell.y, physical) < 0x14
+            : surface_.bareFloor(cell.x, cell.y) || surface_.foodAt(cell.x, cell.y) > 0;
+        if (!floor || (actor && actor != 0xff) || local != room.brood.end() ||
+            displaced != displacedBrood_.end())
+            return Nest::StepResult::Rejected;
+        if (player.underground && physical == cargo->side) {
+            room.brood.push_back({cell, cargo->stage});
+        } else {
+            placeDisplacedEgg(cell, plane, *cargo);
+        }
+        cargo.reset();
+    } else if (nest_.nourishment().hasWholeRation() || nest_.carryingSoil_) {
+        return Nest::StepResult::Rejected;
+    } else if (displaced != displacedBrood_.end()) {
+        cargo = displaced->egg;
+        displacedBrood_.erase(displaced);
+    } else if (local != room.brood.end()) {
+        cargo = Nest::CarriedEgg{physical, local->stage};
+        room.brood.erase(local);
+    } else {
+        return Nest::StepResult::Rejected;
+    }
+    if (!player.underground && cargo) {
+        const auto remaining = std::ranges::find_if(displacedBrood_, atTarget);
+        surface_.brood_[cell.x][cell.y] = remaining == displacedBrood_.end() ? 0 :
+            remaining->egg.marker();
+    }
+    count(colonies_[0], Nest::Colony::Black);
+    count(colonies_[1], Nest::Colony::Red);
+    return Nest::StepResult::BroodHandled;
+}
+
 std::optional<int> ColonySimulation::carriedBroodStage(Nest::Colony side, GridPoint at) const {
     const auto &group = colonies_[index(side)];
     const auto nurse = std::ranges::find_if(group.ants, [&](const Worker &ant) {
@@ -75,24 +134,119 @@ unsigned ColonySimulation::loseCarriedBrood(Colony &group, CombatantId carrier) 
     return lost;
 }
 
-bool ColonySimulation::nurseryVacancy(const Colony &group, Nest::Colony side,
-                                      std::optional<CombatantId> courier) const {
+bool ColonySimulation::hasBroodCargo(const Colony &group, CombatantId carrier) const {
+    return std::ranges::find(group.brood, std::optional{carrier}, &Egg::carrier) != group.brood.end();
+}
+
+bool ColonySimulation::unloadForFlight(Colony &group, Nest::Colony side, Worker &ant) {
+    const auto egg = std::ranges::find(group.brood, std::optional{ant.id}, &Egg::carrier);
+    if (egg == group.brood.end() && !ant.carrying)
+        return false;
+
+    const bool hasEgg = egg != group.brood.end();
+    const auto room = ant.nestSide;
+    const auto plane = !ant.inside ? CombatPlane::Surface :
+        room == Nest::Colony::Black ? CombatPlane::BlackNest : CombatPlane::RedNest;
+    std::array<bool, Nest::width * Nest::height> restingBrood{};
+    if (hasEgg && ant.inside) {
+        for (const auto &resting : colonies_[index(room)].brood)
+            if (!resting.carrier)
+                restingBrood[tileIndex(resting.at)] = true;
+        for (const auto &resting : displacedBrood_)
+            if (resting.plane == plane)
+                restingBrood[tileIndex(resting.at)] = true;
+    }
+    const auto dropSite = [&](GridPoint at) {
+        if (!ant.inside) {
+            const int stock = surface_.foodAt(at.x, at.y);
+            if (hasEgg)
+                return !surface_.broodAt(at.x, at.y) && (surface_.bareFloor(at.x, at.y) || stock > 0);
+            return !surface_.sowBugOccupies({at.x, at.y}) &&
+                   (surface_.bareFloor(at.x, at.y) || (stock > 0 && stock < 4));
+        }
+        if (at.y < 2 || nest_.flooded(at.y))
+            return false;
+        const auto tile = nest_.tile(at.x, at.y, room);
+        if (!hasEgg)
+            return tile < 8 || (tile >= 0x10 && tile < 0x13);
+        return tile < 0x14 && !restingBrood[tileIndex(at)];
+    };
+    if (dropSite(ant.at)) {
+        if (hasEgg) {
+            if (ant.inside && room == side) {
+                egg->at = ant.at;
+                egg->carrier.reset();
+            } else {
+                const Nest::CarriedEgg brood{side, egg->stage};
+                placeDisplacedEgg(ant.at, plane, brood);
+                group.brood.erase(egg);
+            }
+            ++group.census.broodRelocations;
+        } else {
+            const bool stored = ant.inside ? nest_.storeFood(ant.at.x, ant.at.y, room) :
+                                            surface_.putFood(ant.at.x, ant.at.y);
+            if (!stored)
+                return true;
+            ant.carrying = false;
+            if (ant.inside && room == side) {
+                ++group.census.delivered;
+                group.census.depositDepthSum += ant.at.y;
+                group.census.deepestDeposit = std::max(group.census.deepestDeposit,
+                                                       static_cast<unsigned>(ant.at.y));
+            }
+        }
+        ant.justDroppedFlightCargo = true;
+        return true;
+    }
+
+    const int width = ant.inside ? Nest::width : SurfaceWorld::width;
+    const int height = ant.inside ? Nest::height : SurfaceWorld::height;
+    std::vector<std::uint8_t> passable(static_cast<std::size_t>(width * height));
+    std::vector<GridPoint> sites;
+    for (int y = ant.inside ? 1 : 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const GridPoint at{x, y};
+            const bool traversable = ant.inside ? !nest_.flooded(y) && nest_.tile(x, y, room) < 0x20 :
+                                                  surface_.antWalkable(x, y);
+            if (!traversable || (at != ant.at && occupant(at, ant.inside, room)))
+                continue;
+            passable[static_cast<std::size_t>(y * width + x)] = 1;
+            if (dropSite(at))
+                sites.push_back(at);
+        }
+    }
+    if (!sites.empty()) {
+        DistanceField route(width, height);
+        route.rebuild(passable, sites);
+        if (const auto step = route.step(ant.at))
+            move(ant, side, gridNeighbor(ant.at, *step), ant.inside, static_cast<int>(*step), room);
+    }
+    return true;
+}
+
+ColonySimulation::NurseryOpening ColonySimulation::nurseryVacancy(
+        const Colony &group, Nest::Colony side, std::optional<CombatantId> courier) const {
     if (!group.census.queenAlive || group.brood.empty() ||
         (side == Nest::Colony::Black && !taskWeights_[2]))
-        return false;
+        return {};
     int foragers = 0;
+    bool breeder = false;
     for (const auto &ant : group.ants) {
         if (ant.inside && ant.nestSide == side && ant.nestTask == 2 && ant.dutyTurns)
-            return false;
-        if (courier == ant.id || (ant.caste != 0x10 && ant.caste != 0x30) || ant.migrating ||
+            return {};
+        if (courier == ant.id || ant.migrating ||
             (ant.inside && ant.nestSide != side) || ant.carryingDirt || ant.dutyTurns ||
-            ant.raid != RaidPhase::Idle) continue;
+            ant.raid != RaidPhase::Idle)
+            continue;
         const auto *combat = battles_.state(ant.id);
-        if (!combat || (combat->phase != CombatPhase::Fighting && combat->phase != CombatPhase::Recovering))
-            ++foragers;
+        if (combat && (combat->phase == CombatPhase::Fighting || combat->phase == CombatPhase::Recovering))
+            continue;
+        foragers += ant.caste == 0x10 || ant.caste == 0x30;
+        breeder |= ant.inside && isBreeder(ant.caste) && !ant.carrying;
     }
-    if (foragers < 2)
-        return false;
+    const bool spareForager = foragers >= 2;
+    if (!spareForager && !breeder)
+        return {};
 
     // Clear the queen's next laying cell before handling older nearby brood.
     const auto laying = gridNeighbor(group.tail, clockwiseDirections[(group.queenDirection + 4) % 8]);
@@ -101,13 +255,13 @@ bool ColonySimulation::nurseryVacancy(const Colony &group, Nest::Colony side,
         if (egg.carrier) continue;
         if (egg.at == laying || (egg.stage > 1 &&
             (distance(egg.at, laying) <= 1 || distance(egg.at, group.tail) <= 2)))
-            return true;
+            return {true, spareForager};
         auto &cell = seen[tileIndex(egg.at)];
         if (cell && (cell == 2 || egg.stage > 1))
-            return true;
+            return {true, spareForager};
         cell = egg.stage > 1 ? 2 : 1;
     }
-    return false;
+    return {};
 }
 
 bool ColonySimulation::nurseBrood(Colony &group, Nest::Colony side, Worker &ant) {
@@ -115,7 +269,8 @@ bool ColonySimulation::nurseBrood(Colony &group, Nest::Colony side, Worker &ant)
         gridNeighbor(group.tail, clockwiseDirections[(group.queenDirection + 4) % 8]);
     auto cargo = std::ranges::find(group.brood, std::optional{ant.id}, &Egg::carrier);
     const bool carrying = cargo != group.brood.end();
-    if (!carrying && (ant.caste != static_cast<int>(Nest::Caste::Worker) || !group.census.queenAlive ||
+    if (!carrying && ((ant.caste != static_cast<int>(Nest::Caste::Worker) && !isBreeder(ant.caste)) ||
+        !group.census.queenAlive ||
         (side == Nest::Colony::Black && !automaticNursing_ && !taskWeights_[2])))
         return false;
     const auto open = [&](GridPoint at) {
@@ -129,12 +284,10 @@ bool ColonySimulation::nurseBrood(Colony &group, Nest::Colony side, Worker &ant)
     for (const auto &egg : group.brood)
         if (!egg.carrier)
             ++restingBrood[tileIndex(egg.at)];
-    const auto plane = index(side) + 1;
-    for (const auto &life : dormantDosLife_) {
-        const int stage = life.type & 0x7f;
-        if (life.plane == plane && stage >= 1 && stage <= 7)
-            ++restingBrood[tileIndex(life.at)];
-    }
+    const auto plane = side == Nest::Colony::Black ? CombatPlane::BlackNest : CombatPlane::RedNest;
+    for (const auto &egg : displacedBrood_)
+        if (egg.plane == plane)
+            ++restingBrood[tileIndex(egg.at)];
     const auto nearLaying = [&](GridPoint at) {
         return distance(at, laying) <= 1 || distance(at, group.tail) <= 2;
     };

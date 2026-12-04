@@ -61,6 +61,8 @@ The non-EMS VGA compositor applies the coverage mask to select sprite or ground 
 
 The Quick Game worker and black queen start facing direction 2. A regular ant's mapped life byte already encodes the direction. The player markers `0xff` and `0xfe` instead use current player caste and direction.
 
+The corpse layer uses the black and red pixels from ground tiles `0x98–0x9f` in the installed banks. The yellow ant uses the same shape with yellow highlights. A corpse draws above ground or the scent heat map and below living ants and brood. The DOS save format stores corpse art as floor tiles. Export keeps that art where a corresponding floor tile exists and uses the black colony art for the yellow ant. Cells with food, an entrance, or other special terrain save the terrain alone. [Corpse masks and compositing](../native/Tiles.cpp) · [DOS export](../foundation/ColonyDosSave.cpp)
+
 ## Evidence and checks
 
 The reconstruction's `database_index.c`, `database_records.c`, and `lzss.asm` establish record recall. `screen_rects.c`, `planar_raster.asm`, `planar_sprites.asm`, and `bios_bitmap.asm` establish the picture and palette paths. `edit_view.c` establishes ground and life selectors, and `planar_mode_blits.asm` establishes all 16 rows of the native life compositing formulas. The startup choices come from `dos_config.c` and the shipped window records.

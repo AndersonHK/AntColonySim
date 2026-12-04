@@ -12,7 +12,7 @@
 namespace antcolonysim {
 
 struct TileSprite {
-    enum class Bank { Surface, Nest };
+    enum class Bank { Surface, Nest, Corpse };
     enum class Inversion { None, SecondPlane, AllPlanes };
 
     std::uint8_t index;
@@ -33,17 +33,18 @@ public:
 
     void draw(std::span<std::uint32_t, pixelCount> destination, std::uint8_t groundTile) const;
     void compose(std::span<std::uint32_t, pixelCount> destination, std::uint8_t groundTile,
-                 std::optional<TileSprite> sprite) const;
+                 std::optional<TileSprite> sprite, std::optional<TileSprite> underlay = {}) const;
     [[nodiscard]] HeatIndices buildHeatIndices() const;
     void packScent(std::span<std::uint32_t, pixelCount> destination,
                    SurfaceScentField::Concentration concentration,
-                   std::optional<TileSprite> sprite) const;
+                   std::optional<TileSprite> sprite, std::optional<TileSprite> underlay = {}) const;
 
 private:
     Palette palette_;
     std::vector<std::uint8_t> terrain_;
     std::vector<std::uint8_t> surfaceLife_;
     std::vector<std::uint8_t> nestLife_;
+    std::vector<std::uint8_t> corpseLife_;
 };
 
 } // namespace antcolonysim

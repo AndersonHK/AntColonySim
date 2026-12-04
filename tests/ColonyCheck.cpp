@@ -217,12 +217,12 @@ ColonyRun runColony(std::uint16_t seed, const std::vector<std::uint8_t> &sine,
             require(board.surfaceFood == surface.foodUnits(),
                     "Surface food count differs from the live grid");
             const auto yellow = nest.yellow();
-            if (!simulation.playerDefeated()) {
-                require(board.yellowMarkers == 1 &&
-                            (yellow.underground ? nest.life(yellow.x, yellow.y, yellow.colony)
-                                                : surface.life(yellow.x, yellow.y)) == 0xff,
-                        "Autonomous actors lost or duplicated the live yellow ant");
-            }
+            const auto yellowMarker = yellow.underground ? nest.life(yellow.x, yellow.y, yellow.colony)
+                                                         : surface.life(yellow.x, yellow.y);
+            const bool alive = simulation.playerAlive();
+            requireSide(board.yellowMarkers == static_cast<int>(alive) &&
+                            (!alive || yellowMarker == 0xff),
+                        0, turn, "yellow occupancy differs from the controlled ant's life state");
             for (std::size_t side = 0; side < sides.size(); ++side) {
                 const auto &observed = board.colonies[side];
                 const auto &s = current[side];
@@ -724,31 +724,63 @@ void verifyCasteCohort(const std::vector<std::uint8_t> &sine, const std::optiona
 void verifyBreederCensus(const std::vector<std::uint8_t> &sine,
                          const std::optional<RaidPolicy> &policy) {
     SurfaceWorld world(2);
-    Nest nest(world);
+    Nest nest(world, Nest::Start{0, 0, false});
     ColonySimulation simulation(world, nest, sine, GameMode::Quick, false, policy);
+    DosSimSave save;
+    save.set("MeMode", 2);
+    save.set("SpidOn", 0);
+    save.set("Cycle", 31);
+    save.set("GameTime", 31);
+    save.set("HealthB", 100);
+    save.set("BpopT", 1);
+    save.set("ModeAuto", 1);
+    auto map = save.record("MapB");
+    for (int x = 29; x <= 38; ++x)
+        for (int y = 6; y <= 10; ++y)
+            map[static_cast<std::size_t>(x * Nest::height + y)] = 0;
+    map[38 * Nest::height + 8] = 0x13;
+    struct Life {
+        GridPoint at;
+        int type, mode;
+    };
+    // Black caste allocation is decided once for each hatching turn. The second
+    // egg needs an additional maturity cycle to see the first male in the roster.
+    constexpr std::array roster{
+        Life{{34, 8}, 0x62, 9}, Life{{33, 8}, 0x6a, 9},
+        Life{{31, 7}, 7, 8}, Life{{37, 7}, 6, 8},
+    };
+    save.set("ListIndexB", static_cast<int>(roster.size()));
+    for (std::size_t slot = 0; slot < roster.size(); ++slot) {
+        const auto &life = roster[slot];
+        save.set("BlistX", life.at.x, slot);
+        save.set("BlistY", life.at.y, slot);
+        save.set("BlistT", life.type, slot);
+        save.set("BlistM", life.mode, slot);
+    }
+    nest.readDos(save);
+    simulation.readDos(save);
     simulation.setAllocation(true, {0, 0, 100});
 
-    for (unsigned turn = 0; turn < 1200; ++turn) {
+    const auto &census = simulation.census(Side::Black);
+    require(census.queenAlive && census.food == 4 && census.eggs == 2 && !census.breeders,
+            "The loaded breeder census fixture did not restore its stock and brood");
+    simulation.step();
+    require(census.hatched == 1 && census.maleBreeders == 1 && !census.newQueens,
+            "The first breeder hatch did not add one male to the census");
+    for (int turn = 0; turn < 32; ++turn)
         simulation.step();
-        world.advanceSowBugs();
-        const auto &census = simulation.census(Side::Black);
-        if (census.hatched < 2)
-            continue;
 
-        std::array<int, 2> markers{};
-        for (int y = 1; y < Nest::height; ++y) {
-            for (int x = 0; x < Nest::width; ++x) {
-                const auto caste = nest.life(x, y, Side::Black) & 0xf0;
-                markers[0] += caste == 0x20;
-                markers[1] += caste == 0x40;
-            }
+    std::array<int, 2> markers{};
+    for (int y = 1; y < Nest::height; ++y) {
+        for (int x = 0; x < Nest::width; ++x) {
+            const auto caste = nest.life(x, y, Side::Black) & 0xf0;
+            markers[0] += caste == 0x20;
+            markers[1] += caste == 0x40;
         }
-        require(census.maleBreeders == 1 && census.newQueens == 1 && census.breeders == 2 &&
-                    markers == std::array{census.maleBreeders, census.newQueens},
-                "Breeder-only allocation failed to hatch and count both sexes");
-        return;
     }
-    throw std::runtime_error("The breeder census fixture did not produce two adults");
+    require(census.hatched == 2 && census.maleBreeders == 1 && census.newQueens == 1 &&
+                census.breeders == 2 && markers == std::array{census.maleBreeders, census.newQueens},
+            "Breeder-only allocation failed to hatch and count both sexes");
 }
 
 } // namespace

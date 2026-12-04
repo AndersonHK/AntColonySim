@@ -1,4 +1,21 @@
-AntColonySim 0.1.7 — Windows x64 playtest
+AntColonySim 0.1.8 — Windows x64 playtest
+
+Both resident queens can turn around in a narrow passage and walk over
+brood to reach a laying position. Moving and laying take separate turns.
+The yellow worker can move eggs and offer a carried ration to its queen.
+Idle breeders can carry brood and food. A breeder called to mate first
+finds room to put down its load.
+
+Nest exits follow the left-to-right order of their underground openings.
+It takes two strikes to dig a dirt tile and a third action to enter it.
+M toggles the mini map. The Tools popup omits the two commands that
+already have buttons on the Edit sidebar.
+
+Soldiers can engage either end of an enemy queen. A fighting pair
+occupies one tile. Combat and starvation leave corpses. Wandering
+spiders can choose all eight starting directions on open ground.
+
+Features introduced in 0.1.7
 
 Resident queens move to reach food or open a legal egg-laying site.
 Each successful step spends 1/4 of a reserve point and takes its own

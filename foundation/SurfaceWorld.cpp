@@ -123,8 +123,8 @@ bool SurfaceWorld::isEntrance(int x, int y) const noexcept {
     const auto tile = ground_[x][y];
     if (!house_)
         return tile == 0x50;
-    const auto side = x >= width / 2 ? 1u : 0u;
-    return (tile >= 0x80 && tile <= 0x8f) || (tile == 0x59 && x != 0 && entrances_[side][y] == x);
+    return (tile >= 0x80 && tile <= 0x8f) ||
+           (tile == 0x59 && x != 0 && (entrances_[0][y] == x || entrances_[1][y] == x));
 }
 
 int SurfaceWorld::foodUnitsForTile(std::uint8_t tile) const noexcept {
@@ -157,15 +157,6 @@ void SurfaceWorld::restoreDosGround(int x, int y, std::uint8_t ground) {
     foodUnits_ += foodUnitsForTile(tile);
     ++terrainRevision_;
 }
-void SurfaceWorld::leaveRemains(int x,int y,bool red) {
-    auto& t=ground_.at(x).at(y);
-    if (house_) {
-        if (t < 4)
-            t = static_cast<std::uint8_t>(8 + t * 4 + (red ? 2 : 0) + draw(2));
-    } else if (t < 0x18)
-        t = static_cast<std::uint8_t>((red ? 0x14 : 0x10) + draw(4));
-}
-
 void SurfaceWorld::advanceSowBugs() {
     if (house_)
         return;
@@ -309,31 +300,97 @@ bool SurfaceWorld::editFood(int x, int y, bool erase) {
 }
 
 bool SurfaceWorld::placeEntrance(bool red, int nestX) {
-    if (nestX < 0 || nestX >= height)
+    return placeMappedEntrance(red, nestX, false);
+}
+
+bool SurfaceWorld::placeMappedEntrance(bool red, int column, bool allowCrowded) {
+    if (column < 0 || column >= height)
         throw std::out_of_range("Nest entrance column");
-    if (nestX == 0 || nestX == height - 1)
+    if (column == 0 || column == height - 1)
         return false;
-    if (entranceX(red, nestX))
+    const auto &links = entrances_[red ? 1 : 0];
+    if (links[column])
         return true;
-    const int y = nestX;
-    const int start = draw(31);
-    for (int attempt = 0; attempt < 34; ++attempt) {
-        const int offset = (start + attempt) % 32;
-        const int x = red ? 126 - offset : offset + 2;
-        if (house_) {
-            if (!houseHoleTile(ground_[x][y]))
-                continue;
+
+    // Keep the shared random stream aligned with the original entrance attempt.
+    draw(31);
+    const int areaStart = red ? width / 2 : 0;
+    const int areaEnd = areaStart + width / 2 - 1;
+    const int first = std::max(1, areaStart);
+    const int last = std::min(width - 2, areaEnd);
+    Position left{areaStart, 0};
+    Position right{areaEnd, height - 1};
+    int largestLeftX = first - 1;
+    int smallestRightX = last + 1;
+    for (int other = 1; other < height - 1; ++other) {
+        const int x = links[other];
+        if (x < first || x > last)
+            continue;
+        if (other < column) {
+            left = {x, other};
+            largestLeftX = std::max(largestLeftX, x);
         } else {
-            if (!clear({x, y}))
-                continue;
-            bool room = true;
-            for (int d = 0; d < 8; ++d)
-                room &= clear({x + dx[d], y + dy[d]});
-            if (!room)
-                continue;
+            if (right.y == height - 1)
+                right = {x, other};
+            smallestRightX = std::min(smallestRightX, x);
         }
-        stampEntrance(red, x, y);
-        return true;
+    }
+    // Imported maps can contain intersecting links from random placement.
+    // Keep those mouths and use the adjacent links where they define a range.
+    if (largestLeftX >= smallestRightX) {
+        largestLeftX = left.y == 0 ? first - 1 : left.x;
+        smallestRightX = right.y == height - 1 ? last + 1 : right.x;
+        if (largestLeftX >= smallestRightX) {
+            largestLeftX = first - 1;
+            smallestRightX = last + 1;
+        }
+    }
+    if (largestLeftX + 1 == smallestRightX)
+        return false;
+
+    int target = areaStart + column;
+    if (left.x <= right.x) {
+        const int span = right.y - left.y;
+        target = left.x + ((column - left.y) * (right.x - left.x) + span / 2) / span;
+    }
+    const int low = largestLeftX + 1;
+    const int high = smallestRightX - 1;
+    target = std::clamp(target, low, high);
+    const auto available = [&](int x, int y) {
+        const auto tile = ground_[x][y];
+        return life_[x][y] == 0 && antWalkable(x, y) && !isEntrance(x, y) &&
+               (house_ || tile < 0x30 || tile > 0x3e) && !sowBugOccupies({x, y});
+    };
+    const auto fits = [&](int x) {
+        if (house_) {
+            const auto hole = houseHoleTile(ground_[x][column]);
+            if (!allowCrowded)
+                return hole != 0;
+            if (!hole && !bareFloor(x, column))
+                return false;
+        } else if (!allowCrowded) {
+            if (!clear({x, column}))
+                return false;
+            for (std::size_t i = 0; i < dx.size(); ++i)
+                if (!clear({x + dx[i], column + dy[i]}))
+                    return false;
+            return true;
+        }
+
+        if (!available(x, column) || foodAt(x, column))
+            return false;
+        for (std::size_t i = 0; i < dx.size(); ++i)
+            if (available(x + dx[i], column + dy[i]))
+                return true;
+        return false;
+    };
+    for (int distance = 0; distance <= std::max(target - low, high - target); ++distance) {
+        for (const int x : {target - distance, target + distance}) {
+            if (x < low || x > high || !fits(x))
+                continue;
+            stampEntrance(red, x, column);
+            return true;
+        }
     }
     return false;
 }
@@ -358,34 +415,7 @@ void SurfaceWorld::stampEntrance(bool red, int x, int y) {
 }
 
 bool SurfaceWorld::placeStartingEntrance(bool red, int nestX) {
-    if (placeEntrance(red, nestX)) return true;
-    if (nestX <= 0 || nestX >= height - 1) return false;
-
-    // Keep the nest connected when no cell in the primary search can take an entrance.
-    const int direction = red ? -1 : 1;
-    const auto available = [&](int x, int y) {
-        const auto tile = ground_[x][y];
-        return life_[x][y] == 0 && walkable(x, y) && !isEntrance(x, y) &&
-               (house_ || tile < 0x30 || tile > 0x3e) && !sowBugOccupies({x, y});
-    };
-    for (const bool preferredLanding : {true, false}) {
-        const int candidateCount = preferredLanding ? 32 : width / 2 - 2;
-        for (int offset = 0; offset < candidateCount; ++offset) {
-            const int x = red ? 126 - offset : 2 + offset;
-            if (!available(x, nestX) || foodAt(x, nestX) ||
-                (house_ && !bareFloor(x, nestX) && !houseHoleTile(ground_[x][nestX])))
-                continue;
-            bool landing = available(x + direction, nestX);
-            if (!preferredLanding && !landing)
-                for (std::size_t d = 0; d < dx.size(); ++d)
-                    landing |= available(x + dx[d], nestX + dy[d]);
-            if (!landing)
-                continue;
-            stampEntrance(red, x, nestX);
-            return true;
-        }
-    }
-    return false;
+    return placeMappedEntrance(red, nestX, true);
 }
 
 int SurfaceWorld::entranceX(bool red, int nestX) const {

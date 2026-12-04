@@ -59,16 +59,12 @@ void ColonySimulation::recordHazardDeath(CombatantId id, CombatPosition at) {
 }
 
 bool ColonySimulation::defeatByHazard(HazardCause cause) {
-    if (!nest_.playerActive() || defeatedPlayer_)
+    if (!playerAlive())
         return false;
     const auto ant = nest_.yellow();
     const auto at = position({ant.x, ant.y}, ant.underground, ant.colony);
-    nest_.clearPlayerMarker();
-    nest_.stop();
-    nest_.nourishment() = Nourishment{0};
-    interaction_.reset();
-    clearCaterpillarTarget();
-    defeatedPlayer_ = true;
+    defeatPlayer();
+    releaseFight(playerId_);
     ++colonies_[index(Side::Black)].census.casualties;
     ++encounters_.hazardPlayerDeaths;
     encounters_.lastPlayerHazard = cause;
@@ -89,10 +85,10 @@ HazardOutcome ColonySimulation::setFloodDepth(int leastFloodedRow) {
         const auto adults = std::erase_if(group.ants, [&](const Worker &ant) {
             if (!ant.inside || !nest_.flooded(ant.at.y))
                 return false;
-            mark(ant.at, true, ant.nestSide, 0);
             recordHazardDeath(ant.id, position(ant.at, true, ant.nestSide));
-            result.brood += loseCarriedBrood(group, ant.id);
-            loseRaidCargo(ant);
+            const auto broodLost = group.census.broodLost;
+            clearWorker(group, ant);
+            result.brood += group.census.broodLost - broodLost;
             return true;
         });
         group.census.casualties += static_cast<unsigned>(adults);
@@ -103,6 +99,7 @@ HazardOutcome ColonySimulation::setFloodDepth(int leastFloodedRow) {
             mark(group.tail, true, side, 0);
             group.census.queenAlive = false;
             setQueenReserve(group, 0);
+            releaseFight(2 + index(side));
             ++group.census.casualties;
             ++result.adults;
             recordHazardDeath(2 + index(side), position(group.head, true, side));
@@ -119,9 +116,6 @@ HazardOutcome ColonySimulation::setFloodDepth(int leastFloodedRow) {
     const auto ant = nest_.yellow();
     if (ant.underground && nest_.flooded(ant.y))
         result.player = defeatByHazard(HazardCause::Flood);
-    std::erase_if(fightCells_, [&](CombatPosition at) {
-        return at.plane != CombatPlane::Surface && nest_.flooded(at.y);
-    });
     rebuildSurfaceRoutes();
     for (const auto side : sides)
         rebuildNestRoutes(colonies_[index(side)], side);
@@ -137,10 +131,10 @@ HazardOutcome ColonySimulation::strikeSurface(HazardArea area, HazardCause cause
         const auto adults = std::erase_if(group.ants, [&](const Worker &ant) {
             if (ant.inside || !contains(area, ant.at))
                 return false;
-            mark(ant.at, false, ant.nestSide, 0);
             recordHazardDeath(ant.id, position(ant.at, false, side));
-            result.brood += loseCarriedBrood(group, ant.id);
-            loseRaidCargo(ant);
+            const auto broodLost = group.census.broodLost;
+            clearWorker(group, ant);
+            result.brood += group.census.broodLost - broodLost;
             return true;
         });
         if (adults) {
@@ -152,9 +146,6 @@ HazardOutcome ColonySimulation::strikeSurface(HazardArea area, HazardCause cause
     const auto ant = nest_.yellow();
     if (!ant.underground && contains(area, {ant.x, ant.y}))
         result.player = defeatByHazard(cause);
-    std::erase_if(fightCells_, [&](CombatPosition at) {
-        return at.plane == CombatPlane::Surface && contains(area, {at.x, at.y});
-    });
     return result;
 }
 

@@ -39,6 +39,8 @@ struct Combatant {
     bool raider{};
     int powerClass{};
     std::optional<int> initialHealth;
+    bool soldier{};
+    std::optional<CombatPosition> queenTail{};
 };
 
 struct CombatState {
@@ -47,6 +49,7 @@ struct CombatState {
     CombatPhase phase{};
     std::optional<CombatantId> opponent;
     std::optional<CombatPosition> destination;
+    std::optional<CombatPosition> fightAt;
 
     bool operator==(const CombatState &) const = default;
 };
@@ -117,7 +120,7 @@ class AntCombat {
     int cellShift_{};
 
     static Entry *find(std::vector<Entry> &entries, CombatantId id) noexcept;
-    static bool inContact(const Entry &first, const Entry &second) noexcept;
+    static std::optional<CombatPosition> contact(const Entry &first, const Entry &second) noexcept;
     void indexPositions();
     [[nodiscard]] Entry *nearest(const Entry &seeker, int range, bool contactOnly) const;
     void advanceFights(GameRandom &random);

@@ -15,6 +15,10 @@
 
 namespace antcolonysim {
 class DosSimSave;
+enum class AntCorpse : std::uint8_t { None, Black, Red, Yellow };
+[[nodiscard]] constexpr int corpsePoseAt(GridPoint at) noexcept {
+    return (at.x + at.y) & 3;
+}
 enum class HazardCause { Flood, Foot, Mower };
 struct HazardArea {
     int x{}, y{}, width{}, height{};
@@ -47,6 +51,7 @@ class ColonySimulation {
     ColonySimulation(const ColonySimulation &) = delete;
     ColonySimulation &operator=(const ColonySimulation &) = delete;
     void step();
+    Nest::StepResult stepPlayer();
     void readDos(const DosSimSave &save);
     void writeDos(DosSimSave &save) const;
     void rebuildDosRoutes();
@@ -104,7 +109,7 @@ class ColonySimulation {
     const Encounter &encounters() const {
         return encounters_;
     }
-    std::optional<GridPoint> nearestAnt(bool enemy) const;
+    std::optional<GridPoint> nearestAnt(bool enemy, bool offer = false) const;
     bool chooseAnt(int x, int y, bool inside, Nest::Colony plane, bool offer);
     void cancelInteraction() {
         interaction_.reset();
@@ -127,6 +132,9 @@ class ColonySimulation {
     void playerMoved() {
         nest_.nourishment().successfulStep();
     }
+    [[nodiscard]] bool playerAlive() const noexcept {
+        return nest_.playerActive() && !defeatedPlayer_;
+    }
     bool playerDefeated() const {
         return !colonies_[0].census.queenAlive && defeatedPlayer_;
     }
@@ -138,6 +146,7 @@ class ColonySimulation {
     }
     [[nodiscard]] std::optional<int> carriedBroodStage(Nest::Colony side, GridPoint at) const;
     [[nodiscard]] unsigned groundBroodAt(Nest::Colony side, GridPoint at) const;
+    [[nodiscard]] std::optional<AntCorpse> corpseAt(CombatPosition at) const noexcept;
     void synchronizeNestFood(Nest::Colony side, bool playerAte = false) {
         auto &census = colonies_[index(side)].census;
         census.food = nest_.foodUnits(side);
@@ -174,6 +183,11 @@ class ColonySimulation {
 
   private:
     enum class RaidPhase { Idle, Advancing, Returning, Delivering };
+    enum class DigTask { Grow, Yield, Escape };
+    struct WorkerDig {
+        GridDirection direction;
+        DigTask task;
+    };
     static constexpr SurfaceScentField::Concentration trailStartingCharge = 400;
     static constexpr SurfaceScentField::Concentration trailStepLoss = 2;
     struct Worker {
@@ -188,15 +202,29 @@ class ColonySimulation {
         RaidPhase raid = RaidPhase::Idle;
         unsigned raidWindow{};
         bool migrating{};
+        bool justDroppedFlightCargo{};
         Nourishment body{};
         unsigned emptyHealthTurns{};
         std::optional<int> exitBypassDepth;
+        std::optional<WorkerDig> digging{};
     };
     struct Egg {
         GridPoint at;
         int stage;
         std::optional<CombatantId> carrier{};
     };
+    struct NurseryOpening {
+        bool vacant{};
+        bool spareForager{};
+    };
+    static constexpr bool isBreeder(int caste) noexcept {
+        return caste == static_cast<int>(Nest::Caste::Male) ||
+               caste == static_cast<int>(Nest::Caste::NewQueen);
+    }
+    static constexpr int adultBodyType(const Worker &ant) noexcept {
+        // The DOS food offset on a breeder would select another caste's soil carrier.
+        return ant.caste + (ant.carrying && !isBreeder(ant.caste) ? 8 : 0);
+    }
     static constexpr int queenUnit = static_cast<int>(Nourishment::unitsPerPoint);
     static constexpr int queenMaximum = static_cast<int>(Nourishment::maximumHealth) * queenUnit;
     struct Colony {
@@ -216,6 +244,8 @@ class ColonySimulation {
     };
     SurfaceWorld &surface_;
     Nest &nest_;
+    std::array<AntCorpse, SurfaceWorld::width * SurfaceWorld::height> surfaceCorpses_{};
+    std::array<std::array<AntCorpse, Nest::width * Nest::height>, 2> nestCorpses_{};
     std::vector<std::uint8_t> sine_;
     std::array<Colony, 2> colonies_;
     std::vector<std::uint8_t> passable_;
@@ -232,10 +262,12 @@ class ColonySimulation {
     AntCombat battles_;
     std::vector<Combatant> observers_;
     std::vector<std::uint16_t> sharingDonors_;
+    enum class QueenSegment { Head, Abdomen };
     struct Interaction {
         CombatantId id;
         bool offer;
         std::optional<CombatPosition> lastDestination;
+        std::optional<QueenSegment> queenSegment;
     };
     std::optional<Interaction> interaction_;
     struct DormantDosLife {
@@ -245,6 +277,15 @@ class ColonySimulation {
     };
     // Legacy life with no active native model keeps its DOS record and visual occupancy.
     std::vector<DormantDosLife> dormantDosLife_;
+    // Brood carried out of its home nest stays at its current stage until returned.
+    struct DisplacedEgg {
+        GridPoint at;
+        CombatPlane plane;
+        Nest::CarriedEgg egg;
+        int mode = -1, status = 0; // Preserve imported life-record attributes.
+    };
+    std::vector<DisplacedEgg> displacedBrood_;
+    void placeDisplacedEgg(GridPoint at, CombatPlane plane, Nest::CarriedEgg egg);
     Encounter encounters_;
     unsigned emptyHealthTurns_{};
     bool defeatedPlayer_{};
@@ -261,21 +302,26 @@ class ColonySimulation {
     void strengthenRedOpening();
     void rebuildSurfaceRoutes();
     void rebuildNestRoutes(Colony &group, Nest::Colony c);
-    void work(Colony &group, Nest::Colony c, Worker &ant, bool &vacantNursery);
-    [[nodiscard]] bool nurseryVacancy(const Colony &group, Nest::Colony side,
-                                      std::optional<CombatantId> courier) const;
+    void work(Colony &group, Nest::Colony side, Worker &ant, NurseryOpening &nursery);
+    [[nodiscard]] NurseryOpening nurseryVacancy(const Colony &group, Nest::Colony side,
+                                                std::optional<CombatantId> courier) const;
     bool nurseBrood(Colony &group, Nest::Colony side, Worker &ant);
+    [[nodiscard]] bool hasBroodCargo(const Colony &group, CombatantId carrier) const;
+    bool unloadForFlight(Colony &group, Nest::Colony side, Worker &ant);
     unsigned loseCarriedBrood(Colony &group, CombatantId carrier);
     void clearWorker(Colony &group, const Worker &ant);
     void removeStarvedWorkers(Colony &group, Nest::Colony side);
+    void leaveCorpse(CombatPosition at, AntCorpse corpse) noexcept;
+    void defeatPlayer() noexcept;
     void reproduce(Colony &group, Nest::Colony c);
     void matureBrood(Colony &group, Nest::Colony side);
     [[nodiscard]] std::optional<GridPoint> hatchSite(GridPoint layingSite, Nest::Colony side) const;
     [[nodiscard]] std::optional<CombatantId> advanceQueenCare(Colony &group, Nest::Colony side);
     [[nodiscard]] bool provisionQueen(Colony &group, Nest::Colony side, Worker &ant);
     [[nodiscard]] bool eatQueenLocalFood(Colony &group, Nest::Colony side);
+    [[nodiscard]] bool offerQueenRation(Colony &group, Nest::Colony side);
     [[nodiscard]] bool seekQueenFood(Colony &group, Nest::Colony side);
-    [[nodiscard]] bool queenCanStep(const Colony &group, Nest::Colony side, GridDirection heading) const;
+    [[nodiscard]] bool queenCanEnter(const Colony &group, Nest::Colony side, GridPoint cell) const;
     void stepQueen(Colony &group, Nest::Colony side, GridDirection heading);
     static void recordQueenMeal(Colony &group) noexcept;
     static void setQueenReserve(Colony &group, int reserve) noexcept;
@@ -286,7 +332,15 @@ class ColonySimulation {
     void move(Worker &ant, Nest::Colony c, GridPoint to, bool inside, int direction,
               std::optional<Nest::Colony> destinationNest = {});
     static AntCombatRules fightRules();
-    std::vector<CombatPosition> fightCells_;
+    struct Fight {
+        CombatPosition at;
+        CombatantId host{}, guest{};
+        CombatPosition guestOrigin;
+    };
+    std::vector<Fight> fights_;
+    [[nodiscard]] bool queenCombatLocked(Nest::Colony side) const;
+    void joinFight(Combatant &first, Combatant &second, CombatPosition at);
+    void releaseFight(CombatantId removed);
     struct SpiderOrganism final : Organism {
         explicit SpiderOrganism(ColonySimulation &owner) : patch(owner) {}
         void step(PatchTurn &) override;
@@ -345,11 +399,12 @@ class ColonySimulation {
     void surfaceForage(Colony &, Nest::Colony, Worker &,
                        std::optional<Nest::Colony> entranceSide = {});
     void growNest(Colony &, Nest::Colony, Worker &);
+    bool digWorkerStep(Colony &, Nest::Colony, Worker &, GridDirection, DigTask);
+    bool continueWorkerDig(Colony &, Nest::Colony, Worker &);
     void assignWorkerJob(Nest::Colony side, Worker &ant, bool foodDeposit = false);
     bool expireWorkerJob(Nest::Colony side, Worker &ant);
     [[nodiscard]] bool hasGroundBrood(Nest::Colony side, GridPoint at) const;
-    [[nodiscard]] bool canLayAt(Nest::Colony side, GridPoint at,
-                               std::optional<GridPoint> vacated = {}) const;
+    [[nodiscard]] bool canLayAt(Nest::Colony side, GridPoint at, const Colony *movingQueen = nullptr) const;
     bool moveQueenForLaying(Colony &, Nest::Colony);
     void approachActors();
     [[nodiscard]] bool linkedRaidEntrance(GridPoint at, Nest::Colony target) const;
@@ -358,6 +413,7 @@ class ColonySimulation {
     void advanceRaider(Worker &, Nest::Colony);
     void loseRaidCargo(const Worker &ant);
     bool exchange(Worker &, bool offer);
+    [[nodiscard]] bool canTargetQueen(Nest::Colony side) const;
     void shareWithHungryNestmates(Colony &, Nest::Colony);
     void newWorker(Colony &, Nest::Colony, GridPoint, int caste, int direction, bool inside);
     Worker *findWorker(CombatantId id, Nest::Colony &owner);

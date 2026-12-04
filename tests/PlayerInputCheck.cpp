@@ -8,7 +8,9 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
 #include <stdexcept>
+#include <string>
 
 namespace {
 using namespace antcolonysim;
@@ -20,13 +22,22 @@ void require(bool condition, const char *message) {
         throw std::runtime_error(message);
 }
 
+std::unique_ptr<QuickGame> loadPlayerTestGame(const Resources &resources, std::uint16_t seed) {
+    // Isolate player input from live encounters while preserving generated terrain and shafts.
+    auto save = QuickGame(resources, seed).toDos();
+    for (const auto record : {"ListIndexA", "ListIndexB", "ListIndexR", "SpidOn", "LionIndex"})
+        save.set(record, 0);
+    return QuickGame::fromDos(resources, save);
+}
+
 struct PlayerSession {
-    QuickGame game;
+    std::unique_ptr<QuickGame> session;
+    QuickGame &game;
     GameDesktop desktop;
     std::uint64_t successfulSteps{};
 
     PlayerSession(const Resources &resources, std::uint16_t seed)
-        : game(resources, seed), desktop(resources, 30) {
+        : session(loadPlayerTestGame(resources, seed)), game(*session), desktop(resources, 30) {
         desktop.begin(game);
     }
 
@@ -92,8 +103,13 @@ struct PlayerSession {
             click(hole, false, side);
             landed = reaches(landing, true, side);
         }
-        require(landed && game.underground() && game.viewedColony() == side,
-                "Desktop entrance click did not land in the selected colony plane");
+        if (!landed || !game.underground() || game.viewedColony() != side) {
+            const auto ant = game.yellow();
+            throw std::runtime_error("Desktop entrance click via (" + std::to_string(hole.x) + "," +
+                                     std::to_string(hole.y) + ") ended at (" + std::to_string(ant.x) +
+                                     "," + std::to_string(ant.y) + ") " +
+                                     (ant.underground ? "in the nest" : "on the surface"));
+        }
     }
 
     void waitForFoodHandling(unsigned limit) {
@@ -216,7 +232,6 @@ void checkNestMealAccounting(const Resources &resources, Side side) {
 }
 
 void checkTerrainAndPlanes(const Resources &resources) {
-    // Both portals can be exercised without a player death interrupting the crossing.
     PlayerSession player(resources, 1);
     auto &game = player.game;
     constexpr GridPoint edge{31, 8}, packed{31, 17}, grass{20, 0};
@@ -301,6 +316,61 @@ void clickGesture(GameDesktop &desktop, QuickGame &game, GridPoint point, Deskto
     desktop.up(game, point.x, point.y);
     desktop.cancelPointer(); // Win32 releases capture on each physical button up.
     require(game.actionCount() == actions + 1, "A local click issued the wrong number of orders");
+}
+
+void checkDigCadence(const Resources &resources) {
+    auto save = distantFixture(resources, true, false);
+    save.set("MapPlane", 2);
+    save.set("MapMode", 2);
+    auto game = QuickGame::fromDos(resources, save);
+    GameDesktop desktop(resources, 30);
+    desktop.begin(*game);
+    constexpr GridPoint start{32, 1}, dirt{32, 2}, grass{31, 0};
+    game->centerAt(start.x, start.y);
+    const auto at = [&] { return GridPoint{game->yellow().x, game->yellow().y}; };
+    const auto click = [&](GridPoint target) {
+        clickGesture(desktop, *game, localPoint(desktop, *game, target), DesktopClick::Primary);
+    };
+    click(dirt);
+    require(game->update(125ms) == Nest::StepResult::Digging && at() == start &&
+                game->groundAt(dirt.x, dirt.y) >= 0x20,
+            "The first player strike opened the tile or moved the ant");
+    click(dirt);
+    require(game->update(125ms) == Nest::StepResult::Dug && at() == start &&
+                game->groundAt(dirt.x, dirt.y) < 0x20,
+            "The second player strike did not open the tile in place after a fresh click");
+    game->update(125ms);
+    require(at() == dirt,
+            "The player did not enter the open tile on the third action");
+
+    constexpr GridPoint landing{grass.x, 1};
+    auto terrain = save.record("MapB");
+    terrain[dirt.x * Nest::height + dirt.y] = 0;
+    terrain[grass.x * Nest::height + grass.y] = 0x1c;
+    save.set("MeLocY", dirt.y);
+    game = QuickGame::fromDos(resources, save);
+    desktop.begin(*game);
+    game->centerAt(dirt.x, dirt.y);
+    click(grass);
+    require(game->update(125ms) == Nest::StepResult::Digging && at() == dirt &&
+                game->groundAt(grass.x, grass.y) == 0x1c,
+            "A strike at the landing changed the targeted grass roof");
+    require(game->update(125ms) == Nest::StepResult::Dug && at() == dirt &&
+                game->groundAt(landing.x, landing.y) < 0x20 &&
+                game->groundAt(grass.x, grass.y) == 0x1c,
+            "Digging the landing opened a grass roof ordered separately");
+    game->update(125ms);
+    require(at() == landing, "The player did not move into the excavated landing");
+    require(game->update(125ms) == Nest::StepResult::Digging && at() == landing &&
+                game->groundAt(grass.x, grass.y) == 0x1c,
+            "The first grass strike opened the entrance or moved the player");
+    require(game->update(125ms) == Nest::StepResult::Dug && at() == landing &&
+                game->groundAt(grass.x, grass.y) == 0x18 && game->yellow().underground,
+            "The second grass strike did not create an entrance in place");
+    click(grass);
+    game->update(125ms);
+    require(!game->yellow().underground,
+            "The player could not cross the mouth after digging through the grass");
 }
 
 void checkTransientOccupant(const Resources &resources) {
@@ -500,6 +570,7 @@ void checkPlayerInputs(const antcolonysim::Resources &resources) {
     checkNestMealAccounting(resources, Side::Red);
     checkHungrySurfaceFood(resources);
     checkTerrainAndPlanes(resources);
+    checkDigCadence(resources);
     checkTransientOccupant(resources);
     checkTrackingLead(resources);
     checkTrackedDoubleAfterScroll(resources);

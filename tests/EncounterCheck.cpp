@@ -2,6 +2,7 @@
 #include "EditionProfile.h"
 #include "GameDesktop.h"
 #include "IndexedFrameOracle.h"
+#include "LocalWorldScene.h"
 #include "QuickGame.h"
 #include "Resources.h"
 
@@ -33,51 +34,161 @@ unsigned totalWins(const QuickGame &game) {
     return simulation.census(Side::Black).fightsWon + simulation.census(Side::Red).fightsWon;
 }
 
-bool fightingOccupants(QuickGame &game) {
-    unsigned visiblyFighting = 0;
-    for (const auto plane : {CombatPlane::Surface, CombatPlane::BlackNest, CombatPlane::RedNest}) {
-        show(game, plane);
-        const bool below = plane != CombatPlane::Surface;
-        const int columns = below ? Nest::width : SurfaceWorld::width;
-        for (int y = 0; y < Nest::height; ++y) {
-            for (int x = 0; x < columns; ++x) {
-                if (game.lifeAt(x, y) &&
-                    game.simulation().fightingAt(x, y, below, game.viewedColony()))
-                    ++visiblyFighting;
-            }
-        }
+void putCombatant(DosSimSave &save, Side plane, std::size_t slot, GridPoint at, int type, int mode) {
+    const std::string list = plane == Side::Black ? "Blist" : "Rlist";
+    save.set(list + "X", at.x, slot);
+    save.set(list + "Y", at.y, slot);
+    save.set(list + "T", type, slot);
+    save.set(list + "M", mode, slot);
+    save.set(list + "S", 0, slot);
+}
+
+DosSimSave combatFixture(const Resources &resources, std::uint16_t seed = 1) {
+    QuickGame initial(resources, seed);
+    auto save = initial.toDos();
+    save.set("MeMode", 2);
+    save.set("MeMoveMe", 0);
+    save.set("ListIndexA", 0);
+    for (const auto side : {Side::Black, Side::Red}) {
+        const bool red = side == Side::Red;
+        auto terrain = save.record(red ? "MapR" : "MapB");
+        for (int x = 24; x <= 46; ++x)
+            for (int y = 5; y <= 15; ++y)
+                terrain[static_cast<std::size_t>(x * Nest::height + y)] = 0;
+        save.set(red ? "ListIndexR" : "ListIndexB", 2);
+        save.set(red ? "HealthR" : "HealthB", 100);
+        putCombatant(save, side, 0, {42, 10}, red ? 0xe2 : 0x62, 9);
+        putCombatant(save, side, 1, {41, 10}, red ? 0xea : 0x6a, 9);
     }
-    return visiblyFighting >= 2;
+    return save;
+}
+
+void requireFightTile(QuickGame &game, CombatPosition tile, GridPoint origin) {
+    show(game, tile.plane);
+    const auto side = game.viewedColony();
+    const auto &colony = game.simulation();
+    require(game.lifeAt(tile.x, tile.y) && colony.fightingAt(tile.x, tile.y, true, side) &&
+                !game.lifeAt(origin.x, origin.y) && !colony.fightingAt(origin.x, origin.y, true, side),
+            "Fighters did not occupy only their shared fight tile");
+    std::array<LocalWorldCell, 9> cells{};
+    LocalWorldScene scene{{tile.x - 1, tile.y - 1}, 3, 3, cells, {}};
+    describeLocalWorld(game, scene, -1, -1, nullptr, false);
+    require(cells[4].sprite && cells[4].sprite->index >= 0x70 && cells[4].sprite->index < 0x77 &&
+                std::ranges::count_if(cells, [](const LocalWorldCell &cell) {
+                    return cell.sprite && cell.sprite->index >= 0x70 && cell.sprite->index < 0x77;
+                }) == 1,
+            "A shared fight did not render one animation at its occupied tile");
 }
 
 void verifyFight(const Resources &resources) {
-    QuickGame game(resources, 1);
-    unsigned fightTurn = 0;
-    unsigned defeatTurn = 0;
-    for (unsigned turn = 1; turn <= 2'400; ++turn) {
-        const auto before = game.simulation().encounters();
-        const auto winsBefore = totalWins(game);
-        (void)game.update(125ms);
-        const auto &after = game.simulation().encounters();
-        if (!fightTurn && after.fights > before.fights && fightingOccupants(game))
-            fightTurn = turn;
-        if (!defeatTurn && after.deaths > before.deaths &&
-            after.mobileAntStarvations == before.mobileAntStarvations && after.lastVictimId >= 4) {
-            const auto victim = after.lastVictim;
-            show(game, victim.plane);
-            if (game.lifeAt(victim.x, victim.y) == 0) {
-                require(totalWins(game) > winsBefore,
-                        "A combat death was not credited to the opposing colony");
-                defeatTurn = turn;
-            }
+    auto save = combatFixture(resources);
+    constexpr CombatPosition tile{31, 9, CombatPlane::BlackNest};
+    constexpr GridPoint origin{32, 9};
+    save.set("ListIndexB", 4);
+    putCombatant(save, Side::Black, 2, origin, 0xb6, 7);
+    putCombatant(save, Side::Black, 3, {tile.x, tile.y}, 0x12, 0);
+    auto game = QuickGame::fromDos(resources, save);
+    const auto &simulation = game->simulation();
+    const auto castes = [&] {
+        const auto &black = simulation.census(Side::Black);
+        const auto &red = simulation.census(Side::Red);
+        return std::array{black.workers, black.soldiers, red.workers, red.soldiers};
+    };
+    require(castes() == std::array{1, 0, 0, 1}, "The combat fixture has the wrong starting castes");
+    const auto winsBefore = totalWins(*game);
+    (void)game->update(125ms);
+    require(simulation.encounters().fights == 1, "Adjacent enemies did not start one fight");
+    requireFightTile(*game, tile, origin);
+    require(castes() == std::array{1, 0, 0, 1},
+            "Sharing one fight tile changed the roster count or caste of a live fighter");
+
+    auto restored = QuickGame::fromDos(resources, game->toDos());
+    show(*restored, tile.plane);
+    require(restored->lifeAt(tile.x, tile.y) == 0x12 && restored->lifeAt(origin.x, origin.y) == 0xb6,
+            "Saving during a fight did not keep both live ants in distinct tiles");
+
+    for (int turn = 0; turn < 512 && game->simulation().encounters().deaths == 0; ++turn)
+        (void)game->update(125ms);
+    const auto &encounter = simulation.encounters();
+    const auto winner = game->lifeAt(tile.x, tile.y);
+    const bool redWon = (winner & 0x80) != 0;
+    require(encounter.deaths == 1 && encounter.lastVictim == tile && encounter.lastVictimId >= 4 &&
+                winner && !simulation.fightingAt(tile.x, tile.y, true, Side::Black) &&
+                simulation.corpseAt(tile) == ((winner & 0x80) ? AntCorpse::Black : AntCorpse::Red) &&
+                totalWins(*game) == winsBefore + 1,
+            "The losing ant did not leave a corpse under the surviving ant on the fight tile");
+    require(castes() == (redWon ? std::array{0, 0, 0, 1} : std::array{1, 0, 0, 0}) &&
+                (winner & 0xf8) == (redWon ? 0xb0 : 0x10),
+            "The winning ant's caste or the losing ant's census removal was incorrect");
+    std::array<LocalWorldCell, 1> cells{};
+    LocalWorldScene scene{{tile.x, tile.y}, 1, 1, cells, {}};
+    describeLocalWorld(*game, scene, -1, -1, nullptr, false);
+    require(cells[0].sprite && cells[0].sprite->index == (winner & 0x7f) &&
+                cells[0].corpse && cells[0].corpse->bank == TileSprite::Bank::Corpse,
+            "A released fight tile did not draw the survivor over the corpse");
+}
+
+void verifyQueenFight(const Resources &resources) {
+    bool queenWon = false, soldierWon = false;
+    for (std::uint16_t seed = 1; seed <= 8 && (seed <= 2 || !queenWon || !soldierWon); ++seed) {
+        const bool attackTail = seed % 2 == 0;
+        auto save = combatFixture(resources, seed);
+        const CombatPosition tile{attackTail ? 41 : 42, 10, CombatPlane::RedNest};
+        const GridPoint origin{attackTail ? 40 : 43, 10};
+        const GridPoint otherSegment{attackTail ? 42 : 41, 10};
+        save.set("MeMode", 0);
+        save.set("MeType", 0x10);
+        save.set("MeHealth", 100);
+        save.set("MePlane", 3);
+        save.set("MeLocX", origin.x);
+        save.set("MeLocY", origin.y);
+
+        auto worker = QuickGame::fromDos(resources, save);
+        (void)worker->update(125ms);
+        require(!worker->simulation().encounters().fights,
+                "A worker attacked a resident enemy queen");
+
+        save.set("MeType", 0x30);
+        auto game = QuickGame::fromDos(resources, save);
+        require(game->commandWorld(tile.x, tile.y, false, true, Side::Red),
+                "The yellow soldier could not target the queen segment");
+        (void)game->update(125ms);
+        require(game->simulation().encounters().yellowFights == 1 &&
+                    game->yellow().x == tile.x && game->yellow().y == tile.y,
+                "The yellow soldier did not join the targeted queen segment");
+        requireFightTile(*game, tile, origin);
+        const auto otherMarker = game->lifeAt(otherSegment.x, otherSegment.y);
+        require(otherMarker == (attackTail ? 0xe2 : 0xea), "The queen's other segment moved during combat");
+
+        auto restored = QuickGame::fromDos(resources, game->toDos());
+        show(*restored, tile.plane);
+        require(restored->yellow().x == origin.x && restored->yellow().y == origin.y &&
+                    restored->lifeAt(tile.x, tile.y) == (attackTail ? 0xea : 0xe2),
+                "A saved yellow-queen fight did not preserve both actors");
+
+        for (int turn = 0; turn < 512 && game->simulation().encounters().deaths == 0; ++turn)
+            (void)game->update(125ms);
+        const auto &simulation = game->simulation();
+        const bool queenAlive = simulation.census(Side::Red).queenAlive;
+        require(simulation.encounters().deaths == 1 && simulation.encounters().lastVictim == tile &&
+                    !simulation.fightingAt(tile.x, tile.y, true, Side::Red) &&
+                    simulation.corpseAt(tile) == (queenAlive ? AntCorpse::Yellow : AntCorpse::Red) &&
+                    game->lifeAt(tile.x, tile.y) == (queenAlive ? (attackTail ? 0xea : 0xe2) : 0xff) &&
+                    game->lifeAt(otherSegment.x, otherSegment.y) == (queenAlive ? otherMarker : 0),
+                "A queen fight did not preserve the winner and remove the losing ant");
+        queenWon |= queenAlive;
+        soldierWon |= !queenAlive;
+        if (queenAlive) {
+            const auto defeated = game->toDos();
+            require(defeated.get("MeMode") == 1 && defeated.get("MeHealth") == 0,
+                    "The defeated yellow soldier was exported as alive");
+            auto rebirth = QuickGame::fromDos(resources, defeated);
+            (void)rebirth->update(125ms);
+            require(rebirth->simulation().encounters().rebirths == 1,
+                    "A loaded combat defeat did not allow the yellow ant to be reborn");
         }
-        if (fightTurn && defeatTurn)
-            break;
     }
-    require(fightTurn && defeatTurn,
-            "Seeded play did not realize a fight and a credited actor loss");
-    std::cout << "Encounter seed 1 fought at " << fightTurn << ", removed an actor at "
-              << defeatTurn << ".\n";
+    require(queenWon && soldierWon, "The contact fixtures missed one of the two queen fight outcomes");
 }
 
 void prepareEstablishedRaid(Nest &nest) {
@@ -561,6 +672,8 @@ void verifyCaptureAndRebirth(const Resources &resources) {
             require(!from.underground && victim.plane == CombatPlane::Surface &&
                         GridPoint{victim.x, victim.y} == spider.position,
                     "The capture did not happen on the predator's occupied surface cell");
+            require(!game.simulation().playerAlive(),
+                    "The captured yellow ant remained alive before rebirth");
             captureCell = spider.position;
             captureTurn = turn;
             const auto first = desktopFrame(dismissal, game);
@@ -663,6 +776,7 @@ void checkRaidPolicy() {
 void checkEncounter(const antcolonysim::Resources &resources) {
     const auto policy = readEditionProfile(resources.dataDirectory() / editionProfileFilename).raidPolicy;
     verifyFight(resources);
+    verifyQueenFight(resources);
     verifyRaidBalance(resources, policy);
     if (policy)
         verifyRaidCargoLoss(resources, *policy);

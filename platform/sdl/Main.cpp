@@ -684,6 +684,8 @@ private:
         } else if (alt && key >= 'A' && key <= 'Z' && !event.repeat && opening_.scene() != OpeningScene::Logo &&
                    desktop_.openMenu(static_cast<wchar_t>(key))) {
         } else if (session_) {
+            if (key == 'M' && event.repeat)
+                return;
             if (!desktop_.key(*session_, key)) {
                 switch (key) {
                 case 37: session_->pan(-1, 0); break;
@@ -794,6 +796,7 @@ private:
             const auto delay = std::chrono::milliseconds(fraction_ / 1000);
             fraction_ %= 1000;
             switch (session_->update(delay)) {
+            case Nest::StepResult::Digging:
             case Nest::StepResult::Dug: play(SoundEffect::Dig); break;
             case Nest::StepResult::Rejected: play(SoundEffect::Reject); break;
             case Nest::StepResult::FoodHandled: play(SoundEffect::Food); break;

@@ -80,6 +80,8 @@ void Nest::writeDos(DosSimSave &save) const {
     save.set("MeType", egg ? 0 : controlledType());
     if (egg)
         save.set("MeEgg", controlledEggStage_);
+    else if (carriedEgg_)
+        save.set("MeEgg", carriedEgg_->stage + (carriedEgg_->side == Colony::Red ? 0x80 : 0));
     if (birthplace_.y > 0) {
         save.set("RebornX", birthplace_.x);
         save.set("RebornY", birthplace_.y);
@@ -103,7 +105,11 @@ void Nest::writeDos(DosSimSave &save) const {
             const bool hasFood = travel_->underground ? tile >= 0x10 && tile <= 0x13
                                                       : surface_.foodAt(goal.x, goal.y) > 0;
             const bool handleFood = body_.hasWholeRation() || hasFood;
-            if (diggable)
+            const auto brood = travel_->underground ? layer(travel_->colony).brood[goal.x][goal.y]
+                                                    : surface_.broodAt(goal.x, goal.y);
+            if (travel_->alternate && (carriedEgg_ || (brood && !body_.hasWholeRation())))
+                action = Action::Brood;
+            else if (diggable)
                 action = Action::Dig;
             else if (travel_->alternate && handleFood)
                 action = Action::Food;
@@ -125,7 +131,7 @@ void Nest::writeDos(DosSimSave &save) const {
         save.set("MePrevDis", 0);
         save.set("MeSteps", 0);
     }
-    save.set("MeCmd", action == Action::Dig ? 2 : action == Action::Food ? 1 : 0);
+    save.set("MeCmd", action == Action::Dig ? 2 : action == Action::Move ? 0 : 1);
     save.set("MeGoalPlane", goalPlane);
     save.set("MeGoalX", goal.x);
     save.set("MeGoalY", goal.y);

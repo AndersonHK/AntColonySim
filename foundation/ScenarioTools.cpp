@@ -8,10 +8,6 @@ using Side = Nest::Colony;
 constexpr std::array sides{Side::Black, Side::Red};
 constexpr unsigned flightCapacity = 50;
 constexpr int newQueen = static_cast<int>(Nest::Caste::NewQueen);
-bool isBreeder(int value) noexcept {
-    const auto caste = static_cast<Nest::Caste>(value);
-    return caste == Nest::Caste::Male || caste == Nest::Caste::NewQueen;
-}
 constexpr int color(Side side) {
     return side == Side::Red ? 0x80 : 0;
 }
@@ -83,6 +79,7 @@ bool ColonySimulation::removeAnt(GridPoint at, bool inside, Side physical) {
         mark(g.tail, true, physical, 0);
         g.census.queenAlive = false;
         setQueenReserve(g, 0);
+        releaseFight(2 + index(physical));
         ++g.census.casualties;
         return true;
     }
@@ -116,14 +113,18 @@ bool ColonySimulation::breederFlightReady(Side side, unsigned swarm) const {
         if (ant.migrating)
             return false;
         const auto *battle = battles_.state(ant.id);
-        ready[ant.caste == newQueen] |= !battle || battle->phase != CombatPhase::Fighting;
+        ready[ant.caste == newQueen] |=
+            !battle || (battle->phase != CombatPhase::Fighting && battle->phase != CombatPhase::Recovering);
     }
     return side == Side::Red ? ready[0] && ready[1] : ready[0] || ready[1];
 }
 
 unsigned ColonySimulation::flyRedBreeders(unsigned recruitmentTurns, unsigned &swarm) {
     auto &group = colonies_[index(Side::Red)];
-    if (recruitmentTurns)
+    const bool unloading = std::ranges::any_of(group.ants, [&](const Worker &ant) {
+        return ant.migrating && (ant.carrying || hasBroodCargo(group, ant.id));
+    });
+    if (recruitmentTurns || unloading)
         redDepartureGrace_ = YardCampaign::matingTurns;
     else if (redDepartureGrace_)
         --redDepartureGrace_;
@@ -149,10 +150,11 @@ unsigned ColonySimulation::flyRedBreeders(unsigned recruitmentTurns, unsigned &s
         auto &slot = pair[ant.caste == newQueen];
         slot.migrating |= ant.migrating;
         const auto *battle = battles_.state(ant.id);
-        if (battle && battle->phase == CombatPhase::Fighting)
+        if (battle && (battle->phase == CombatPhase::Fighting || battle->phase == CombatPhase::Recovering))
             continue;
         if (ant.migrating) {
-            if (!ant.inside && !slot.atSurface)
+            if (!ant.inside && !ant.carrying && !ant.justDroppedFlightCargo && !slot.atSurface &&
+                !hasBroodCargo(group, ant.id))
                 slot.atSurface = &ant;
         } else if (!slot.available) {
             slot.available = &ant;
@@ -169,7 +171,8 @@ unsigned ColonySimulation::flyRedBreeders(unsigned recruitmentTurns, unsigned &s
                 auto &ant = *slot.available;
                 ant.migrating = true;
                 ant.dutyTurns = 0;
-                if (!ant.inside)
+                ant.digging.reset();
+                if (!ant.inside && !ant.carrying && !ant.justDroppedFlightCargo && !hasBroodCargo(group, ant.id))
                     slot.atSurface = &ant;
             }
         }
@@ -202,10 +205,13 @@ unsigned ColonySimulation::flyBreeders(Side side, unsigned recruitmentTurns, uns
                 (recruitmentTurns == 1 || rng.draw(static_cast<int>(recruitmentTurns)) == 0)) {
                 ant.migrating = true;
                 ant.dutyTurns = 0;
+                ant.digging.reset();
             }
-            if (ant.migrating && !ant.inside && swarm < flightCapacity && rng.draw(32) == 0) {
+            if (ant.migrating && !ant.inside && !ant.carrying && !ant.justDroppedFlightCargo &&
+                swarm < flightCapacity && !hasBroodCargo(group, ant.id) && rng.draw(32) == 0) {
                 const auto *battle = battles_.state(ant.id);
-                if (!battle || battle->phase != CombatPhase::Fighting) {
+                if (!battle || (battle->phase != CombatPhase::Fighting &&
+                                battle->phase != CombatPhase::Recovering)) {
                     mark(ant.at, false, ant.nestSide, 0);
                     ++swarm;
                     founders += rng.draw(16) == 0;
