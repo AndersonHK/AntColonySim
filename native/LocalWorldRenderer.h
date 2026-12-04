@@ -9,6 +9,7 @@
 namespace antcolonysim {
 class QuickGame;
 struct YellowPose;
+struct CombatPosition;
 
 class LocalWorldRenderer {
   public:
@@ -19,7 +20,7 @@ class LocalWorldRenderer {
     }
     void render(const QuickGame &game, std::span<std::uint32_t> frame, int width, int height,
                 int columns, int rows, int yellowEggStage, int scentLayer, const YellowPose *pose,
-                bool firstBrood) const;
+                bool firstBrood, const CombatPosition *deathAt) const;
 
   private:
     const Tiles &activeTiles() const;

@@ -9,8 +9,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace antcolonysim;
@@ -360,6 +362,85 @@ void clickGesture(GameDesktop &desktop, QuickGame &game, GridPoint point, Deskto
     require(game.actionCount() == actions + 1, "A local click issued the wrong number of orders");
 }
 
+void checkEggPressNativeSave(const Resources &resources, const DosSimSave &fixture,
+                             GridPoint start, GridPoint adjacent) {
+    using Clock = std::chrono::steady_clock;
+    const auto firstPress = Clock::time_point{} + 2s;
+    const auto loadedAt = Clock::time_point{} + 7s;
+    const auto position = [](const QuickGame &game) { return GridPoint{game.yellow().x, game.yellow().y}; };
+    const auto tick = [](GameDesktop &desktop, QuickGame &game, Clock::time_point now) {
+        desktop.advancePresentation(game, 125ms, now);
+        return game.update(125ms);
+    };
+
+    GameDesktop desktop(resources, 30), restoredDesktop(resources, 30);
+    auto game = QuickGame::fromDos(resources, fixture);
+    desktop.begin(*game);
+    game->showPlane(true, Side::Black);
+    const auto pointer = localPoint(desktop, *game, adjacent);
+    desktop.down(*game, pointer.x, pointer.y, DesktopClick::Primary, false, firstPress);
+    desktop.up(*game, pointer.x, pointer.y);
+    tick(desktop, *game, firstPress + 125ms);
+    require(position(*game) == start, "An egg carry moved during the first click hold");
+
+    const auto options = desktop.nativeOptions(firstPress + 125ms);
+    const auto checkpoint = game->toNative(options);
+    const auto restore = [&](std::span<const std::uint8_t> bytes) {
+        std::vector<std::uint8_t> restoredOptions;
+        auto restored = QuickGame::fromNative(resources, bytes, 1, &restoredOptions);
+        restoredDesktop.begin(*restored, true);
+        restoredDesktop.applyNativeOptions(*restored, restoredOptions, loadedAt);
+        return restored;
+    };
+    auto restored = restore(checkpoint);
+    require(restored->toNative(restoredDesktop.nativeOptions(loadedAt)) == checkpoint,
+            "Reloading an egg-drop press changed its checkpoint or remaining wait");
+    tick(desktop, *game, firstPress + 499ms);
+    tick(restoredDesktop, *restored, loadedAt + 374ms);
+    require(position(*game) == start && position(*restored) == start &&
+                desktop.nativeOptions(firstPress + 499ms) == restoredDesktop.nativeOptions(loadedAt + 374ms),
+            "The restored egg carrier left before the original click window expired");
+    tick(desktop, *game, firstPress + 500ms);
+    tick(restoredDesktop, *restored, loadedAt + 375ms);
+    require(position(*game) == adjacent && position(*restored) == adjacent &&
+                game->controlledType() == 0x08 && restored->controlledType() == 0x08 &&
+                game->toNative(desktop.nativeOptions(firstPress + 500ms)) ==
+                    restored->toNative(restoredDesktop.nativeOptions(loadedAt + 375ms)),
+            "The restored single-click move failed to finish unchanged when the hold expired");
+
+    // Replacing a session that still has a pending press must preserve the loaded hold and target.
+    restored = restore(checkpoint);
+    restored = restore(checkpoint);
+    const auto secondPointer = localPoint(restoredDesktop, *restored, {adjacent.x, adjacent.y + 1});
+    restoredDesktop.down(*restored, secondPointer.x, secondPointer.y, DesktopClick::DoublePrimary, false,
+                         loadedAt + 125ms);
+    restoredDesktop.up(*restored, secondPointer.x, secondPointer.y);
+    require(tick(restoredDesktop, *restored, loadedAt + 125ms) == Nest::StepResult::Turned &&
+                tick(restoredDesktop, *restored, loadedAt + 250ms) == Nest::StepResult::BroodHandled &&
+                position(*restored) == start && restored->broodAt(adjacent.x, adjacent.y) == 3,
+            "The second press after loading failed to drop on the original world target");
+
+    const auto held = QuickGame::fromNative(resources, checkpoint);
+    for (const auto version : std::array<std::uint8_t, 2>{1, 2}) {
+        auto oldOptions = options;
+        oldOptions[0] = version;
+        oldOptions.resize(version == 1 ? 11 : 13);
+        restored = restore(held->toNative(oldOptions));
+        tick(restoredDesktop, *restored, loadedAt + 125ms);
+        require(position(*restored) == adjacent && restored->controlledType() == 0x08,
+                "A legacy desktop payload left the egg carrier stuck in an unresolvable hold");
+    }
+    auto invalidOptions = options;
+    invalidOptions[16] = Nest::width;
+    bool rejected = false;
+    try {
+        GameDesktop::validateNativeOptions(invalidOptions);
+    } catch (const std::runtime_error &) {
+        rejected = true;
+    }
+    require(rejected, "An out-of-bounds native egg-drop target passed desktop payload validation");
+}
+
 void checkPlayerEggDrops(const Resources &resources) {
     {
         auto entry = distantFixture(resources, false, false);
@@ -420,6 +501,8 @@ void checkPlayerEggDrops(const Resources &resources) {
     floor[edgeStart.x * Nest::height + edgeStart.y] = 0;
     floor[edge.y] = 0;
     floor[Nest::height + edge.y] = 0;
+
+    checkEggPressNativeSave(resources, save, start, adjacent);
 
     GameDesktop desktop(resources, 30);
     const auto open = [&](const DosSimSave &fixture) {

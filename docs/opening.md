@@ -21,13 +21,13 @@ The labels, dropdown entries, default window geometry, art, hotspots and fonts c
 | Speed | Pause or choose Slow, Normal, Fast or Ultra. Space toggles pause. |
 | Options | Set master volume, enable or disable effects/ambience and music separately, and control camera tracking and messages. |
 
-**File → Save / Save As / Load** reads and writes the original DOS `.ANT` state file. The 307 fixed records store the terrain, live ant and brood lists, food, player, yard, and game clock. Loading decodes the current position and rebuilds occupancy and pathfinding from it. The DOS file omits the internal random-generator streams and several transient native details, so future simulation steps can diverge after loading. [DOS save codec](../foundation/DosSimSave.cpp) · [Compatibility checks](../tests/DosSimSaveCheck.cpp)
+**File → Save / Save As** writes a versioned `.antx` snapshot with the committed yard turn, every live patch, and the current desktop options. **File → Load** opens earlier `.colony` snapshots and imports English DOS `.ANT` and `.SIM` saves. The detailed active patch comes from the DOS records. Each missing patch is generated once using its saved seed, terrain and population. The first save after opening an earlier format asks for a new `.antx` filename. [Native snapshot format](native-snapshot.md)
 
-The yellow ant and both resident queens use 256 internal nourishment units per displayed health point. Saving rounds their reserves to the nearest whole point, with a minimum of one for a living ant with a positive reserve. Loading expands each stored point back to 256 units. DOS has no individual hunger field for ordinary adults, so their personal reserves and starvation timers restart when a save is opened.
+Native saves retain full-precision reserves and individual starvation timers. DOS imports expand saved whole points into native reserve units and initialize individual fields that the DOS file omitted.
 
 The native tutorial opens at the next supported checkpoint and retains the imported DOS lesson number until you advance. An unmapped editor selector opens with the native Food tool and keeps its original DOS value until you choose a different tool. The DOS format uses the same selector for some native tools, including the individual scent tools. [Session save checks](../tests/ScenarioCheck.cpp)
 
-The DOS file picker uses `.ANT`. The native picker also accepts identical DOS bytes named `.SIM`. The native game no longer reads or writes command-journal saves. [Scenario controls](modes.md)
+The native format requires AntColonySim 0.2 or later. [Scenario controls](modes.md)
 
 Edit opens maximized below the menu bar when you start or load a game. A save with Yard in front opens Yard above Edit. Full Game opens Map, Behavior and Caste behind Edit. Restore Edit with its top-right control to reveal the panels behind it, or bring them forward from the Window menu. Click or press a key to dismiss a panel’s contextual help. The Map and Mini Map use the same coordinate transform for terrain, the camera outline and clicks. Underground cells are square, centered with noninteractive side margins. Terrain and life colors use the VGA map tables imported from your installation. Click the spider icon in the local tool strip to center on the surface spider.
 
@@ -43,12 +43,12 @@ When the yellow ant eats a piece from a pile its health refills. The next piece 
 
 ## Recover a session
 
-Open **File → Load** and select a game from the **Saves** folder. New saves go to `%LOCALAPPDATA%\AntColonySim\Saves`. The loader can also open saves from the earlier `Sim Ant\Saves` folder. An explicit `--settings-dir` puts **Saves** under that directory. The picker starts there for a new session and also offers it as a location when continuing a manually named game.
+Open **File → Load** to browse the managed **Saves** folder, even after you save a game elsewhere. On Windows the current folder is `%LOCALAPPDATA%\AntColonySim\Saves`. If it contains no saves and the earlier `Sim Ant\Saves` folder contains saves, the picker opens the earlier folder. The Windows picker also offers both existing folders as shortcuts. An explicit `--settings-dir` puts **Saves** under that directory.
 
 | File | Recovery point |
 | --- | --- |
-| `Autosave.ant` | Most recent successful checkpoint |
-| `Autosave.old.ant` | One checkpoint earlier |
-| `Autosave.older.ant` | Two checkpoints earlier |
+| `Autosave.antx` | Most recent successful checkpoint |
+| `Autosave.old.antx` | One checkpoint earlier |
+| `Autosave.older.antx` | Two checkpoints earlier |
 
-The host takes an immutable snapshot of the running session every two elapsed minutes and writes it in the background. Identical paused sessions keep the existing history. Loading or starting a game restarts the timer. Recovery uses the same direct state loader as a manually saved game. Use **Save As** to keep a particular autosave under a permanent name. On the next recovery or save, the store completes an interrupted rotation from its staged DOS-format files. [Autosave storage](../foundation/Autosave.cpp) · [Rotation and recovery tests](../tests/AutosaveCheck.cpp)
+Every two elapsed minutes, the host captures a committed session and writes its autosave in the background. Use **Save As** to keep a recovery point permanently. The next recovery or save completes any interrupted `.antx` rotation. [Autosave storage](../foundation/Autosave.cpp)

@@ -10,6 +10,7 @@ namespace antcolonysim {
 
 class QuickGame;
 struct YellowPose;
+struct CombatPosition;
 
 struct LocalWorldCell {
     std::uint8_t ground{};
@@ -33,6 +34,7 @@ struct LocalWorldScene {
 };
 
 void describeLocalWorld(const QuickGame &game, LocalWorldScene &scene, int eggStage, int scentLayer,
-                        const YellowPose *pose, bool firstBrood);
+                        const YellowPose *pose, bool firstBrood,
+                        const CombatPosition *deathAt = nullptr);
 
 } // namespace antcolonysim

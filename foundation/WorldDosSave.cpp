@@ -177,13 +177,14 @@ void YardCampaign::writeDos(DosSimSave &save) const {
     writeWord(save, "RColoniesKilled", history_.redLost);
     const auto flight = [&](const Flight &state, std::string_view queens, std::string_view swarm,
                             std::string_view turns, std::string_view delay) {
-        writeWord(save, queens, state.queens);
+        writeWord(save, queens, static_cast<unsigned>(state.founders.size()));
         writeWord(save, swarm, state.swarm);
         writeWord(save, turns, state.turns);
         writeWord(save, delay, state.delay);
     };
-    flight(blackFlight_, "QueenStorageB", "SwarmCntB", "FlyAwayB", "SwarmDelayB");
-    flight(redFlight_, "QueenStorageR", "SwarmCntR", "FlyAwayR", "SwarmDelayR");
+    const auto &localFlights = flights_[index(current_.x, current_.y)];
+    flight(localFlights[0], "QueenStorageB", "SwarmCntB", "FlyAwayB", "SwarmDelayB");
+    flight(localFlights[1], "QueenStorageR", "SwarmCntR", "FlyAwayR", "SwarmDelayR");
     save.set("MeNestStarted", save.get("CurGameType") != 2 || !foundingQueen_);
     save.set("LayDownQueenMode", automatic_);
     if (houseForSale_ != (save.get("ForSaleState") != 0))
@@ -198,15 +199,17 @@ void YardLife::writeDos(DosSimSave &save) const {
         save.set(y, at.y);
     };
     writeWord(save, "YardCycle", turn_ % 1024u);
-    save.set("RainOn", raining());
-    save.set("RainCnt", rainTurns_);
-    save.set("ClearRainFlag", raining() || clearImportedRain_);
+    const bool yardTerrain = save.get("TERRAINset") == 0;
+    save.set("RainOn", yardTerrain && raining());
+    save.set("RainCnt", yardTerrain ? rainTurns_ : 0);
+    save.set("ClearRainFlag", yardTerrain && (raining() || clearImportedRain_));
     auto map = save.record("MapA");
     for (int x = 0; x < SurfaceWorld::width; ++x) {
         for (int y = 0; y < SurfaceWorld::height; ++y) {
             auto &ground = map[x * SurfaceWorld::height + y];
             // An aging raindrop can outlive the grass when a mound is built on it.
-            ground = static_cast<std::uint8_t>(surfaceTile(x, y, ground));
+            if (yardTerrain)
+                ground = static_cast<std::uint8_t>(surfaceTile(x, y, ground));
         }
     }
     for (std::size_t i = 0; i < drops_.size(); ++i) {
@@ -222,9 +225,10 @@ void YardLife::writeDos(DosSimSave &save) const {
     save.set("BoyStandCnt", stand_);
     save.set("BoyHere", static_cast<int>(outdoor_));
     save.set("BoyIsMowing", mowing_);
-    save.set("FootHere", foot_.has_value());
-    if (foot_)
-        point(*foot_, "FootX", "FootY");
+    const auto localFoot = foot(readDosPoint(save, "CurYardPnt"));
+    save.set("FootHere", localFoot.has_value());
+    if (localFoot)
+        point(*localFoot, "FootX", "FootY");
     save.set("FootTog", leftFoot_);
     point(lastMow_, "LastMowX", "LastMowY");
     point(mowerAt_, "MowX", "MowY");

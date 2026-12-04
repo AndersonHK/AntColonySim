@@ -10,13 +10,19 @@ The original game provides a playable baseline. Our aim is to keep the engine na
 
 ## Native features
 
+- **192 live yard patches, simulated in parallel.** Every patch in Full Game has its own surface and nests. Foragers keep hauling food, queens lay eggs, and rival colonies fight while you play elsewhere. A pool of worker threads advances every patch on the same clock. [Campaign simulation](docs/modes.md)
+
+  In a late-game save with 4,576 adult ants and all 192 patches contested, an Intel Core i9-13900K sustained **47.99 of Ultra’s 48 ticks per second** with 32 workers. One worker managed 12.46 ticks per second on the same save. Both runs reached identical simulation state after 1,000 ticks. The paced benchmark included desktop frame preparation and offline audio, with GPU presentation and autosave excluded. [Benchmark results](docs/benchmarking.md)
+
+  ![Strategic Yard population graph showing black and red colonies present in all 192 patches](docs/screenshots/strategic-yard.png)
+
 - **High-resolution and widescreen play.** Expand the Edit window to see more of the yard or nest. The original pixel art keeps its proportions. Alt+Enter switches between windowed and fullscreen play. [Display and rendering](docs/graphics.md)
 - **Display scaling.** The interface follows the monitor's scale by default. Choose **Options → Display Scale** to set it manually from 75% to 400%. On a fresh install the window opens at the DOS resolution of 640 × 480 multiplied by that scale.
 - **Volume control.** Open **Options → Master Volume** or press **F8** to adjust the saved volume. Music and sound effects also have independent on/off switches. [Controls](docs/opening.md)
 - **Colony management.** In the Full Game Yard, press **AUTO MATE** beneath **Queens** to recruit black breeders automatically. **Automatic** and **Manual** control queen placement separately, so you can automate flights and still choose each new colony's site. [Mating and settlement](docs/breeding-and-spawning.md)
 - **Food and brood care.** Foragers bring food home, workers carry rations to a hungry queen, and well-fed nestmates can share with a starving ant on contact. Nurses move crowded brood into reachable dry nursery space. [Colony simulation](docs/colony.md)
 - **Raids and expansion.** Black soldiers that discover a scented red entrance can take the fight underground. Red can send a male and new queen out to establish a neighboring colony. [Campaign and breeding](docs/breeding-and-spawning.md)
-- **DOS saves and autosave.** Load a DOS `.ANT` file to resume its game state directly. Three rotating automatic checkpoints give you recent turns to return to. [Save compatibility](docs/opening.md#recover-a-session)
+- **Full-yard saves.** A versioned `.antx` save preserves the tunnels, ants, food and brood in every patch. File → Load opens earlier `.colony` snapshots and imports DOS `.ANT` and `.SIM` games. Three rotating checkpoints support recovery. [Save compatibility](docs/opening.md#recover-a-session)
 
 ## Related project
 

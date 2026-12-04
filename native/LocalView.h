@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../foundation/NativeSnapshot.h"
 #include "../foundation/Nest.h"
 #include "../foundation/SurfaceWorld.h"
 
@@ -12,6 +13,33 @@ namespace antcolonysim {
 class LocalView {
   public:
     static constexpr int width = 640, height = 480;
+    void readSnapshot(SnapshotReader &reader) {
+        columns_ = reader.i32();
+        rows_ = reader.i32();
+        underground_ = reader.boolean();
+        colony_ = reader.enumeration(Nest::Colony::Red);
+        tracking_ = reader.boolean();
+        if (columns_ < 1 || columns_ > SurfaceWorld::width || rows_ < 1 || rows_ > SurfaceWorld::height)
+            throw SnapshotError("Invalid local viewport size");
+
+        const auto camera = [&](int maxLeft, int maxTop) {
+            const auto at = reader.point();
+            if (at.x < 0 || at.x > maxLeft || at.y < 0 || at.y > maxTop)
+                throw SnapshotError("Invalid local camera origin");
+            return Camera{at.x, at.y};
+        };
+        nest_ = camera(Nest::width - planeColumns(true), Nest::height - rows_);
+        surface_ = camera(SurfaceWorld::width - columns_, SurfaceWorld::height - rows_);
+    }
+    void writeSnapshot(SnapshotWriter &writer) const {
+        writer.i32(columns_);
+        writer.i32(rows_);
+        writer.boolean(underground_);
+        writer.enumeration(colony_);
+        writer.boolean(tracking_);
+        writer.point({nest_.left, nest_.top});
+        writer.point({surface_.left, surface_.top});
+    }
     bool underground() const noexcept { return underground_; }
     Nest::Colony colony() const noexcept { return colony_; }
     int columns() const noexcept { return planeColumns(underground_); }

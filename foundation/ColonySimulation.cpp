@@ -238,11 +238,7 @@ void ColonySimulation::playerFoodStep(bool fresh) {
     colonies_[index(Side::Black)].scent[1].raise({ant.x, ant.y}, dose);
 }
 void ColonySimulation::rebuildSurfaceRoutes() {
-    targets_.clear();
-    for (int y = 0; y < 64; ++y)
-        for (int x = 0; x < 128; ++x) {
-            passable_[y * 128 + x] = surface_.antWalkable(x, y);
-        }
+    bool passabilityBuilt = false;
     for (const auto side : sides) {
         targets_.clear();
         for (int column = 0; column < Nest::width; ++column) {
@@ -250,12 +246,29 @@ void ColonySimulation::rebuildSurfaceRoutes() {
             if (mouth && !nest_.flooded(1) && surface_.isEntrance(mouth->x, mouth->y))
                 targets_.push_back(*mouth);
         }
+        if (!targets_.empty() && !passabilityBuilt) {
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 128; ++x)
+                    passable_[y * 128 + x] = surface_.antWalkable(x, y);
+            passabilityBuilt = true;
+        }
         colonies_[index(side)].home.rebuild(passable_, targets_);
     }
     revision_ = surface_.terrainRevision();
 }
 void ColonySimulation::rebuildNestRoutes(Colony &g, Side side) {
     targets_.clear();
+    const auto passable = std::span{passable_}.first(Nest::width * Nest::height);
+    if (!nest_.flooded(1)) {
+        for (int x = 0; x < Nest::width; ++x)
+            if (surface_.entrance(side == Side::Red, x) && nest_.tile(x, 0, side) == 0x18)
+                targets_.push_back({x, 0});
+    }
+    if (targets_.empty()) {
+        g.exits.rebuild(passable, targets_);
+        g.digExits.rebuild(passable, targets_);
+        return;
+    }
     for (int y = 0; y < 64; ++y)
         for (int x = 0; x < 64; ++x) {
             const auto t = nest_.tile(x, y, side);
@@ -265,17 +278,15 @@ void ColonySimulation::rebuildNestRoutes(Colony &g, Side side) {
             const bool stationary = life && (life >= 0xfe || (life & 0x78) == 0x60 ||
                                              (life & 0x78) == 0x68 || (life & 0x70) == 0);
             passable_[y * 64 + x] = !stationary && (mouth || (y > 0 && t < 0x20));
-            if (mouth)
-                targets_.push_back({x, y});
         }
-    g.exits.rebuild(std::span{passable_}.first(64 * 64), targets_);
+    g.exits.rebuild(passable, targets_);
     for (int y = 1; y < 64; ++y)
         for (int x = 0; x < 64; ++x) {
             const auto t = nest_.tile(x, y, side);
             if (!nest_.life(x, y, side) && t >= 0x20 && t <= 0x2e)
                 passable_[y * 64 + x] = 1;
         }
-    g.digExits.rebuild(std::span{passable_}.first(64 * 64), targets_);
+    g.digExits.rebuild(passable, targets_);
 }
 std::uint8_t ColonySimulation::occupant(GridPoint p, bool inside, Side c) const {
     return inside ? nest_.adultAt(p.x, p.y, c) : surface_.life(p.x, p.y);
@@ -853,6 +864,13 @@ void ColonySimulation::step() {
         nest_.nourishment() = Nourishment{0};
     }
     wildlife_.advance(OrganismPhase::Ambient, turn);
+    if (defeatedPlayer_ && nest_.playerActive() && colonies_[index(Side::Black)].census.queenAlive) {
+        const auto replacement = findPlayerBody();
+        if (replacement != PlayerBody::None) {
+            rebornFromBrood_ = replacement == PlayerBody::Brood;
+            ++encounters_.rebirths;
+        }
+    }
     for (auto side : sides) {
         auto &g = colonies_[index(side)];
         if (turns_ == 1 || !(cycle_ & 63))

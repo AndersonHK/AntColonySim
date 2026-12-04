@@ -297,14 +297,17 @@ void YardCampaign::readDos(const DosSimSave &save) {
     }
     history_ = {word(save, "BColoniesStarted"), word(save, "RColoniesStarted"),
                 word(save, "BColoniesKilled"), word(save, "RColoniesKilled")};
-    const auto flight = [&](std::string_view queens, std::string_view swarm, std::string_view turns,
-                            std::string_view delay) {
-        return Flight{word(save, queens), static_cast<unsigned>(ranged(save, swarm, 0, 50)),
-                      static_cast<unsigned>(ranged(save, turns, 0, matingTurns)),
-                      word(save, delay)};
+    const auto restoreFlight = [&](bool red, std::string_view queens, std::string_view swarm,
+                                   std::string_view turns, std::string_view delay) {
+        auto &state = flight(red);
+        state.turns = static_cast<unsigned>(ranged(save, turns, 0, matingTurns));
+        state.delay = word(save, delay);
+        // DOS stores only a total. Assign synthetic identities in reserve order.
+        addFlight(current_, red, static_cast<unsigned>(ranged(save, swarm, 0, 50)), word(save, queens));
     };
-    blackFlight_ = flight("QueenStorageB", "SwarmCntB", "FlyAwayB", "SwarmDelayB");
-    redFlight_ = flight("QueenStorageR", "SwarmCntR", "FlyAwayR", "SwarmDelayR");
+    flights_ = {};
+    restoreFlight(false, "QueenStorageB", "SwarmCntB", "FlyAwayB", "SwarmDelayB");
+    restoreFlight(true, "QueenStorageR", "SwarmCntR", "FlyAwayR", "SwarmDelayR");
     turns_ = word(save, "YardCycle") % 1024u;
     houseForSale_ = save.get("ForSaleState") != 0;
     foundingQueen_ = save.get("CurGameType") == 2 && save.get("MeNestStarted") == 0;
@@ -365,6 +368,7 @@ void YardLife::readDos(const DosSimSave &save) {
     mowing_ = save.get("BoyIsMowing") != 0;
     sold_ = save.get("ForSaleState") != 0;
     foot_ = save.get("FootHere") != 0 ? std::optional{point("FootX", "FootY")} : std::nullopt;
+    footPatch_ = foot_ ? std::optional{readDosPoint(save, "CurYardPnt")} : std::nullopt;
     leftFoot_ = save.get("FootTog") != 0;
     lastMow_ = point("LastMowX", "LastMowY");
     mowerAt_ = point("MowX", "MowY");
@@ -391,6 +395,12 @@ void YardLife::readDos(const DosSimSave &save) {
     bird_.goal = point("BirdGoalX", "BirdGoalY");
     bird_.flight = static_cast<Bird::Flight>(ranged(save, "BirdOn", 0, 2));
     bird_.frame = ranged(save, "BirdFrame", 0, 1);
+    bird_.targetPatch.reset();
+    if (bird_.flight == Bird::Flight::Approach) {
+        const auto current = readDosPoint(save, "CurYardPnt");
+        const bool full = save.get("CurGameType") == 2 && YardCampaign::contains(current.x, current.y);
+        bird_.locateTarget(swarmAnchor_, full ? std::optional{current} : std::nullopt);
+    }
     // The DOS pet timestamp and random streams are in different clock domains.
     cat_.nextArrival = turn_;
     bird_.nextArrival = turn_;

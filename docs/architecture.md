@@ -1,12 +1,12 @@
 # Engine architecture
 
-A `QuickGame` owns the active session, the yard campaign and the detailed patch the player is visiting. The patch owns its surface, nest and colony simulation. The desktop submits typed player actions. For example, starting brood changes the founder and worker state in the session and returns an event the desktop can present. [Session](../native/QuickGame.h) · [Colony](../foundation/ColonySimulation.h)
+A `QuickGame` owns the session, the yard campaign and its live patches. Full Game keeps 192 patches, and the other modes run one. Each patch owns its surface, nests, colony simulation and local random streams. The desktop submits typed player actions. Starting brood changes the founder and worker state and returns an event the desktop can present. [Session](../native/QuickGame.h) · [Colony](../foundation/ColonySimulation.h)
 
 ## Simulation and save state
 
-The session advances in fixed steps. The organism registry owns each registered creature and invokes its behavior in the appropriate turn phase. The bounded patch scheduler has a serial reference path and applies transfers at a tick boundary. The current campaign keeps the visited patch in detail and updates offscreen colonies through the strategic simulation. Fully simulated persistent offscreen nests are a roadmap item. [Organisms](../foundation/Organisms.h) · [Patch scheduler](../foundation/PatchScheduler.h) · [Roadmap](roadmap.md)
+The session advances in fixed steps. Yard weather and actors advance once, then each patch applies its environmental effects and advances its local simulation. A persistent worker pool runs the independent patch jobs. After the barrier, the yard resolves competing founders in destination, source and departure order and publishes live populations. A departure records the breeder's identity, reserve and carried food. An admitted founder begins its local turn on the next tick. A rejected founder keeps its identity and nourishment in its source reserve for another attempt. [Turn boundary](../native/QuickGame.cpp) · [Worker pool](../foundation/PatchExecutor.h) · [Settlement](../foundation/Scenario.cpp)
 
-The DOS adapter retains the input save image and updates named, validated field views. It preserves unused bytes. A patch transfer restores the target seed and population and builds its local terrain; returning to an earlier patch can produce a different tunnel layout. [Save codec](../foundation/DosSimSave.cpp) · [Campaign](modes.md)
+Native snapshots store every patch at the tick boundary, including local terrain, actors, random streams and source flight reserves. The DOS adapter retains the active patch, uses the remaining seeds and population totals to construct offscreen patches, and preserves unused DOS bytes on export. [Native save format](native-snapshot.md) · [DOS save codec](../foundation/DosSimSave.cpp)
 
 ## Presentation and platforms
 

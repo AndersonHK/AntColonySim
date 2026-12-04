@@ -9,6 +9,8 @@
 
 namespace antcolonysim {
 class DosSimSave;
+class SnapshotReader;
+class SnapshotWriter;
 
 class SurfaceWorld {
   public:
@@ -19,6 +21,8 @@ class SurfaceWorld {
     explicit SurfaceWorld(std::uint16_t seed, int houseLayout = -1);
     void readDos(const DosSimSave &save);
     void writeDos(DosSimSave &save) const;
+    void readSnapshot(SnapshotReader &reader);
+    void writeSnapshot(SnapshotWriter &writer) const;
     [[nodiscard]] std::uint8_t tile(int x, int y) const {
         return ground_.at(x).at(y);
     }

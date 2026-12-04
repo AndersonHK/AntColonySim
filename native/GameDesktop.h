@@ -43,7 +43,7 @@ class GameDesktop {
     void setSystemDisplayScale(int percent);
     void setAboutCredits(std::vector<std::string> credits);
     bool advanceAbout(std::chrono::milliseconds elapsed);
-    void begin(QuickGame &game);
+    void begin(QuickGame &game, bool preserveHeldMove = false);
     void beginOpening();
     void observe(QuickGame &game);
     void resize(int logicalWidth, int logicalHeight);
@@ -62,9 +62,15 @@ class GameDesktop {
     bool openingPointer(DesktopPointerPhase phase, int x, int y);
     bool openingKey(int key);
     void writeDosOptions(DosSimSave &) const;
+    std::vector<std::uint8_t> nativeOptions(
+        std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) const;
+    static void validateNativeOptions(std::span<const std::uint8_t> bytes);
+    void applyNativeOptions(QuickGame &, std::span<const std::uint8_t> bytes,
+                            std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
     void readDosOptions(QuickGame &, const DosSimSave &);
     void down(QuickGame &game, int x, int y, bool alternate);
-    void down(QuickGame &game, int x, int y, DesktopClick click, bool alternateModifier = false);
+    void down(QuickGame &game, int x, int y, DesktopClick click, bool alternateModifier = false,
+              std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
     void move(QuickGame &game, int x, int y, std::optional<bool> erase = std::nullopt);
     void up(QuickGame &game, int x, int y);
     bool scrollInfo(int x, int y, int deltaPixels);
@@ -73,6 +79,7 @@ class GameDesktop {
     bool key(QuickGame &game, int key);
     std::optional<DesktopEvent> takeEvent();
     int speedFactor() const;
+    std::chrono::milliseconds simulationElapsed(std::chrono::milliseconds elapsed);
     bool soundEnabled() const;
     bool musicEnabled() const;
     bool yardInFront() const;

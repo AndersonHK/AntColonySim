@@ -35,7 +35,7 @@ LocalWorldCell &cellAt(LocalWorldScene &scene, GridPoint at) {
 } // namespace
 
 void describeLocalWorld(const QuickGame &game, LocalWorldScene &scene, int eggStage, int scentLayer,
-                        const YellowPose *pose, bool firstBrood) {
+                        const YellowPose *pose, bool firstBrood, const CombatPosition *deathAt) {
     const bool underground = game.underground();
     const auto side = game.viewedColony();
     const auto bank = underground ? Bank::Nest : Bank::Surface;
@@ -44,16 +44,18 @@ void describeLocalWorld(const QuickGame &game, LocalWorldScene &scene, int eggSt
     const auto &colony = game.simulation();
     const auto *animal = underground ? nullptr : colony.caterpillar();
     const auto yellow = game.yellow();
-    const int yellowType = game.controlledType();
-    const auto yellowTile = [&](int direction) {
-        return selected(bank, yellowType + (yellowType < 8 ? 0 : direction));
+    const auto yellowTile = [&](int bodyType, int direction) {
+        return selected(bank, bodyType + (bodyType < 8 ? 0 : direction));
     };
     const bool showPose = pose && pose->position.plane == plane &&
                           (!pose->fighting ||
                            colony.fightingAt(pose->position.x, pose->position.y, underground, side));
     const GridPoint replace = showPose ? GridPoint{pose->position.x, pose->position.y}
                                        : GridPoint{-1, -1};
-    const bool showEgg = underground && eggStage >= 1 && eggStage <= 7;
+    const bool showControlledMarker = !deathAt && !showPose && colony.playerAlive() &&
+                                      yellow.underground == underground &&
+                                      (!underground || yellow.colony == side);
+    const bool showEgg = eggStage >= 1 && eggStage <= 7;
     const bool showScent = !underground && scentLayer >= 0 && scentLayer <= 4;
     const auto battle = ambient(bank, fightBase + static_cast<int>(colony.turns() % fightFrames));
 
@@ -69,7 +71,10 @@ void describeLocalWorld(const QuickGame &game, LocalWorldScene &scene, int eggSt
             } else {
                 cell.ground = static_cast<std::uint8_t>(game.groundAt(at.x, at.y) + (underground ? 0x90u : 0u));
             }
-            if (const auto corpse = colony.corpseAppearanceAt({at.x, at.y, plane})) {
+            const CombatPosition position{at.x, at.y, plane};
+            if (const auto corpse = colony.corpseAppearanceAt(position);
+                corpse && !(showPose && deathAt && *deathAt == position &&
+                            corpse->color == AntCorpse::Yellow)) {
                 const auto poseIndex = corpse->pose + (static_cast<int>(corpse->color) - 1) * 4;
                 cell.corpse = TileSprite{static_cast<std::uint8_t>(poseIndex), Bank::Corpse, Inversion::None};
             }
@@ -78,16 +83,15 @@ void describeLocalWorld(const QuickGame &game, LocalWorldScene &scene, int eggSt
             const auto adult = game.adultAt(at.x, at.y);
             if (showPose && at == replace) {
                 cell.sprite = pose->fighting ? ambient(bank, fightBase + pose->direction)
-                                             : yellowTile(pose->direction);
+                                             : yellowTile(pose->bodyType, pose->direction);
             } else if (colony.fightingAt(at.x, at.y, underground, side)) {
                 cell.sprite = battle;
-            } else if (!adult || (animal && adult == ColonySimulation::caterpillarMarker) ||
-                       (showPose && adult == controlledMarker)) {
+            } else if (!adult || (animal && adult == ColonySimulation::caterpillarMarker)) {
                 continue;
-            } else if (adult == controlledMarker && showEgg) {
-                cell.sprite = firstBrood ? ambient(bank, eggStage) : selected(bank, eggStage);
             } else if (adult == controlledMarker) {
-                cell.sprite = yellowTile(yellow.direction);
+                if (showControlledMarker && at == GridPoint{yellow.x, yellow.y})
+                    cell.sprite = showEgg ? (firstBrood ? ambient(bank, eggStage) : selected(bank, eggStage))
+                                          : yellowTile(game.controlledType(), yellow.direction);
             } else if (firstBrood && underground && side == Side::Black && (adult & 0xf0) == 0x60) {
                 cell.sprite = selected(bank, adult);
             } else {

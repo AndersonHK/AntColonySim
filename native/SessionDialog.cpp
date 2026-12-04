@@ -234,7 +234,7 @@ int setupChoice(HWND owner, const std::wstring &details, bool activeSession) {
 std::optional<std::filesystem::path>
 chooseSessionPath(HWND owner, bool save, const std::filesystem::path &initial,
                   const std::filesystem::path &recoveryFolder,
-                  const std::filesystem::path &legacyProfileFolder) {
+                  const std::filesystem::path &legacySaveFolder) {
     const DialogApartment apartment;
     ComPtr<IFileDialog> dialog;
     const auto &id = save ? __uuidof(FileSaveDialog) : __uuidof(FileOpenDialog);
@@ -248,16 +248,21 @@ chooseSessionPath(HWND owner, bool save, const std::filesystem::path &initial,
     check(dialog->SetOptions(options), "Set Windows file dialog options");
 
     constexpr COMDLG_FILTERSPEC filters[]{
-        {L"DOS game saves (*.ant)", L"*.ant"},
-        {L"Legacy save files (*.sim)", L"*.sim"},
+        {L"AntColonySim saves (*.antx)", L"*.antx"},
+    };
+    constexpr COMDLG_FILTERSPEC loadFilters[]{
+        {L"Ant colony games", L"*.antx;*.colony;*.ant;*.sim"},
+        {L"AntColonySim saves (*.antx; *.colony)", L"*.antx;*.colony"},
+        {L"DOS game saves (*.ant; *.sim)", L"*.ant;*.sim"},
         {L"All files (*.*)", L"*.*"},
     };
-    check(dialog->SetFileTypes(save ? 1 : 3, filters), "Set session file types");
-    check(dialog->SetDefaultExtension(L"ant"), "Set the default session extension");
+    check(dialog->SetFileTypes(save ? 1 : 4, save ? filters : loadFilters), "Set session file types");
+    check(dialog->SetFileTypeIndex(1), "Select the initial session file type");
+    if (save) check(dialog->SetDefaultExtension(L"antx"), "Set the default session extension");
     check(dialog->SetTitle(save ? L"Save session" : L"Load session"),
           "Set the session dialog title");
     if (!save) {
-        for (const auto *path : {&legacyProfileFolder, &recoveryFolder}) {
+        for (const auto *path : {&legacySaveFolder, &recoveryFolder}) {
             ComPtr<IShellItem> folder;
             if (!path->empty() && SUCCEEDED(SHCreateItemFromParsingName(
                     path->c_str(), nullptr, IID_PPV_ARGS(&folder)))) {

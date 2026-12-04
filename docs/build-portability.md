@@ -42,9 +42,11 @@ python -B -m unittest discover -s tests -p "test_*.py"
 
 Use `py -3` or `python3` if that is your local Python launcher. For a change that affects gameplay or imported data, add `-DANTCOLONYSIM_TEST_DATA:PATH="<prepared data directory>"` when configuring. The same CTest command then runs the external-data suite as well.
 
+The external-data suite and [desktop replay](headless-replay.md) run without creating a native window. On Windows, use `AntColonySimCheck --window-presentation` separately to exercise native window placement and fullscreen transitions with hidden windows.
+
 ## Host boundaries
 
-Windows uses Win32 input and window placement, Vulkan presentation, XAudio2, and native file dialogs. The macOS and Linux host uses SDL3 windowing, asynchronously selected native save paths and SDL3 audio streams. On Linux the file picker depends on the desktop environment, and `--load <game.ant>` is also available. `--offline-audio` uses the device-free backend. The host can run with no sound archive. Alt+Enter toggles borderless fullscreen in the SDL host. [SDL dialog behavior](https://wiki.libsdl.org/SDL3/SDL_ShowOpenFileDialog) · [SDL host source](../platform/sdl/Main.cpp)
+Windows uses Win32 input and window placement, Vulkan presentation, XAudio2, and native file dialogs. The macOS and Linux host uses SDL3 windowing, asynchronously selected native save paths and SDL3 audio streams. On Linux the file picker depends on the desktop environment. Use `--load <file>` to open an `.antx`, `.colony`, `.ANT` or `.SIM` file directly in the SDL host. `--offline-audio` uses the device-free backend. The host can run with no sound archive. Alt+Enter toggles borderless fullscreen in the SDL host. [SDL dialog behavior](https://wiki.libsdl.org/SDL3/SDL_ShowOpenFileDialog) · [SDL host source](../platform/sdl/Main.cpp)
 
 The SDL host creates a Vulkan window and uses the same indexed and depth shaders as Win32. Interactive builds require Vulkan headers and `glslc`, and interactive runs require a compatible hardware GPU and Vulkan driver. On macOS, install a Vulkan loader and a portability driver such as MoltenVK. Existing launch scripts can still pass `--renderer vulkan`. The headless build does not need a GPU. [Shared presenter](../native/VulkanPresenter.cpp) · [SDL Vulkan surface](../platform/sdl/VulkanSurface.cpp)
 

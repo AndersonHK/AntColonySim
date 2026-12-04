@@ -666,15 +666,18 @@ void ColonySimulation::writeDos(DosSimSave &save) const {
         }
         for (const auto &egg : group.brood) {
             auto at = egg.at;
+            auto plane = i + 1;
             if (egg.carrier) {
                 const auto carrier = std::ranges::find(group.ants, *egg.carrier, &Worker::id);
                 if (carrier != group.ants.end() && (isBreeder(carrier->caste) ||
                     (carrier->caste == 0x10 && carrier->inside && carrier->nestSide == side)))
                     continue;
-                if (carrier != group.ants.end() && carrier->inside && carrier->nestSide == side)
+                if (carrier != group.ants.end()) {
                     at = carrier->at;
+                    plane = carrier->inside ? index(carrier->nestSide) + 1 : 0;
+                }
             }
-            rosters[i + 1].push_back({at, color + egg.stage, DosMode::Egg, 0});
+            rosters[plane].push_back({at, color + egg.stage, DosMode::Egg, 0});
         }
         const auto &census = group.census;
         const auto dormantQueens =

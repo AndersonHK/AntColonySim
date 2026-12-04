@@ -5,6 +5,7 @@
 #include "../foundation/Scenario.h"
 #include "../foundation/YardLife.h"
 #include "../foundation/SimulationClock.h"
+#include "../foundation/PatchExecutor.h"
 #include "../foundation/DosSimSave.h"
 #include "../foundation/ScoreRules.h"
 #include "LocalView.h"
@@ -23,7 +24,7 @@ class LocalWorldRenderer;
 struct EditionProfile;
 struct YellowPose {
     CombatPosition position;
-    int direction;
+    int direction, bodyType;
     bool fighting;
 };
 struct WorldOrder {
@@ -55,11 +56,16 @@ struct ColonyStatusScore {
     std::array<int, 8> percentages{}; // Q8.8 percentage points.
     std::optional<ScoreResult> total;
 };
+struct PatchTiming {
+    GridPoint patch;
+    std::chrono::nanoseconds elapsed;
+};
 
 class QuickGame {
   public:
-    QuickGame(const Resources &resources, std::uint16_t seed, GameMode mode = GameMode::Quick);
-    QuickGame(const Resources &resources, YardCampaign yard, GameMode mode);
+    QuickGame(const Resources &resources, std::uint16_t seed, GameMode mode = GameMode::Quick,
+              std::size_t workers = 0);
+    QuickGame(const Resources &resources, YardCampaign yard, GameMode mode, std::size_t workers = 0);
     ~QuickGame();
     QuickGame(const QuickGame &) = delete;
     QuickGame &operator=(const QuickGame &) = delete;
@@ -81,6 +87,11 @@ class QuickGame {
         return view_.colony();
     }
     [[nodiscard]] const ColonySimulation &simulation() const;
+    [[nodiscard]] const ColonySimulation &simulationAt(int x, int y) const;
+    void setPatchProfiling(bool enabled) noexcept { profilePatches_ = enabled; }
+    [[nodiscard]] std::span<const PatchTiming> lastPatchTimings() const noexcept {
+        return profilePatches_ ? std::span<const PatchTiming>{patchTimings_} : std::span<const PatchTiming>{};
+    }
     [[nodiscard]] GameMode mode() const noexcept {
         return mode_;
     }
@@ -140,7 +151,12 @@ class QuickGame {
         return actions_;
     }
     [[nodiscard]] DosSimSave toDos() const;
-    [[nodiscard]] static std::unique_ptr<QuickGame> fromDos(const Resources &, const DosSimSave &);
+    [[nodiscard]] static std::unique_ptr<QuickGame> fromDos(const Resources &, const DosSimSave &,
+                                                           std::size_t workers = 0);
+    [[nodiscard]] std::vector<std::uint8_t> toNative(std::span<const std::uint8_t> desktop = {}) const;
+    [[nodiscard]] static std::unique_ptr<QuickGame> fromNative(const Resources &,
+                          std::span<const std::uint8_t>, std::size_t workers = 0,
+                          std::vector<std::uint8_t> *desktop = nullptr);
     [[nodiscard]] std::uint8_t groundAt(int x, int y) const;
     [[nodiscard]] bool houseTerrain() const;
     [[nodiscard]] std::uint8_t lifeAt(int x, int y) const;
@@ -169,17 +185,24 @@ class QuickGame {
     [[nodiscard]] std::array<int, 2> viewOrigin() const;
     Nest::StepResult update(std::chrono::milliseconds delta, bool stopAtPlayerEvent = false);
     void render(std::span<std::uint32_t> frame, int yellowEggStage = -1, int scentLayer = -1,
-                const YellowPose *pose = nullptr, bool firstBrood = false) const;
+                const YellowPose *pose = nullptr, bool firstBrood = false,
+                const CombatPosition *deathAt = nullptr) const;
     void renderViewport(std::span<std::uint32_t> frame, int frameWidth, int frameHeight,
                         int yellowEggStage, int scentLayer, const YellowPose *pose,
-                        bool firstBrood) const;
+                        bool firstBrood, const CombatPosition *deathAt = nullptr) const;
     [[nodiscard]] std::span<const std::uint8_t, 4096> heatTileIndices() const noexcept;
     static constexpr int width = LocalView::width, height = LocalView::height;
 
   private:
-    struct Patch;
+    struct Patch {
+        Patch(std::uint16_t seed, Nest::Start start, const std::vector<std::uint8_t> &sine,
+              GameMode mode, const std::optional<RaidPolicy> &raidPolicy, bool redOpening = false);
+        SurfaceWorld world;
+        Nest nest;
+        ColonySimulation colony;
+    };
     QuickGame(const Resources &resources, YardCampaign yard, GameMode mode, EditionProfile profile,
-              bool redOpening);
+              bool redOpening, std::size_t workers, bool initializePatches = true);
     GameMode mode_;
     std::optional<ScoreRules> scoreRules_;
     std::optional<RaidPolicy> raidPolicy_;
@@ -190,7 +213,12 @@ class QuickGame {
     ExperimentalTool tool_ = ExperimentalTool::Food;
     std::optional<int> importedToolCode_;
     std::vector<std::uint8_t> sine_;
-    std::unique_ptr<Patch> patch_;
+    std::array<std::unique_ptr<Patch>, YardCampaign::patchCount> yardPatches_;
+    std::unique_ptr<Patch> singlePatch_;
+    Patch *patch_{};
+    PatchExecutor patchExecutor_;
+    std::array<PatchTiming, YardCampaign::patchCount> patchTimings_{};
+    bool profilePatches_{};
     SimulationClock clock_;
     std::uint64_t actions_{};
     bool automaticMating_{};
@@ -210,7 +238,10 @@ class QuickGame {
     void reconcilePlayerStep(Nest::Ant previous, Nest::StepResult step);
     bool applyMate();
     bool applyTransfer(int x, int y);
-    void advanceYard();
+    void buildPatches(bool redOpening, bool imported);
+    [[nodiscard]] bool settleQueen(GridPoint at, bool red, const YardFounder &founder);
+    Nest::StepResult advanceYardTurn();
+    void advanceFlight(std::size_t index);
     void updateTutorial(Nest::StepResult step, Nest::Ant previous);
     void provision(GridPoint near, unsigned rations);
 };

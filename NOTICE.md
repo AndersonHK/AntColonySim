@@ -4,7 +4,7 @@ AntColonySim is an unofficial native fan remake for the original DOS edition of 
 
 A compatible original installation supplies the game's graphics, fonts, music, sound effects and dialogs. Keep the installation and any imported data local. [Data requirements](docs/resources.md)
 
-The gameplay screenshot in the README shows AntColonySim running with the player's DOS data. The depicted SimAnt artwork belongs to its original rights holders and falls outside the project's MIT grant.
+The gameplay screenshots in the README show AntColonySim running with the player's DOS data. The depicted SimAnt artwork belongs to its original rights holders and falls outside the project's MIT grant.
 
 Anderson Klein licenses the project contributions he controls under MIT, including code, documentation and his rights in the AI-assisted AntColonySim icon. Original game content and third-party trademarks belong to their respective holders. [MIT License](LICENSE) · [Artwork provenance](docs/source-release-review.md#application-icon)
 

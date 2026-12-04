@@ -1,4 +1,5 @@
 #include "ColonySimulation.h"
+#include "NativeSnapshot.h"
 
 #include <algorithm>
 #include <utility>
@@ -103,6 +104,8 @@ bool ColonySimulation::CaterpillarOrganism::decode(std::span<const std::int64_t>
         body.emplace(std::move(cells), static_cast<GridDirection>(fields[3]));
         while (body->health() > static_cast<unsigned>(fields[2]))
             body->strike();
+    } else {
+        body.reset();
     }
     random = GameRandom(static_cast<std::uint16_t>(fields[0]));
     hunted = fields[1] != 0;
@@ -128,6 +131,34 @@ void ColonySimulation::registerWildlife() {
         wildlife_.restore({spiderSpecies, wildlifeIdPrefix | spiderSpecies, {}}));
     caterpillarActor_ = static_cast<CaterpillarOrganism *>(
         wildlife_.restore({caterpillarSpecies, wildlifeIdPrefix | caterpillarSpecies, {}}));
+}
+
+void ColonySimulation::writeWildlifeSnapshot(SnapshotWriter &writer) const {
+    const auto records = wildlife_.snapshot();
+    writer.count(records.size());
+    for (const auto &record : records) {
+        writer.u16(record.species);
+        writer.u64(record.id);
+        writer.count(record.fields.size());
+        for (const auto field : record.fields)
+            writer.i64(field);
+    }
+}
+
+void ColonySimulation::readWildlifeSnapshot(SnapshotReader &reader) {
+    if (reader.count(2) != 2)
+        throw SnapshotError("Invalid wildlife record count");
+    const auto restore = [&](auto &actor, SpeciesId species, std::size_t maxFields) {
+        if (reader.u16() != species || reader.u64() != (wildlifeIdPrefix | species))
+            throw SnapshotError("Invalid wildlife species or ID");
+        std::vector<std::int64_t> fields(reader.count(maxFields));
+        for (auto &field : fields)
+            field = reader.i64();
+        if (fields.empty() || !actor.decode(fields))
+            throw SnapshotError("Invalid wildlife state");
+    };
+    restore(*spiderActor_, spiderSpecies, 11);
+    restore(*caterpillarActor_, caterpillarSpecies, 4 + 2 * Caterpillar::maximumSegments);
 }
 
 } // namespace antcolonysim

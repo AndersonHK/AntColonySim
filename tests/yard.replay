@@ -1,0 +1,127 @@
+# Load a seeded DOS campaign through the scenario chooser's Load button.
+fixture contested-yard campaign
+workers 1
+click 320 240
+key Enter
+choose campaign
+key L
+tick 275
+expect event == load
+expect mode == full
+expect yard-patch == 11,8
+expect queen-reserve == 2
+
+# Place a queen in each of two red patches without moving the controlled ant.
+watch 10 8
+expect patch-black-queen == no
+expect patch-red-queen == yes
+click 112 8
+click 112 25
+expect yard-mode == 0
+remember outdoor frame
+click 404 357
+expect yard-mode == 2
+expect frame != $outdoor
+click 442 233
+expect yard-patch == 11,8
+expect queen-reserve == 1
+expect patch-black-queen == yes
+expect patch-red-queen == yes
+watch 10 9
+expect patch-black-queen == no
+expect patch-red-queen == yes
+click 404 357
+click 432 243
+expect queen-reserve == 0
+expect patch-black-queen == yes
+expect patch-red-queen == yes
+
+# The first queen is still alone. Try to transfer before her brood is available.
+watch 10 8
+expect patch-black-adults == 1
+expect patch-black-eggs == 0
+expect patch-player == no
+click 442 233
+expect yard-patch == 11,8
+expect yard-mode == 2
+expect patch-black-adults == 1
+expect patch-player == no
+
+# Transfer hatches the first colony's egg. The second stays alive offscreen.
+tick 125 32
+expect patch-black-eggs == 1
+expect patch-black-hatched == 0
+click 442 233
+expect yard-patch == 10,8
+expect yard-mode == -1
+expect patch-black-eggs == 0
+expect patch-black-hatched == 1
+expect patch-black-adults == 1
+expect patch-player == yes
+watch 11 8
+expect patch-player == no
+expect patch-black-adults == 2
+watch 10 9
+remember before-offscreen patch-turns
+tick 127 27
+expect patch-turns > $before-offscreen
+expect patch-black-queen == yes
+expect patch-red-queen == yes
+
+# Save through the File menu with the Strategic Yard in front.
+click 112 8
+click 112 55
+expect yard-mode == 2
+remember checkpoint session
+choose checkpoint
+click 20 8
+click 20 100
+expect event == save-as
+
+# First continuation keeps the Yard visible and renders it during the updates.
+remember before-yard patch-turns
+tick 127 13
+remember yard-frame frame
+tick 127 19
+expect patch-turns > $before-yard
+remember after-yard-turns patch-turns
+remember after-yard state
+remember after-yard-session session
+
+# Reload and bring Edit forward without transferring or changing worker count.
+choose checkpoint
+click 20 8
+click 20 70
+expect event == load
+expect session == $checkpoint
+expect yard-mode == 2
+menu W
+key Enter
+expect yard-mode == -1
+expect yard-patch == 10,8
+tick 127 13
+expect frame != $yard-frame
+tick 127 19
+expect patch-turns == $after-yard-turns
+expect state == $after-yard
+expect patch-black-queen == yes
+expect patch-red-queen == yes
+
+# Restore the same panel selection and compare the complete native session.
+click 112 8
+click 112 55
+expect yard-mode == 2
+expect session == $after-yard-session
+
+# Repeat with the Strategic Yard visible and four patch worker lanes.
+workers 4
+choose checkpoint
+click 20 8
+click 20 70
+expect event == load
+expect session == $checkpoint
+tick 127 13
+expect frame == $yard-frame
+tick 127 19
+expect session == $after-yard-session
+expect device-opens == 0

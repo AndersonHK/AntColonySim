@@ -1,5 +1,7 @@
 #include "foundation/Autosave.h"
 #include "foundation/DosSimSave.h"
+#include "foundation/NativeSnapshot.h"
+#include "foundation/SnapshotFiles.h"
 #include "native/DisplayScaleSettings.h"
 #include "platform/SaveFiles.h"
 #include "platform/UserDirectories.h"
@@ -26,10 +28,13 @@ public:
 
     ~Fixture() {
         std::error_code error;
-        const auto stage = directory / ".ant-autosave-rotation";
-        for (fs::directory_iterator it(stage, error), end; !error && it != end; it.increment(error))
-            fs::remove(it->path(), error);
-        error.clear();
+        for (const auto *name : {".ant-autosave-rotation", ".antx-autosave-rotation"}) {
+            const auto stage = directory / name;
+            for (fs::directory_iterator it(stage, error), end; !error && it != end; it.increment(error))
+                fs::remove(it->path(), error);
+            fs::remove(stage, error);
+            error.clear();
+        }
         for (fs::directory_iterator it(directory, error), end; !error && it != end; it.increment(error))
             fs::remove(it->path(), error);
         fs::remove(directory, error);
@@ -60,9 +65,16 @@ void checkProfileDiscovery() {
                 storage::create(legacy.directory / "Manual.Ant", {}) &&
                 initialSaveDirectory(current.directory, legacy.directory) == legacy.directory,
             "A lock file hid the legacy save folder");
-    require(storage::create(current.directory / "Current.SIM", {}) &&
-                initialSaveDirectory(current.directory, legacy.directory) == current.directory,
-            "An existing public save did not select the public save folder");
+    for (const auto *name : {"Current.SIM", "Current.CoLoNy", "Current.AnTx"}) {
+        const auto save = current.directory / name;
+        require(storage::create(save, {}) &&
+                    initialSaveDirectory(current.directory, legacy.directory) == current.directory,
+                "An existing public save did not select the public save folder");
+        storage::remove(save);
+    }
+    storage::remove(legacy.directory / "Manual.Ant");
+    require(initialSaveDirectory(current.directory / "missing", legacy.directory) == legacy.directory,
+            "An existing legacy save folder was hidden by a missing public folder");
 
     const auto chosen = legacy.directory / "prepared data";
     const auto adjacent = current.directory / "adjacent data";
@@ -73,6 +85,56 @@ void checkProfileDiscovery() {
     require(startupDataDirectory({}, adjacent, current.directory) ==
                 (environment.empty() ? fs::absolute(chosen) : environment),
             "Startup data did not use the remembered folder or explicit environment precedence");
+}
+
+void checkNativeStorage() {
+    using namespace antcolonysim;
+    using Generation = AutosaveGeneration;
+    const auto snapshot = [](std::uint8_t turn) {
+        const std::array sample{turn};
+        const std::array sections{NativeSnapshot::Section{0, sample}};
+        return NativeSnapshot::write(sample, sections);
+    };
+    const Fixture fixture;
+    const AutosaveStore store(fixture.directory);
+    const auto priorNative = fixture.directory / "Autosave.CoLoNy";
+    const auto priorDos = fixture.directory / "Autosave.ANT";
+    const auto first = snapshot(1);
+    require(isNativeSavePath(priorNative) && !isCurrentNativeSavePath(priorNative) &&
+                storage::create(priorNative, first), "Could not prepare the earlier native autosave");
+    const DosSimSave dos;
+    saveDosSimSave(priorDos, dos);
+    require(store.contains(nativeSavePath(fixture.directory / "autosave")) &&
+                !store.contains(fixture.directory.parent_path() / "Autosave.antx"),
+            "The recovery names were not reserved in the right directory");
+
+    const auto manual = fixture.directory / "New game";
+    const auto target = manual.parent_path() / "New game.antx";
+    require(nativeSavePath(manual) == target && isCurrentNativeSavePath(target),
+            "An unnamed native save did not acquire the .antx extension");
+    saveNativeFile(manual, first);
+    for (const auto &selection : {target, priorNative, priorDos}) {
+        bool rejected{};
+        try {
+            saveNativeFile(selection, snapshot(9), selection != target);
+        } catch (const std::runtime_error &) {
+            rejected = true;
+        }
+        require(rejected, "A native save overwrote a prior format or an unconfirmed target");
+    }
+
+    for (std::uint8_t turn = 2; turn <= 5; ++turn)
+        require(store.save(snapshot(turn)) == AutosaveResult::Saved, "A native checkpoint could not rotate");
+    require(store.path(Generation::Current).filename() == "Autosave.antx" &&
+                store.path(Generation::Old).filename() == "Autosave.old.antx" &&
+                store.path(Generation::Older).filename() == "Autosave.older.antx" &&
+                loadNativeFile(store.path(Generation::Current)) == snapshot(5) &&
+                loadNativeFile(store.path(Generation::Old)) == snapshot(4) &&
+                loadNativeFile(store.path(Generation::Older)) == snapshot(3),
+            "The native .antx checkpoint names or generations were wrong");
+    require(loadNativeFile(target) == first && loadNativeFile(priorNative) == first &&
+                loadDosSimSave(priorDos) == dos,
+            "Native autosave rotation modified a named save or a prior format");
 }
 
 void checkDisplayScaleSettings() {
@@ -130,9 +192,10 @@ void checkDisplayScaleSettings() {
 void checkPortableStorage() {
     using namespace antcolonysim;
     checkProfileDiscovery();
+    checkNativeStorage();
     checkDisplayScaleSettings();
     const Fixture fixture;
-    AutosaveStore store(fixture.directory);
+    AutosaveStore store(fixture.directory, AutosaveFormat::Dos);
     DosSimSave snapshot;
     for (int turn = 1; turn <= 3; ++turn) {
         snapshot.set("GameTime", turn);

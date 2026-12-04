@@ -18,8 +18,14 @@ class YardLife {
                      std::optional<GridPoint> swarmAnchor = std::nullopt);
     void readDos(const DosSimSave &save);
     void writeDos(DosSimSave &save) const;
+    void readSnapshot(SnapshotReader &reader);
+    void writeSnapshot(SnapshotWriter &writer) const;
     void step(GridPoint patch, GameMode mode, bool sold, bool indoor, SurfaceWorld &surface,
               ColonySimulation &colony, YardCampaign &campaign);
+    struct TurnEffects { bool fallingRain{}, footStrike{}; };
+    [[nodiscard]] TurnEffects stepFull(YardCampaign &campaign);
+    void applyPatchEffects(GridPoint patch, TurnEffects effects, SurfaceWorld &surface,
+                           ColonySimulation &colony) const;
     void resetPatch() noexcept;
     bool raining() const noexcept {
         return rainTurns_ > 0;
@@ -34,6 +40,9 @@ class YardLife {
     std::array<YardSprite, 6> sprites(bool houseView) const;
     std::optional<GridPoint> foot() const {
         return foot_;
+    }
+    std::optional<GridPoint> foot(GridPoint patch) const {
+        return !footPatch_ || *footPatch_ == patch ? foot_ : std::nullopt;
     }
     unsigned rainSounds() const noexcept {
         return rainSounds_;
@@ -85,9 +94,11 @@ class YardLife {
         int frame{};
         unsigned nextArrival{};
         Flight flight{Flight::Absent};
+        std::optional<GridPoint> targetPatch;
         bool active() const noexcept { return flight != Flight::Absent; }
-        void step(unsigned turn, GridPoint current, GridPoint swarmAnchor, YardCampaign &yard,
-                  GameRandom &random);
+        void locateTarget(GridPoint swarmAnchor, std::optional<GridPoint> fallback) noexcept;
+        void step(unsigned turn, std::optional<GridPoint> swarmSite, GridPoint swarmAnchor,
+                  YardCampaign &yard, GameRandom &random);
     } bird_;
     GridPoint human_{};
     int node_{}, nodeFrame_{}, humanFrame_{}, humanDir_{}, humanTurn_{}, stand_{};
@@ -97,10 +108,12 @@ class YardLife {
     GridPoint lastMow_{}, mowerAt_{};
     std::array<unsigned, 12> grass_{};
     std::optional<GridPoint> foot_;
-    void advanceHuman(GridPoint, GameMode, ColonySimulation &, YardCampaign &);
+    std::optional<GridPoint> footPatch_;
+    bool advanceHuman(std::optional<GridPoint> current, GameMode mode);
+    void applyFoot(GridPoint patch, ColonySimulation &colony) const;
     void advanceOutdoorItinerary(GridPoint at, GameMode mode);
-    void advancePets(GridPoint, YardCampaign &);
-    void advanceRain(bool, SurfaceWorld &, ColonySimulation &);
+    void advancePets(std::optional<GridPoint> swarmSite, YardCampaign &);
+    bool advanceRain(bool indoor, SurfaceWorld *surface, ColonySimulation *colony);
     int mowDirection(GridPoint);
 };
 } // namespace antcolonysim

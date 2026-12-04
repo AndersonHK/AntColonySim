@@ -2,6 +2,8 @@
 #include "Opening.h"
 #include "DosSimPoint.h"
 #include "GameDesktop.h"
+#include "SessionFiles.h"
+#include "NativeSnapshot.h"
 #include "Resources.h"
 #include "LocalTables.h"
 #include "foundation/Soundtrack.h"
@@ -10,12 +12,13 @@
 #include "native/AudioCueQueue.h"
 #include "SurfaceWorld.h"
 #include "QuickGame.h"
+#include "Replay.h"
 #include "DosSimSave.h"
 #include "platform/UserDirectories.h"
 #include <chrono>
 #include <algorithm>
 #include <array>
-#include <chrono>
+#include <charconv>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -82,6 +85,12 @@ void checkEventPictures(const antcolonysim::Resources &);
 void checkYardLife(const antcolonysim::Resources &);
 void checkColonyTraffic(const antcolonysim::Resources&);
 void checkQueenCare();
+void checkNativeSession(const antcolonysim::Resources &);
+void checkNativeEnvelope();
+void checkLongNativeSession(const antcolonysim::Resources &, unsigned ticks);
+void benchmarkNativeSession(const antcolonysim::Resources &, unsigned ticks, std::size_t workers);
+void benchmarkSavedSession(const antcolonysim::Resources &, const std::filesystem::path &,
+                           unsigned ticks, std::size_t workers);
 namespace {
 using namespace antcolonysim;
 using namespace std::chrono_literals;
@@ -123,9 +132,6 @@ void check(const std::filesystem::path& data, const std::filesystem::path& outpu
     checkRoomImport();
     checkEventComposition();
     checkSimulationArchitecture(resources);
-#ifdef _WIN32
-    checkWindowPresentation();
-#endif
     checkMap(resources);
     checkEventAnimation();
     checkEnvironmentalEffects();
@@ -134,6 +140,7 @@ void check(const std::filesystem::path& data, const std::filesystem::path& outpu
     checkEncounter(resources);
     checkColonyTraffic(resources);
     checkQueenCare();
+    checkNativeSession(resources);
 
     checkResources(data,resources);
     checkTiles(resources);
@@ -264,6 +271,23 @@ void check(const std::filesystem::path& data, const std::filesystem::path& outpu
 void verifySession(const std::filesystem::path &path, const std::filesystem::path &data) {
     const Resources resources(data);
     const auto start = std::chrono::steady_clock::now();
+    if (isNativeSavePath(path)) {
+        auto loaded = loadSessionFile(resources, path);
+        const auto elapsed = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
+        const auto bytes = loadNativeFile(path);
+        const auto canonical = loaded.game->toNative(loaded.options);
+        if (NativeSnapshot::read(bytes).storedRules() == NativeSnapshot::rulesVersion) {
+            require(canonical == bytes, "Native state changed during load");
+        } else {
+            std::vector<std::uint8_t> options;
+            auto migrated = QuickGame::fromNative(resources, canonical, 1, &options);
+            require(migrated->toNative(options) == canonical, "Migrated native state changed during reload");
+        }
+        std::cout << "restored_turns=" << loaded.game->turns() << " bytes=" << bytes.size()
+                  << " load_ms=" << elapsed << '\n';
+        return;
+    }
     const auto saved = loadDosSimSave(path);
     const auto restored = QuickGame::fromDos(resources, saved);
     const auto elapsed =
@@ -289,6 +313,7 @@ void verifySession(const std::filesystem::path &path, const std::filesystem::pat
 namespace {
 
 void coreOnly() {
+    checkNativeEnvelope();
     checkSimulationArchitectureCore();
     checkLocalTables();
     checkRoomScenes();
@@ -325,6 +350,16 @@ std::filesystem::path defaultData() {
     throw std::runtime_error("Supply an external data directory or set ANTCOLONYSIM_DATA.");
 }
 
+template <class Integer>
+Integer benchmarkNumber(const std::filesystem::path &arg, const char *label) {
+    const auto text = arg.string();
+    Integer value{};
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc{} || end != text.data() + text.size() || value == 0)
+        throw std::runtime_error(std::string(label) + " must be a positive integer.");
+    return value;
+}
+
 } // namespace
 
 #ifdef _WIN32
@@ -336,6 +371,79 @@ int main(int argc, char** argv) {
         const auto option = argc >= 2 ? std::filesystem::path(argv[1]) : std::filesystem::path{};
         if (argc == 2 && option == "--core-only") {
             coreOnly();
+            return 0;
+        }
+#ifdef _WIN32
+        if (option == "--window-presentation") {
+            if (argc != 2) {
+                std::cerr << "Usage: AntColonySimCheck --window-presentation\n";
+                return 2;
+            }
+            checkWindowPresentation();
+            return 0;
+        }
+#endif
+        if (option == "--replay") {
+            if (argc < 3 || argc > 4) {
+                std::cerr << "Usage: AntColonySimCheck --replay <script> [prepared data directory]\n";
+                return 2;
+            }
+            runReplay(argv[2], argc == 4 ? std::filesystem::path(argv[3]) : defaultData());
+            return 0;
+        }
+        if (option == "--check-native") {
+            if (argc > 3) {
+                std::cerr << "Usage: AntColonySimCheck --check-native [prepared data directory]\n";
+                return 2;
+            }
+            checkNativeSession(antcolonysim::Resources(argc == 3 ? std::filesystem::path(argv[2]) : defaultData()));
+            return 0;
+        }
+        if (option == "--check-native-soak") {
+            if (argc < 3 || argc > 4) {
+                std::cerr << "Usage: AntColonySimCheck --check-native-soak <ticks> [prepared data directory]\n";
+                return 2;
+            }
+            const auto ticks = benchmarkNumber<unsigned>(argv[2], "Ticks");
+            checkLongNativeSession(
+                antcolonysim::Resources(argc == 4 ? std::filesystem::path(argv[3]) : defaultData()), ticks);
+            return 0;
+        }
+        if (option == "--benchmark") {
+            if (argc < 4 || argc > 5) {
+                std::cerr << "Usage: AntColonySimCheck --benchmark <ticks> <workers> [prepared data directory]\n";
+                return 2;
+            }
+            const auto ticks = benchmarkNumber<unsigned>(argv[2], "Ticks");
+            const auto workers = benchmarkNumber<std::size_t>(argv[3], "Workers");
+            benchmarkNativeSession(antcolonysim::Resources(argc == 5 ? std::filesystem::path(argv[4]) : defaultData()),
+                                   ticks, workers);
+            return 0;
+        }
+        if (option == "--benchmark-save") {
+            if (argc < 5 || argc > 6) {
+                std::cerr << "Usage: AntColonySimCheck --benchmark-save <native Full Game save> "
+                             "<ticks> <default|workers> [prepared data directory]\n";
+                return 2;
+            }
+            const auto ticks = benchmarkNumber<unsigned>(argv[3], "Ticks");
+            const auto workers = std::filesystem::path(argv[4]) == "default"
+                ? std::size_t{0} : benchmarkNumber<std::size_t>(argv[4], "Workers");
+            benchmarkSavedSession(antcolonysim::Resources(argc == 6 ? std::filesystem::path(argv[5]) : defaultData()),
+                                  argv[2], ticks, workers);
+            return 0;
+        }
+        if (argc >= 2 && option == "--import-dos") {
+            if (argc != 4 && argc != 5)
+                throw std::runtime_error("Usage: --import-dos <input.ant> <new.antx> [data directory]");
+            const antcolonysim::Resources resources(argc == 5 ? std::filesystem::path(argv[4]) : defaultData());
+            const auto target = antcolonysim::nativeSavePath(argv[3]);
+            const auto source = antcolonysim::loadDosSimSave(argv[2]);
+            const auto game = antcolonysim::QuickGame::fromDos(resources, source);
+            antcolonysim::GameDesktop desktop(resources, 30);
+            desktop.begin(*game);
+            desktop.readDosOptions(*game, source);
+            antcolonysim::saveNativeFile(target, game->toNative(desktop.nativeOptions()), false);
             return 0;
         }
         if (argc >= 2 && option == "--verify-session") {

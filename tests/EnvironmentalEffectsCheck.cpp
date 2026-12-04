@@ -1,5 +1,6 @@
 #include "ColonySimulation.h"
 #include "DosSimSave.h"
+#include "NativeSnapshot.h"
 
 #include <limits>
 #include <stdexcept>
@@ -61,6 +62,23 @@ void checkNativeScentReadout() {
         colony.step();
     require(colony.scent(Side::Black, false, target.x, target.y) == 509 && colony.alarmScent(neighbor) == 37,
             "The runtime scent readouts lost odd levels after evaporation or diffusion");
+
+    SnapshotWriter snapshot;
+    world.writeSnapshot(snapshot);
+    nest.writeSnapshot(snapshot);
+    colony.writeSnapshot(snapshot);
+    SurfaceWorld restoredWorld(seed);
+    Nest restoredNest(restoredWorld, Nest::Start{0, 0, false});
+    ColonySimulation restored(restoredWorld, restoredNest, {}, GameMode::Experimental);
+    SnapshotReader reader(snapshot.data());
+    restoredWorld.readSnapshot(reader);
+    restoredNest.readSnapshot(reader);
+    restored.readSnapshot(reader);
+    reader.finish();
+    require(restored.scent(Side::Black, false, target.x, target.y) == 509 &&
+                restored.alarmScent(neighbor) == 37,
+            "A native checkpoint rounded odd scent concentrations");
+
     colony.writeDos(save);
     require(save.get("PherMapBN", scentOffset(target)) == 254 && save.get("PherMapA", scentOffset(neighbor)) == 18,
             "The DOS boundary did not encode the native odd levels in their compatible byte bins");
@@ -125,6 +143,7 @@ void checkSurfaceImpacts() {
     SurfaceWorld world(seed);
     Nest nest(world);
     ColonySimulation colony(world, nest, {}, GameMode::Experimental);
+    const auto nestBody = nest.yellow();
     require(nest.command(world.lastEntranceColumn(false), 0),
             "Surface impact fixture could not target the exit");
     for (int t = 0; t < 64 && nest.yellow().underground; ++t)
@@ -158,6 +177,8 @@ void checkSurfaceImpacts() {
                 colony.encounters().deaths == 2 && colony.fightingPlayer() &&
                 world.life(player.x, player.y) == 0,
             "Foot impact did not record one controlled-ant death at the impact location");
+    require(colony.addAnt({nestBody.x, nestBody.y}, true, Side::Black, Side::Black),
+            "Surface impact fixture could not add a replacement worker in the nest");
     colony.step();
     const auto replacement = nest.yellow();
     require(colony.encounters().rebirths == 1 && replacement.underground &&

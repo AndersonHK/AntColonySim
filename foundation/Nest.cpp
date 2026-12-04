@@ -86,9 +86,10 @@ Nest::Nest(SurfaceWorld &surface, Start start) : surface_(surface), playerActive
         placeQueen(Colony::Red, redEntrance);
     if (start.black)
         placeQueen(Colony::Black, blackEntrance);
+    if (start.black)
+        birthplace_ = yellow_;
     if (playerActive_ && start.black) {
         black_.life[yellow_.x][yellow_.y] = yellowLife;
-        birthplace_ = yellow_;
     } else if (playerActive_) {
         controlledCaste_ = Caste::NewQueen;
         const auto site = chooseFounderSite(random, [&](GridPoint at) {
@@ -134,7 +135,8 @@ bool Nest::rebirth() {
     if (!playerActive_)
         return false;
     Position at{birthplace_.x,birthplace_.y};
-    if (flooded(at.y) || (black_.life[at.x][at.y] != 0 && black_.life[at.x][at.y] != yellowLife)) {
+    if (at.y < 1 || flooded(at.y) || black_.ground[at.x][at.y] >= 0x20 ||
+        (black_.life[at.x][at.y] != 0 && black_.life[at.x][at.y] != yellowLife)) {
         bool found=false;
         for(int radius=1;radius<width && !found;++radius)
             for(int y=std::max(1,birthplace_.y-radius);y<=std::min(height-1,birthplace_.y+radius) && !found;++y)
@@ -360,6 +362,53 @@ void Nest::placeQueen(Colony colony, int entranceColumn) {
     auto &occupants = layer(colony).life;
     occupants[chamber.head.column][chamber.head.row] = static_cast<std::uint8_t>(marker);
     occupants[chamber.abdomen.column][chamber.abdomen.row] = static_cast<std::uint8_t>(marker + 8);
+}
+
+bool Nest::settleQueen(Colony colony) {
+    constexpr int chamberRow = 6;
+    constexpr int east = static_cast<int>(GridDirection::East);
+    if (flooded(chamberRow))
+        return false;
+
+    const bool red = colony == Colony::Red;
+    auto &room = layer(colony);
+    auto random = surface_.random();
+    constexpr int first = construction::minimumShaftColumn;
+    constexpr int count = construction::maximumShaftColumn - first + 1;
+    const int preferred = random.draw(count);
+    for (int offset = 0; offset < count; ++offset) {
+        const int column = first + (preferred + offset) % count;
+        const auto vacant = [&](int x, int y) {
+            return !room.life[x][y] && !room.brood[x][y] &&
+                   (room.ground[x][y] < 0x20 || dirt(room.ground[x][y]));
+        };
+        bool shaftVacant = true;
+        for (int row = 1; row <= chamberRow; ++row)
+            shaftVacant &= vacant(column, row);
+        if (!shaftVacant || !vacant(column + 1, chamberRow) || !vacant(column + 2, chamberRow))
+            continue;
+        const auto mouth = surface_.entrance(red, column);
+        if (mouth && (!surface_.isEntrance(mouth->x, mouth->y) || surface_.life(mouth->x, mouth->y) ||
+                      surface_.broodAt(mouth->x, mouth->y)))
+            continue;
+        if (!mouth && !surface_.placeStartingEntrance(red, column))
+            continue;
+
+        room.ground[column][0] = tunnelMouth;
+        for (int row = 1; row <= chamberRow; ++row)
+            if (dirt(room.ground[column][row]))
+                dig(colony, {column, row});
+        for (int dx = 1; dx <= 2; ++dx)
+            if (dirt(room.ground[column + dx][chamberRow]))
+                dig(colony, {column + dx, chamberRow});
+        const auto marker = static_cast<unsigned>(Caste::Queen) + east + (red ? 0x80u : 0u);
+        room.life[column + 2][chamberRow] = static_cast<std::uint8_t>(marker);
+        room.life[column + 1][chamberRow] = static_cast<std::uint8_t>(marker + 8);
+        if (!red)
+            birthplace_ = {column, chamberRow, east, colony};
+        return true;
+    }
+    return false;
 }
 
 void Nest::dig(Colony colony, Position at) {

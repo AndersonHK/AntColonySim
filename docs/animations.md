@@ -4,7 +4,7 @@ The desktop uses elapsed time for modal pictures, opening screens and credits. L
 
 | Presentation | Behavior |
 | --- | --- |
-| Founding and rebirth | **Start Brood** shows the egg stages beside the resident queen before control passes to the first worker. Rebirth shows egg stages at the returned ant and can display an illustrated notification. |
+| Founding and rebirth | **Start Brood** shows the egg stages beside the resident queen before control passes to the first worker. Starvation plays a struggle at the death site. Other deaths go straight to their encounter clip or message. The camera stays at the death site until dismissal, then follows the replacement. Control from brood shows egg stages and can display an illustrated notification. |
 | Encounters and hazards | The **Events** option controls illustrated cards for encounters and hazards. Spider capture can loop until dismissed. A pit can show a sequence before the death card. |
 | Local view and Yard | Ant sprites show direction, caste, and cargo. Spider poses, caterpillar segments, brood, and fight tiles follow the current simulation. Yard views draw visible people, pets, weather, and mating swarms. |
 | Campaign ending | The Full Game victory scene precedes the final result. A defeat and a restored finished game open the result directly. |

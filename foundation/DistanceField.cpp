@@ -65,9 +65,11 @@ void DistanceField::rebuild(std::span<const std::uint8_t> passable,
     if (passable.size() != distances_.size()) {
         throw std::invalid_argument("Passability grid size does not match the distance field");
     }
-    frontier_.reserve(distances_.size());
     frontier_.clear();
     std::ranges::fill(distances_, unreachable);
+    if (targets.empty())
+        return;
+    frontier_.reserve(distances_.size());
 
     for (const auto point : targets) {
         if (!contains(point)) {

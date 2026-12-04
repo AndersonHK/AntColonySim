@@ -67,6 +67,9 @@
     <ClCompile Include="tests\ScenarioCheck.cpp" />
     <ClCompile Include="tests\ScenarioDesktopCheck.cpp" />
     <ClCompile Include="headless\Check.cpp" />
+    <ClCompile Include="headless\Replay.cpp" />
+    <ClCompile Include="headless\Benchmark.cpp" />
+    <ClCompile Include="tests\NativeSessionCheck.cpp" />
     <ClCompile Include="tests\TraversalCheck.cpp" />
     <ClCompile Include="tests\PlayerInputCheck.cpp" />
     <ClCompile Include="tests\ResourcesCheck.cpp" />

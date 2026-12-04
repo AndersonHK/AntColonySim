@@ -13,14 +13,12 @@ struct YardCensus {
     bool redPresent{};
 };
 
-[[nodiscard]] inline YardCensus censusYard(std::span<const YardPatch> patches,
-                                           std::size_t activePatch) noexcept {
+[[nodiscard]] inline YardCensus censusYard(std::span<const YardPatch> patches) noexcept {
     YardCensus census;
-    for (std::size_t i = 0; i < patches.size(); ++i) {
-        const auto &patch = patches[i];
+    for (const auto &patch : patches) {
         census.establishedBlackSites += patch.black > 0;
         census.redPresent |= patch.red != 0;
-        census.occupiedHouseSites += i != activePatch && patch.house && (patch.black || patch.red);
+        census.occupiedHouseSites += patch.house && (patch.black || patch.red);
     }
     return census;
 }

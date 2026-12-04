@@ -9,6 +9,7 @@
 #include "foundation/PatchSeeds.h"
 #include "GameDesktop.h"
 #include "SessionDialog.h"
+#include "SessionFiles.h"
 #include "AudioSettings.h"
 #include "../foundation/Autosave.h"
 
@@ -240,7 +241,7 @@ class GameWindow {
     std::optional<AutosaveStore> legacyAutosaves_;
     AutosaveScheduler autosaveClock_;
     std::future<AutosaveResult> pendingAutosave_;
-    std::shared_ptr<const DosSimSave> submitted_, saved_;
+    std::shared_ptr<const std::vector<std::uint8_t>> submitted_, saved_;
     unsigned autosavesWritten_{};
     bool autosaveWarningShown_{};
     void finishAutosave(bool wait) {
@@ -254,18 +255,7 @@ class GameWindow {
         }
     }
     bool isRecoveryFile(const std::filesystem::path &file) const {
-        if (file.empty()) return false;
-        const auto inStore = [&](const AutosaveStore &store) {
-            std::error_code ec;
-            if (!std::filesystem::equivalent(file.parent_path(), store.directory(), ec))
-                return false;
-            for (auto generation :
-                 {AutosaveGeneration::Current, AutosaveGeneration::Old, AutosaveGeneration::Older})
-                if (_wcsicmp(file.filename().c_str(), store.path(generation).filename().c_str()) == 0)
-                    return true;
-            return false;
-        };
-        return (autosaves_ && inStore(*autosaves_)) || (legacyAutosaves_ && inStore(*legacyAutosaves_));
+        return (autosaves_ && autosaves_->contains(file)) || (legacyAutosaves_ && legacyAutosaves_->contains(file));
     }
     void updateAutosave(HWND hwnd, std::chrono::milliseconds elapsed) {
         try {
@@ -275,7 +265,7 @@ class GameWindow {
                 return;
             if (!autosaves_)
                 throw std::runtime_error("The Windows settings folder is unavailable.");
-            auto snapshot = std::make_shared<const DosSimSave>(captureSave());
+            auto snapshot = std::make_shared<const std::vector<std::uint8_t>>(captureSave());
             if (saved_ && *saved_ == *snapshot)
                 return;
             submitted_ = snapshot;
@@ -301,10 +291,8 @@ class GameWindow {
     bool volumeDirty_{}, fileDialog_{};
     std::filesystem::path savePath_;
     std::unique_ptr<QuickGame> session_;
-    DosSimSave captureSave() const {
-        auto save = session_->toDos();
-        desktop_.writeDosOptions(save);
-        return save;
+    std::vector<std::uint8_t> captureSave() const {
+        return session_->toNative(desktop_.nativeOptions());
     }
     unsigned sessions_{}, foodEvents_{};
     ColonyCensus lastBlack_{}, lastRed_{};
@@ -313,17 +301,6 @@ class GameWindow {
     Clock::time_point previous_ = Clock::now();
     std::optional<std::uint16_t> seed_;
     std::optional<VulkanPresenter> vulkan_;
-    std::int64_t simulationFraction_{};
-    std::chrono::milliseconds gameElapsed(std::chrono::milliseconds elapsed) {
-        // 21 and 7 Mac ticks round up to seven and three 18.2 Hz DOS ticks.
-        // The two uncapped DOS speeds use native finite rates.
-        const int speed = desktop_.speedFactor();
-        const int factor = speed == 1 ? 325 : speed == 2 ? 759 : speed * 500;
-        simulationFraction_ += std::min<std::int64_t>(elapsed.count(), 250) * factor;
-        auto delta = std::chrono::milliseconds(simulationFraction_ / 1000);
-        simulationFraction_ %= 1000;
-        return delta;
-    }
     std::uint64_t indexedPresented_{};
     unsigned verifiedDepthFrames_{};
     bool redrawPending_ = true;
@@ -364,13 +341,13 @@ class GameWindow {
         if (volumeDirty_ && settings_.saveVolumePercent(volume_))
             volumeDirty_ = false;
     }
-    void beginSession() {
+    void beginSession(bool preserveHeldMove = false) {
         if (vulkan_)
             vulkan_->invalidate();
         ++sessions_;
         autosaveClock_.reset();
         autosaveWarningShown_ = false;
-        desktop_.begin(*session_);
+        desktop_.begin(*session_, preserveHeldMove);
         audio_.beginSession(*session_);
     }
     void leaveGame() {
@@ -392,42 +369,40 @@ class GameWindow {
         fileDialog_ = true;
         try {
             const bool save = action != DesktopAction::Load;
-            auto initial = savePath_;
-            std::filesystem::path recoveryFolder;
+            const auto recoveryFolder = autosaves_ ? autosaves_->directory() : std::filesystem::path{};
             const auto legacyFolder = legacyAutosaves_ ? legacyAutosaves_->directory()
                                                        : std::filesystem::path{};
-            if (autosaves_) {
-                recoveryFolder = autosaves_->directory();
-                if (!save) {
-                    finishAutosave(true);
-                    if (autosaves_->recover() == AutosaveResult::Busy)
-                        throw std::runtime_error(
-                            "Another AntColonySim instance is updating the autosaves. Try Load again.");
-                }
+            if (!save && autosaves_) {
+                finishAutosave(true);
+                if (autosaves_->recover() == AutosaveResult::Busy)
+                    throw std::runtime_error(
+                        "Another AntColonySim instance is updating the autosaves. Try Load again.");
+            }
+            auto initial = save ? (savePath_.empty() ? recoveryFolder : savePath_)
+                                : initialSaveDirectory(recoveryFolder, legacyFolder);
+            if (!initial.empty() && initial == recoveryFolder) {
                 std::error_code ec;
                 std::filesystem::create_directories(recoveryFolder, ec);
                 if (ec)
-                    recoveryFolder.clear();
+                    initial.clear();
             }
-            if (initial.empty())
-                initial = save ? recoveryFolder : initialSaveDirectory(recoveryFolder, legacyFolder);
             auto path = (action == DesktopAction::Save && !savePath_.empty())
                             ? std::optional{savePath_}
                             : chooseSessionPath(hwnd, save, initial, recoveryFolder,
-                                                legacyFolder.parent_path());
+                                                legacyFolder);
             if (path && save && session_) {
-                if (isRecoveryFile(*path))
+                const auto target = nativeSavePath(*path);
+                if (isRecoveryFile(target))
                     throw std::runtime_error(
                         "That file is part of the autosave history. Choose another save name.");
-                saveDosSimSave(*path, captureSave());
-                savePath_ = *path;
+                saveNativeFile(target, captureSave(), target == *path);
+                savePath_ = target;
             } else if (path && !save) {
-                const auto saved = loadDosSimSave(*path);
-                auto game = QuickGame::fromDos(resources_, saved);
-                session_ = std::move(game);
-                savePath_ = isRecoveryFile(*path) ? std::filesystem::path{} : *path;
-                beginSession();
-                desktop_.readDosOptions(*session_, saved);
+                auto loaded = loadSessionFile(resources_, *path);
+                savePath_ = isCurrentNativeSavePath(*path) && !isRecoveryFile(*path) ? *path : std::filesystem::path{};
+                session_ = std::move(loaded.game);
+                beginSession(!loaded.imported);
+                loaded.applyOptions(desktop_, *session_);
             }
         } catch (const std::exception &e) {
             showProblem(hwnd, e.what(), interactiveAudio_);
@@ -590,7 +565,7 @@ class GameWindow {
                 const auto before = session_->yellow();
                 animating = desktop_.advancePresentation(*session_, elapsed);
                 const auto event = animating ? Nest::StepResult::Idle
-                                             : session_->update(gameElapsed(elapsed), true);
+                                             : session_->update(desktop_.simulationElapsed(elapsed), true);
                 if (event == Nest::StepResult::Digging || event == Nest::StepResult::Dug)
                     play(SoundEffect::Dig);
                 else if (event == Nest::StepResult::Rejected)

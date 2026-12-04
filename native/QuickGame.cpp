@@ -17,42 +17,66 @@ std::vector<std::uint8_t> loadSineTable(const Resources &resources) {
     return std::move(*table);
 }
 } // namespace
-struct QuickGame::Patch {
-    Patch(std::uint16_t seed, Nest::Start start, const std::vector<std::uint8_t> &sine,
-          GameMode mode, const std::optional<RaidPolicy> &raidPolicy, bool redOpening = false)
-        : world(seed, start.houseLayout), nest(world, start),
-          colony(world, nest, sine, mode, mode != GameMode::Tutorial && mode != GameMode::Full,
-                 raidPolicy, redOpening) {}
-    SurfaceWorld world;
-    Nest nest;
-    ColonySimulation colony;
-};
+QuickGame::Patch::Patch(std::uint16_t seed, Nest::Start start, const std::vector<std::uint8_t> &sine,
+                        GameMode mode, const std::optional<RaidPolicy> &raidPolicy, bool redOpening)
+    : world(seed, start.houseLayout), nest(world, start),
+      colony(world, nest, sine, mode, mode != GameMode::Tutorial && mode != GameMode::Full,
+             raidPolicy, redOpening) {}
 
-QuickGame::QuickGame(const Resources &resources, std::uint16_t seed, GameMode mode)
-    : QuickGame(resources, YardCampaign(seed), mode) {}
+QuickGame::QuickGame(const Resources &resources, std::uint16_t seed, GameMode mode, std::size_t workers)
+    : QuickGame(resources, YardCampaign(seed), mode, workers) {}
 
-QuickGame::QuickGame(const Resources &resources, YardCampaign yard, GameMode mode)
+QuickGame::QuickGame(const Resources &resources, YardCampaign yard, GameMode mode, std::size_t workers)
     : QuickGame(resources, std::move(yard), mode,
-                readEditionProfile(resources.dataDirectory() / editionProfileFilename), true) {}
+                readEditionProfile(resources.dataDirectory() / editionProfileFilename), true, workers) {}
 
 QuickGame::QuickGame(const Resources &resources, YardCampaign yard, GameMode mode, EditionProfile profile,
-                     bool redOpening)
+                     bool redOpening, std::size_t workers, bool initializePatches)
     : mode_(mode), scoreRules_(std::move(profile.score)), raidPolicy_(std::move(profile.raidPolicy)),
       yard_(std::move(yard)),
       yardLife_(yard_.currentSeed(), std::move(profile.yardActors),
                 profile.yard ? std::optional{profile.yard->swarm} : std::nullopt),
       sine_(loadSineTable(resources)),
-      patch_(std::make_unique<Patch>(
-          yard_.currentSeed(),
-          Nest::Start{mode == GameMode::Full ? 0 : 1, 1, mode != GameMode::Experimental}, sine_,
-          mode, raidPolicy_, redOpening)),
+      patchExecutor_(mode == GameMode::Full ? workers : 1),
       worldRenderer_(std::make_unique<LocalWorldRenderer>(resources, mode == GameMode::Full)) {
+    if (!initializePatches)
+        return;
+    buildPatches(redOpening, false);
     if (mode_ == GameMode::Experimental) {
         view_.select(false, Nest::Colony::Black);
     } else {
         view_.select(yellow().underground, Nest::Colony::Black);
         centerOnAnt();
     }
+}
+
+void QuickGame::buildPatches(bool redOpening, bool imported) {
+    const auto current = yard_.current();
+    if (mode_ != GameMode::Full) {
+        singlePatch_ = std::make_unique<Patch>(yard_.currentSeed(),
+            Nest::Start{1, 1, mode_ != GameMode::Experimental}, sine_, mode_, raidPolicy_, redOpening);
+        patch_ = singlePatch_.get();
+        return;
+    }
+    patchExecutor_.run(yardPatches_.size(), [&](std::size_t index) {
+        const auto at = YardCampaign::position(index);
+        const auto &site = yard_.patch(at.x, at.y);
+        const int layout = site.house ? at.x * YardCampaign::height + at.y : -1;
+        const bool controlled = at == current;
+        const auto start = controlled && imported ? Nest::Start{0, 0, false}
+            : Nest::Start{site.black, site.red, controlled, layout};
+        auto sitePatch = std::make_unique<Patch>(yard_.seedAt(at.x, at.y), start, sine_, mode_,
+                                                 raidPolicy_, controlled && redOpening);
+        if (!controlled) {
+            if (site.black)
+                sitePatch->colony.initializeYardPopulation(Nest::Colony::Black, site.black);
+            if (site.red)
+                sitePatch->colony.initializeYardPopulation(Nest::Colony::Red, site.red);
+        }
+        yardPatches_[index] = std::move(sitePatch);
+    });
+    patch_ = yardPatches_[YardCampaign::index(current.x, current.y)].get();
+    worldRenderer_->setHouse(houseTerrain());
 }
 
 QuickGame::~QuickGame() = default;
@@ -62,6 +86,11 @@ bool QuickGame::houseTerrain() const {
 }
 const ColonySimulation &QuickGame::simulation() const {
     return patch_->colony;
+}
+const ColonySimulation &QuickGame::simulationAt(int x, int y) const {
+    if (mode_ != GameMode::Full || !YardCampaign::contains(x, y))
+        throw std::out_of_range("Live yard patch");
+    return yardPatches_[YardCampaign::index(x, y)]->colony;
 }
 ColonyStatusScore QuickGame::statusScore() const {
     using Side = Nest::Colony;
@@ -185,7 +214,8 @@ DosSimSave QuickGame::toDos() const {
         save.set("CurExpTool", importedToolCode_.value_or(dosTools.at(static_cast<std::size_t>(tool_))));
     return save;
 }
-std::unique_ptr<QuickGame> QuickGame::fromDos(const Resources &resources, const DosSimSave &save) {
+std::unique_ptr<QuickGame> QuickGame::fromDos(const Resources &resources, const DosSimSave &save,
+                                            std::size_t workers) {
     const auto patch = readDosPoint(save, "CurYardPnt");
     const auto mode = save.get("CurGameType");
     if (!YardCampaign::contains(patch.x, patch.y) || mode < 0 ||
@@ -196,10 +226,11 @@ std::unique_ptr<QuickGame> QuickGame::fromDos(const Resources &resources, const 
         static_cast<std::uint16_t>(save.get("YMapSeeds", patch.y * YardCampaign::width + patch.x));
     auto g = std::unique_ptr<QuickGame>(new QuickGame(
         resources, YardCampaign(seed ? seed : std::uint16_t{1}), dosModes[mode],
-        readEditionProfile(resources.dataDirectory() / editionProfileFilename), false));
+        readEditionProfile(resources.dataDirectory() / editionProfileFilename), false, workers, false));
     g->view_.setTracking(save.get("OptionStates", 0) != 0);
     g->imported_ = std::make_unique<DosSimSave>(save);
     g->yard_.readDos(save);
+    g->buildPatches(false, true);
     if (g->mode_ == GameMode::Quick)
         g->quickOutcome_ = g->yard_.outcome();
     g->patch_->world.readDos(save);
@@ -207,6 +238,13 @@ std::unique_ptr<QuickGame> QuickGame::fromDos(const Resources &resources, const 
     g->patch_->nest.readDos(save);
     g->yardLife_.readDos(save);
     g->patch_->colony.readDos(save);
+    if (g->mode_ == GameMode::Full) {
+        const auto &colony = g->patch_->colony;
+        for (const auto &site : g->yardPatches_) {
+            for (const bool caste : {false, true})
+                site->colony.setAllocation(caste, colony.allocation(caste), colony.automaticNursing());
+        }
+    }
     g->patch_->nest.restoreDosPlayerMarker();
     g->patch_->nest.restoreDosPlayerOrder(save);
     g->patch_->colony.rebuildDosRoutes();
@@ -268,9 +306,10 @@ int QuickGame::lastEntranceColumn(Nest::Colony colony) const {
     return patch_->world.lastEntranceColumn(colony == Nest::Colony::Red);
 }
 std::uint8_t QuickGame::groundAt(int x, int y) const {
-    return underground()
-               ? patch_->nest.tile(x, y, viewedColony())
-               : static_cast<std::uint8_t>(yardLife_.surfaceTile(x, y, patch_->world.tile(x, y)));
+    if (underground())
+        return patch_->nest.tile(x, y, viewedColony());
+    const auto tile = patch_->world.tile(x, y);
+    return houseTerrain() ? tile : static_cast<std::uint8_t>(yardLife_.surfaceTile(x, y, tile));
 }
 std::uint8_t QuickGame::lifeAt(int x, int y) const {
     const auto adult = adultAt(x, y);
@@ -401,7 +440,12 @@ void QuickGame::setAllocation(bool caste, ColonySimulation::Weights weights, boo
     if (patch_->colony.allocation(caste) == weights &&
         (caste || patch_->colony.automaticNursing() == automatic))
         return;
-    patch_->colony.setAllocation(caste, weights, automatic);
+    if (mode_ == GameMode::Full) {
+        for (const auto &site : yardPatches_)
+            site->colony.setAllocation(caste, weights, automatic);
+    } else {
+        patch_->colony.setAllocation(caste, weights, automatic);
+    }
     if (!caste && mode_ == GameMode::Tutorial)
         tutorial_.changeActivity();
     ++actions_;
@@ -470,7 +514,9 @@ void QuickGame::setAutomaticPlacement(bool enabled) {
         enabled == yard_.automatic())
         return;
     yard_.setAutomatic(enabled);
-    yard_.placeAutomaticQueens();
+    yard_.placeAutomaticQueens([this](GridPoint at, bool red, const YardFounder &founder) {
+        return settleQueen(at, red, founder);
+    });
     ++actions_;
 }
 
@@ -482,35 +528,38 @@ void QuickGame::setAutomaticMating(bool enabled) {
 }
 
 bool QuickGame::placeQueen(int x, int y) {
-    if (mode_ != GameMode::Full || !yard_.placeQueen(x, y))
+    if (mode_ != GameMode::Full || !yard_.placeQueen(x, y, [this](GridPoint at, bool red,
+                                                               const YardFounder &founder) {
+            return settleQueen(at, red, founder);
+        }))
         return false;
     ++actions_;
     return true;
 }
 
+bool QuickGame::settleQueen(GridPoint at, bool red, const YardFounder &founder) {
+    if (!red && at == yard_.current() && foundingQueen())
+        return false;
+    const auto side = red ? Nest::Colony::Red : Nest::Colony::Black;
+    return yardPatches_[YardCampaign::index(at.x, at.y)]->colony.settleQueen(side, founder);
+}
+
 bool QuickGame::applyTransfer(int x, int y) {
     if (mode_ != GameMode::Full || !yard_.canTransfer(x, y))
         return false;
-    const auto site = yard_.patch(x, y);
-    const int ordinal = x * YardCampaign::height + y;
-    const int layout = ordinal < static_cast<int>(std::tuple_size_v<RoomScenes>) ? ordinal : -1;
-    auto next = std::make_unique<Patch>(
-        yard_.seedAt(x, y), Nest::Start{site.black, site.red, true, layout}, sine_, mode_, raidPolicy_);
-    for (const bool caste : {false, true})
-        next->colony.setAllocation(caste, simulation().allocation(caste),
-                                   simulation().automaticNursing());
+    auto *next = yardPatches_[YardCampaign::index(x, y)].get();
+    if (!next->colony.takePlayerControl())
+        return false;
     next->nest.setHungerSetpoint(hungerSetpoint());
-    patch_ = std::move(next);
+    patch_->colony.releasePlayerControl();
+    patch_ = next;
     worldRenderer_->setHouse(houseTerrain());
-    yardLife_.resetPatch();
     yard_.transfer(x, y);
     dropAlarm_ = false;
-    if (imported_) {
-        // The transfer creates a healthy worker even when the imported player was a queen.
-        imported_->set("MeType", 0x10);
+    if (imported_)
         imported_->set("MeBase", 0);
-    }
-    showPlane(true, Nest::Colony::Black);
+    const auto ant = yellow();
+    showPlane(ant.underground, ant.colony);
     return true;
 }
 
@@ -629,25 +678,63 @@ void QuickGame::updateTutorial(Nest::StepResult step, Nest::Ant previous) {
     provision({ant.x, ant.y}, 1);
 }
 
-void QuickGame::advanceYard() {
-    auto &colony = patch_->colony;
-    auto swarm = yard_.flightSize();
-    if (automaticMating_ && !yard_.swarmTurns() && colony.breederFlightReady(Nest::Colony::Black, swarm))
-        static_cast<void>(applyMate());
-    const auto newQueens = colony.flyBreeders(yard_.swarmTurns(), swarm);
-    yard_.addFlight(swarm, newQueens);
-    const auto &red = colony.census(Nest::Colony::Red);
-    auto redSwarm = yard_.redFlightSize();
-    if (!yard_.redSwarmTurns() && colony.breederFlightReady(Nest::Colony::Red, redSwarm))
-        static_cast<void>(yard_.mateRed(red.maleBreeders, red.newQueens, red.queenAlive));
-    const auto newRedQueens =
-        colony.flyBreeders(Nest::Colony::Red, yard_.redSwarmTurns(), redSwarm);
-    yard_.addRedFlight(redSwarm, newRedQueens);
-    yard_.advanceSwarm();
-    const bool founderAlive = !colony.playerDefeated();
-    const int black = foundingQueen() && !founderAlive ? colony.census(Nest::Colony::Black).adults()
-                                                       : colony.countedAdults(Nest::Colony::Black);
-    yard_.advance(black, colony.countedAdults(Nest::Colony::Red), founderAlive);
+void QuickGame::advanceFlight(std::size_t index) {
+    auto &colony = yardPatches_[index]->colony;
+    const auto origin = YardCampaign::position(index);
+    for (const bool red : {false, true}) {
+        const auto side = red ? Nest::Colony::Red : Nest::Colony::Black;
+        auto swarm = yard_.flightSize(origin, red);
+        if ((red || automaticMating_) && !yard_.swarmTurns(origin, red) &&
+            colony.breederFlightReady(side, swarm)) {
+            const auto &group = colony.census(side);
+            static_cast<void>(yard_.mateAt(origin, red, group.breeders, group.queenAlive));
+        }
+        std::vector<YardFounder> founders;
+        colony.flyBreeders(side, yard_.swarmTurns(origin, red), swarm, &founders);
+        yard_.addFlight(origin, red, swarm, founders);
+    }
+    yard_.advanceSwarm(origin);
+}
+
+Nest::StepResult QuickGame::advanceYardTurn() {
+    const auto current = yard_.current();
+    const auto active = YardCampaign::index(current.x, current.y);
+    auto step = Nest::StepResult::Idle;
+    const auto previous = patch_->nest.yellow();
+    std::array<YardPatch, YardCampaign::patchCount> census{};
+    const auto effects = yardLife_.stepFull(yard_);
+    patchExecutor_.run(yardPatches_.size(), [&](std::size_t index) {
+        auto &site = *yardPatches_[index];
+        std::chrono::steady_clock::time_point start{};
+        if (profilePatches_)
+            start = std::chrono::steady_clock::now();
+        const auto at = YardCampaign::position(index);
+        const auto rebirths = site.colony.encounters().rebirths;
+        yardLife_.applyPatchEffects(at, effects, site.world, site.colony);
+        site.colony.step();
+        if (index == active) {
+            if (!site.colony.fightingPlayer())
+                step = site.colony.stepPlayer();
+            if (site.colony.encounters().rebirths == rebirths)
+                reconcilePlayerStep(previous, step);
+            else
+                dropAlarm_ = false;
+        }
+        advanceFlight(index);
+        site.world.advanceSowBugs();
+        const bool playerCounts = index == active && site.colony.playerAlive();
+        census[index].black = site.colony.census(Nest::Colony::Black).adults() + playerCounts;
+        census[index].red = site.colony.census(Nest::Colony::Red).adults();
+        if (profilePatches_)
+            patchTimings_[index] = {at, std::chrono::steady_clock::now() - start};
+    });
+    // All local turns are complete before a founder can appear in another patch.
+    yard_.advanceLive(census, patch_->colony.playerAlive(),
+                     [this](GridPoint at, bool red, const YardFounder &founder) {
+                         return settleQueen(at, red, founder);
+                     });
+    clock_.commit();
+    return step;
 }
 
 void QuickGame::reconcilePlayerStep(Nest::Ant previous, Nest::StepResult step) {
@@ -677,12 +764,13 @@ void QuickGame::reconcilePlayerStep(Nest::Ant previous, Nest::StepResult step) {
 }
 
 Nest::StepResult QuickGame::advanceTurn() {
+    if (mode_ == GameMode::Full)
+        return advanceYardTurn();
     const auto previous = patch_->nest.yellow();
+    const auto rebirths = simulation().encounters().rebirths;
     const bool blackQueen = simulation().census(Nest::Colony::Black).queenAlive;
     const bool redQueen = simulation().census(Nest::Colony::Red).queenAlive;
 
-    if (mode_ == GameMode::Full)
-        yard_.placeAutomaticQueens();
     // Yard effects and colony actors can change what the player can do this turn.
     yardLife_.step(yard_.current(), mode_, yard_.houseSold(), houseTerrain(), patch_->world,
                    patch_->colony, yard_);
@@ -690,13 +778,14 @@ Nest::StepResult QuickGame::advanceTurn() {
     const auto step = mode_ == GameMode::Experimental || patch_->colony.fightingPlayer()
                           ? Nest::StepResult::Idle
                           : patch_->colony.stepPlayer();
-    reconcilePlayerStep(previous, step);
+    if (simulation().encounters().rebirths == rebirths)
+        reconcilePlayerStep(previous, step);
+    else
+        dropAlarm_ = false;
 
     // Project the committed local state into campaign or tutorial progress before late wildlife.
     if (mode_ == GameMode::Tutorial)
         updateTutorial(step, previous);
-    if (mode_ == GameMode::Full)
-        advanceYard();
     patch_->world.advanceSowBugs();
     clock_.commit();
     if (mode_ == GameMode::Quick) {
@@ -715,9 +804,7 @@ Nest::StepResult QuickGame::update(std::chrono::milliseconds delta, bool stopAtP
     clock_.admit(delta);
     auto event = Nest::StepResult::Idle;
     const auto &encounter = patch_->colony.encounters();
-    const auto captures = encounter.yellowSpiderCaptures, births = encounter.rebirths,
-               pits = encounter.yellowPitCaptures, hazards = encounter.hazardPlayerDeaths,
-               battles = encounter.playerBattleDeaths, starved = encounter.playerStarvations;
+    const auto deaths = encounter.playerDeaths(), births = encounter.rebirths;
     while (clock_.ready()) {
         const auto step = advanceTurn();
         if (step == Nest::StepResult::Turned || step == Nest::StepResult::Digging || step == Nest::StepResult::Dug ||
@@ -730,9 +817,7 @@ Nest::StepResult QuickGame::update(std::chrono::milliseconds delta, bool stopAtP
             break;
         }
         if (stopAtPlayerEvent &&
-            (encounter.yellowSpiderCaptures != captures || encounter.rebirths != births ||
-             encounter.yellowPitCaptures != pits || encounter.hazardPlayerDeaths != hazards ||
-             encounter.playerBattleDeaths != battles || encounter.playerStarvations != starved)) {
+            (encounter.playerDeaths() != deaths || encounter.rebirths != births)) {
             clock_.discardWholeTicks();
             break;
         }
@@ -741,15 +826,15 @@ Nest::StepResult QuickGame::update(std::chrono::milliseconds delta, bool stopAtP
 }
 
 void QuickGame::render(std::span<std::uint32_t> frame, int yellowEggStage, int scentLayer,
-                       const YellowPose *pose, bool firstBrood) const {
-    renderViewport(frame, width, height, yellowEggStage, scentLayer, pose, firstBrood);
+                       const YellowPose *pose, bool firstBrood, const CombatPosition *deathAt) const {
+    renderViewport(frame, width, height, yellowEggStage, scentLayer, pose, firstBrood, deathAt);
 }
 
 void QuickGame::renderViewport(std::span<std::uint32_t> frame, int frameWidth, int frameHeight,
                                int yellowEggStage, int scentLayer, const YellowPose *pose,
-                               bool firstBrood) const {
+                               bool firstBrood, const CombatPosition *deathAt) const {
     worldRenderer_->render(*this, frame, frameWidth, frameHeight, view_.columns(), view_.rows(),
-                           yellowEggStage, scentLayer, pose, firstBrood);
+                           yellowEggStage, scentLayer, pose, firstBrood, deathAt);
 }
 
 std::span<const std::uint8_t, 4096> QuickGame::heatTileIndices() const noexcept {

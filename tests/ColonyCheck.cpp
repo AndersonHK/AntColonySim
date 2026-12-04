@@ -25,7 +25,7 @@ using Side = Nest::Colony;
 constexpr std::array sides{Side::Black, Side::Red};
 constexpr std::array sideNames{"black", "red"};
 constexpr unsigned duration = 4'400;
-// This opening starts with no black mobile ants and lets the first hatchling move.
+// This opening starts with no black mobile ants and tracks the first autonomous hatchling.
 constexpr std::uint16_t bootstrapSeed = 68;
 
 void require(bool condition, const char *message) {
@@ -106,14 +106,13 @@ Board observe(const SurfaceWorld &surface, const Nest &nest) {
 
 struct Progress {
     unsigned firstPickup{}, firstDeposit{}, firstConsumption{}, firstEgg{}, firstHatch{};
-    bool surfaceStockTaken{}, physicalDeposit{}, localMeal{};
+    unsigned surfacePickup{}, stocked{}, stockMeal{};
 
     [[nodiscard]] bool complete() const noexcept {
-        return surfaceStockTaken && physicalDeposit && localMeal && firstDeposit > firstPickup &&
-               firstConsumption >= firstDeposit;
+        return stockMeal != 0;
     }
 
-    void note(unsigned turn, const ColonyCensus &now, const ColonyCensus &before) {
+    void note(unsigned turn, const ColonyCensus &now) {
         if (now.pickedUp > 0 && firstPickup == 0)
             firstPickup = turn;
         if (now.delivered > 0 && firstDeposit == 0)
@@ -124,7 +123,6 @@ struct Progress {
             firstEgg = turn;
         if (now.hatched > 0 && firstHatch == 0)
             firstHatch = turn;
-        static_cast<void>(before);
     }
 };
 
@@ -164,8 +162,9 @@ struct ColonyRun {
 
 ColonyRun runColony(std::uint16_t seed, const std::vector<std::uint8_t> &sine,
                     const std::optional<RaidPolicy> &policy) {
+    const bool noBlackMobiles = seed == bootstrapSeed;
     SurfaceWorld surface(seed);
-    Nest nest(surface);
+    Nest nest(surface, Nest::Start{.player = !noBlackMobiles});
     ColonySimulation simulation(surface, nest, sine, GameMode::Quick, false, policy);
     const auto initial = census(simulation);
     const auto initialBoard = observe(surface, nest);
@@ -177,7 +176,6 @@ ColonyRun runColony(std::uint16_t seed, const std::vector<std::uint8_t> &sine,
     std::optional<GridPoint> firstHatch;
     bool firstHatchInside = true;
     bool hatchMoved = false;
-    const bool noBlackMobiles = seed == bootstrapSeed;
 
     require(initialBoard.surfaceFood > 0 && simulation.turns() == 0,
             "Initial stock or turn count missing");
@@ -208,7 +206,8 @@ ColonyRun runColony(std::uint16_t seed, const std::vector<std::uint8_t> &sine,
         const int surfaceDecrease = previousSurfaceFood - surface.foodUnits();
         if (removed > 0 && surfaceDecrease == static_cast<int>(removed + surfaceMeals)) {
             for (std::size_t side = 0; side < sides.size(); ++side) {
-                witness[side].surfaceStockTaken |= current[side].pickedUp > previous[side].pickedUp;
+                if (!witness[side].surfacePickup && current[side].pickedUp > previous[side].pickedUp)
+                    witness[side].surfacePickup = turn;
             }
         }
         previousSurfaceFood = surface.foodUnits();
@@ -247,12 +246,15 @@ ColonyRun runColony(std::uint16_t seed, const std::vector<std::uint8_t> &sine,
                                 side, turn, "queen head and abdomen no longer form a live pair");
                 }
                 const auto deliveries = s.delivered - previous[side].delivered;
-                witness[side].physicalDeposit |=
-                    deliveries > 0 && observed.nestFood > foodBefore[side];
-                witness[side].localMeal |=
-                    s.eaten > previous[side].eaten &&
+                auto &food = witness[side];
+                if (!food.stocked && food.surfacePickup && food.surfacePickup < turn &&
+                    deliveries > 0 && observed.nestFood > foodBefore[side])
+                    food.stocked = turn;
+                // Direct queen handoffs can produce earlier meals without stocking the nest.
+                if (!food.stockMeal && food.stocked && s.eaten > previous[side].eaten &&
                     s.queenReserve >= previous[side].queenReserve &&
-                    observed.nestFood - foodBefore[side] < static_cast<int>(deliveries);
+                    observed.nestFood - foodBefore[side] < static_cast<int>(deliveries))
+                    food.stockMeal = turn;
             }
         }
 
@@ -267,7 +269,7 @@ ColonyRun runColony(std::uint16_t seed, const std::vector<std::uint8_t> &sine,
             }
         }
         for (std::size_t side = 0; side < sides.size(); ++side)
-            witness[side].note(turn, current[side], previous[side]);
+            witness[side].note(turn, current[side]);
         previous = current;
     }
 
@@ -280,7 +282,8 @@ ColonyRun runColony(std::uint16_t seed, const std::vector<std::uint8_t> &sine,
         requireSide(w.firstHatch == 0 || (w.firstEgg > 0 && w.firstHatch > w.firstEgg), side,
                     duration, "A colony hatched mobile ants before laying eggs");
         std::cout << ' ' << sideNames[side] << ' ' << w.firstPickup << '/' << w.firstDeposit << '/'
-                  << w.firstConsumption << '/' << w.firstEgg << '/' << w.firstHatch;
+                  << w.firstConsumption << '/' << w.firstEgg << '/' << w.firstHatch
+                  << " (stock cycle " << w.surfacePickup << '/' << w.stocked << '/' << w.stockMeal << ')';
     }
     std::cout << "; casualties " << previous[0].casualties << '/' << previous[1].casualties
               << "; first queen move " << firstQueenMove << '\n';

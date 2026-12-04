@@ -42,7 +42,7 @@ void LocalWorldRenderer::cacheGroundTiles() {
 
 void LocalWorldRenderer::render(const QuickGame &game, std::span<std::uint32_t> frame,
                                 int width, int height, int columns, int rows, int yellowEggStage, int scentLayer,
-                                const YellowPose *pose, bool firstBrood) const {
+                                const YellowPose *pose, bool firstBrood, const CombatPosition *deathAt) const {
     constexpr int side = Tiles::side;
     if (!IndexedCompositeFrame::validExtent(width, height) ||
         frame.size() != IndexedCompositeFrame::pixelsFor(width, height))
@@ -54,7 +54,7 @@ void LocalWorldRenderer::render(const QuickGame &game, std::span<std::uint32_t> 
     const auto cellCount = static_cast<std::size_t>(columns * rows);
     std::vector<LocalWorldCell> cells(cellCount);
     LocalWorldScene scene{{left, top}, columns, rows, cells, {}};
-    describeLocalWorld(game, scene, yellowEggStage, scentLayer, pose, firstBrood);
+    describeLocalWorld(game, scene, yellowEggStage, scentLayer, pose, firstBrood, deathAt);
 
     const auto &bank = activeTiles();
     std::array<std::uint32_t, Tiles::pixelCount> composed;

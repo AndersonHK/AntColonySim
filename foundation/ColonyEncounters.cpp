@@ -105,7 +105,8 @@ void ColonySimulation::joinFight(Combatant &first, Combatant &second, CombatPosi
     }
 }
 
-void ColonySimulation::defeatPlayer() noexcept {
+void ColonySimulation::defeatPlayer(PlayerDeathCause cause, CombatPosition at) noexcept {
+    latestPlayerDeath_ = PlayerDeath{at, cause, nest_.controlledType()};
     defeatedPlayer_ = true;
     nest_.clearPlayerMarker();
     nest_.stop();
@@ -404,7 +405,7 @@ void ColonySimulation::selectRedStrategy() {
     }
 }
 void ColonySimulation::advanceEncounters() {
-    if (nest_.playerActive()) {
+    if (playerAlive()) {
         auto &black = colonies_[0];
         const auto surplus = nest_.takeMealSurplus();
         if (black.populationSnapshot > 1 && surplus) {
@@ -417,19 +418,13 @@ void ColonySimulation::advanceEncounters() {
         if (nest_.wantsFood() && !body.hasWholeRation() && body.carriedFood())
             (void)body.eatCarried();
         emptyHealthTurns_ = body.alive() ? 0 : emptyHealthTurns_ + 1;
-        if (emptyHealthTurns_ >= starvationGraceTurns && !defeatedPlayer_) {
+        if (emptyHealthTurns_ >= starvationGraceTurns) {
             const auto at = nest_.yellow();
-            leaveCorpse({at.x, at.y, plane(at.underground, at.colony)}, AntCorpse::Yellow);
-            defeatPlayer();
+            const CombatPosition deathAt{at.x, at.y, plane(at.underground, at.colony)};
+            leaveCorpse(deathAt, AntCorpse::Yellow);
+            defeatPlayer(PlayerDeathCause::Starvation, deathAt);
             releaseFight(playerId_);
             ++encounters_.playerStarvations;
-        }
-        if (defeatedPlayer_ && colonies_[0].census.queenAlive && nest_.rebirth()) {
-            playerId_ = nextId_++;
-            defeatedPlayer_ = false;
-            emptyHealthTurns_ = 0;
-            interaction_.reset();
-            ++encounters_.rebirths;
         }
     }
     selectRedStrategy();
@@ -487,7 +482,7 @@ void ColonySimulation::advanceEncounters() {
                                               : AntCorpse::Black);
         if (e.target == playerId_) {
             ++encounters_.playerBattleDeaths;
-            defeatPlayer();
+            defeatPlayer(PlayerDeathCause::Battle, at);
             releaseFight(e.target);
         } else if (e.target == 2 + index(side)) {
             g.census.queenAlive = false;
@@ -585,7 +580,8 @@ void ColonySimulation::hunt() {
             ++encounters_.yellowSpiderCaptures;
         else
             ++encounters_.yellowPitCaptures;
-        defeatPlayer();
+        defeatPlayer(spiderKill ? PlayerDeathCause::Spider : PlayerDeathCause::Pit,
+                     seen->position);
         releaseFight(playerId_);
         ++encounters_.caught;
         return;

@@ -1,0 +1,74 @@
+# Starvation on the surface with a real brood replacement in the black nest.
+fixture starving-player starving
+click 320 240
+key Enter
+choose starving
+key L
+tick 275
+expect event == load
+expect view == black
+expect player-plane == surface
+key Tab
+expect view == surface
+key Left
+key Left
+remember death_site player
+remember before_camera camera
+tick 125 131
+expect player-deaths == 0
+tick 125
+expect player-deaths == 1
+expect rebirths == 1
+expect death-site == $death_site
+expect yellow-corpse == yes
+expect player-plane == nest
+expect view == surface
+expect camera != $before_camera
+remember death_camera camera
+remember death_turn turns
+remember first_pose frame
+tick 55 7
+expect frame != $first_pose
+expect camera == $death_camera
+remember mid_pose frame
+checkpoint during_dance
+tick 125 16
+remember cause_card frame
+checkpoint during_card
+tick 250 22
+expect frame == $cause_card
+expect camera == $death_camera
+expect view == surface
+expect turns == $death_turn
+key Enter
+expect view == black
+expect player-plane == nest
+expect frame != $cause_card
+remember egg frame
+tick 125 8
+expect turns == $death_turn
+expect frame != $egg
+expect device-opens == 0
+
+# Autosaves taken during the dance and the card resume their exact frame and phase.
+key Space
+choose during_dance
+click 20 8
+click 20 70
+expect event == load
+expect frame == $mid_pose
+expect view == surface
+tick 125 16
+expect frame == $cause_card
+key Enter
+expect frame == $egg
+key Space
+choose during_card
+click 20 8
+click 20 70
+expect event == load
+expect view == surface
+expect camera == $death_camera
+expect frame == $cause_card
+key Enter
+expect frame == $egg

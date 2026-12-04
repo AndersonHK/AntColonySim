@@ -13,6 +13,7 @@
 #include "InfoPanel.h"
 #include "ContextOverlay.h"
 #include "ProximityMenu.h"
+#include <limits>
 #include <map>
 #include <cmath>
 #include <utility>
@@ -43,6 +44,56 @@ enum Panel : unsigned {
     DisplayScale
 };
 constexpr Byte viewPixels = 254;
+constexpr auto maxEggPressInterval = std::chrono::milliseconds{65'535};
+constexpr Byte eggPressPending = 1, eggPressHasTarget = 2, eggPressUnderground = 4,
+               eggPressRed = 8, eggPressEntering = 16;
+constexpr std::size_t desktopOptionsBaseSize = 18;
+constexpr int deathFrameCount = 32, deathFrameMs = 55;
+constexpr auto deathAnimationFinished = std::numeric_limits<std::uint16_t>::max();
+constexpr int eggLeadMs = 824, eggFrameMs = 220, eggEndMs = eggLeadMs + 6 * eggFrameMs;
+constexpr int rebirthNoticeMs = 5493;
+enum class SavedPresentation { Death = 1, Rebirth };
+struct PresentationCheckpoint {
+    std::optional<ColonySimulation::PlayerDeath> death;
+    std::uint16_t actionElapsed = deathAnimationFinished;
+    std::uint32_t cardElapsed{};
+    bool skippedClip{};
+    std::optional<bool> pendingBrood;
+    int rebirthElapsed = -1;
+};
+
+PresentationCheckpoint readPresentationCheckpoint(std::span<const Byte> bytes) {
+    SnapshotReader reader(bytes.subspan(desktopOptionsBaseSize));
+    PresentationCheckpoint checkpoint;
+    const auto saved = reader.enumeration(SavedPresentation::Rebirth);
+    if (saved == SavedPresentation::Death) {
+        const CombatPosition at{reader.u8(), reader.u8(), reader.enumeration(CombatPlane::RedNest)};
+        const auto cause = reader.enumeration(ColonySimulation::PlayerDeathCause::Mower);
+        const auto bodyType = reader.u8();
+        checkpoint.death = ColonySimulation::PlayerDeath{at, cause, bodyType};
+        checkpoint.actionElapsed = reader.u16();
+        checkpoint.cardElapsed = reader.u32();
+        checkpoint.skippedClip = reader.boolean();
+        const auto selection = reader.u8();
+        if (selection)
+            checkpoint.pendingBrood = selection == 2;
+        if (at.x >= (at.plane == CombatPlane::Surface ? SurfaceWorld::width : Nest::width) ||
+            at.y >= Nest::height || bodyType > 0x78 || selection > 2 ||
+            (checkpoint.actionElapsed != deathAnimationFinished &&
+             (checkpoint.actionElapsed >= deathFrameCount * deathFrameMs ||
+              checkpoint.cardElapsed != 0 || checkpoint.skippedClip)) ||
+            (checkpoint.skippedClip && cause != ColonySimulation::PlayerDeathCause::Pit))
+            throw SnapshotError("Invalid native desktop yellow ant death presentation");
+    } else if (saved == SavedPresentation::Rebirth) {
+        checkpoint.rebirthElapsed = reader.u16();
+        if (checkpoint.rebirthElapsed >= eggEndMs + (bytes[8] ? rebirthNoticeMs : 0))
+            throw SnapshotError("Invalid native desktop yellow ant rebirth presentation");
+    } else {
+        throw SnapshotError("Invalid native desktop presentation type");
+    }
+    reader.finish();
+    return checkpoint;
+}
 constexpr Byte paper = 0, ink = 15, grey = 12, blue = 6, red = 3;
 constexpr std::array experimentNames{
     "Barrier",          "Dig / fill",       "Black ant",      "Red ant",        "Food",
@@ -143,6 +194,7 @@ struct GameDesktop::State {
     bool mapCreatures = true;
     bool paused{}, effects = true, music = true, autoTrack{}, events = true, messages = true,
                    balloons = true;
+    std::uint16_t simulationRemainder{};
     bool volumeDrag{}, altClick{}, inGame{};
     struct LocalTarget {
         GridPoint point;
@@ -210,25 +262,36 @@ struct GameDesktop::State {
     int speed = 1, scent = 0, editScent = -1;
     unsigned volume;
     int scalePercent{}, systemScalePercent{100}, scaleCursor{};
-    unsigned previousRebirths{}, previousSpiderCaptures{}, previousHazards{}, previousShares{},
-        previousPlayerFights{};
+    using PlayerDeath = ColonySimulation::PlayerDeath;
+    using DeathCause = ColonySimulation::PlayerDeathCause;
+    const ColonySimulation *observedColony{};
+    unsigned previousRebirths{}, previousPlayerDeaths{}, previousShares{}, previousPlayerFights{};
+    std::optional<PlayerDeath> death;
+    std::optional<bool> pendingRebirthFromBrood;
+    std::uint32_t deathCardElapsed{};
+    bool skippedDeathClip{};
     // Presentation poses never move the actor in the simulation or consume world RNG.
     std::vector<YellowPose> actionFrames;
     int actionElapsed{}, actionInterval{};
-    void startAction(QuickGame &game, CombatPosition origin, bool struggle) {
-        const bool underground = origin.plane != CombatPlane::Surface;
-        game.showPlane(underground, origin.plane == CombatPlane::RedNest ? Side::Red : Side::Black);
+    void focus(QuickGame &game, bool underground, Side side, GridPoint origin) {
+        game.showPlane(underground, side);
         game.centerAt(origin.x, origin.y);
         stack.show(Edit);
-        const int count = struggle ? 32 : 6;
-        actionInterval = struggle ? 55 : 110;
+        bar.close();
+    }
+    void startAction(QuickGame &game, CombatPosition origin, int bodyType, bool struggle) {
+        const bool underground = origin.plane != CombatPlane::Surface;
+        const int count = struggle ? deathFrameCount : 6;
+        actionInterval = struggle ? deathFrameMs : 110;
         actionElapsed = 0;
         actionFrames.clear();
         GameRandom random(static_cast<std::uint16_t>(1 + game.simulation().turns() % 65534));
         auto at = origin;
         for (int i = 0; i < count; ++i) {
             int d = random.draw(8);
-            if (struggle) {
+            if (struggle && i == count - 1) {
+                at = origin;
+            } else if (struggle && i != 0) {
                 const GridPoint goal =
                     at.x == origin.x && at.y == origin.y && i + 1 < count
                         ? GridPoint{origin.x + random.draw(7) - 3, origin.y + random.draw(7) - 3}
@@ -252,14 +315,17 @@ struct GameDesktop::State {
                 at.x = next.x;
                 at.y = next.y;
             }
-            actionFrames.push_back({at, d, !struggle});
+            actionFrames.push_back({at, d, bodyType, !struggle});
         }
     }
+    void startDeath(QuickGame &game, PlayerDeath cause);
+    void startRebirth(QuickGame &game, Nest::Ant ant, bool brood, bool founding);
+    void finishDeath(QuickGame &game);
+    void resetEncounterCues(const QuickGame &game);
     std::uint64_t previousFirstBroods{};
     bool firstWorker{};
     std::vector<TimedDesktopCue> cues;
     std::chrono::milliseconds cueClock{};
-    unsigned previousPits{}, previousBattleDeaths{}, previousStarvations{};
     enum class ResultPhase { None, Finale, Score, Acknowledged };
     ResultPhase resultPhase = ResultPhase::None;
     Panel resultPanel = Score;
@@ -270,8 +336,6 @@ struct GameDesktop::State {
     std::vector<std::string> aboutCredits{"Native DOS edition port", "Original game by Maxis"};
     std::chrono::milliseconds aboutElapsed{};
     static constexpr std::chrono::milliseconds aboutPixelTime{50};
-    // The DOS clock ticks at 18.2 Hz. MacTickCount advances by three per tick.
-    static constexpr int eggLeadMs = 824, eggFrameMs = 220, eggEndMs = eggLeadMs + 6 * eggFrameMs;
     int rebirthMs = -1;
     std::vector<WindowObject> eventLayout;
     std::vector<std::string> scenarioNames, windowPrompts, colonyWarnings;
@@ -317,13 +381,18 @@ struct GameDesktop::State {
         stack.hide(resultPanel);
         event = DesktopEvent{DesktopAction::NewGame};
     }
-    bool dismissPresentation() {
+    bool dismissPresentation(QuickGame &game) {
         if (!actionFrames.empty()) {
             actionFrames.clear();
+            finishDeath(game);
             return true;
         }
         if (eventPictures.active()) {
-            eventPictures.dismiss();
+            if (eventPictures.dismiss() && death && eventPictures.active()) {
+                skippedDeathClip = true;
+                deathCardElapsed = 0;
+            }
+            finishDeath(game);
             finishFinale();
             return true;
         }
@@ -456,12 +525,14 @@ struct GameDesktop::State {
         volumeDrag = false;
     }
     void showPictureText(std::int16_t picture, int caption) {
-        EventPictureSpec dialog{picture, {{std::chrono::milliseconds{2600}}}, {}};
+        EventPictureSpec dialog{picture, {{std::chrono::milliseconds{2600}}}, {},
+                                EventPictureFinish::Hold};
         dialog.pictureText = stringList(res, caption);
         showEventPicture(std::move(dialog));
     }
     void showComposedEvent(LocalEventClip clip, std::int16_t base,
-                           EventPictureFinish fallback = EventPictureFinish::Timed) {
+                           EventPictureFinish fallback = EventPictureFinish::Timed,
+                           bool mustDismiss = false) {
         EventPictureSpec picture{base, {}, {}, fallback};
         const auto source = editionProfile.events.find(static_cast<std::uint16_t>(clip));
         if (source == editionProfile.events.end()) {
@@ -476,6 +547,8 @@ struct GameDesktop::State {
                 picture.frames.push_back({frame.duration, frame.overlay, frame.x, frame.y});
             }
         }
+        if (mustDismiss && picture.finish == EventPictureFinish::Timed)
+            picture.finish = EventPictureFinish::Hold;
         showEventPicture(std::move(picture));
     }
     YardPanel::Layout yardLayout() const {
@@ -790,8 +863,8 @@ struct GameDesktop::State {
     void renderMap(const QuickGame &g) {
         const auto mapArea = object(Map, 2);
         drawOverview(g, mapArea);
-        if (!g.underground() && g.yardLife().foot()) {
-            const auto cell = projection(g, mapArea).cellBounds(*g.yardLife().foot());
+        if (const auto foot = g.yardLife().foot(g.yard().current()); !g.underground() && foot) {
+            const auto cell = projection(g, mapArea).cellBounds(*foot);
             if (cell[0] < cell[2])
                 canvas.picture(image(1200 + g.yardLife().footDirection()), cell[0], cell[1],
                                mapArea);
@@ -1071,71 +1144,117 @@ void GameDesktop::State::renderPanel(const QuickGame &g, const WindowState &w) {
     }
 }
 
-void GameDesktop::State::observe(QuickGame &g) {
-    const auto &encounter = g.simulation().encounters();
+void GameDesktop::State::startDeath(QuickGame &g, PlayerDeath cause) {
     using namespace std::chrono_literals;
-    const auto player = g.yellow();
-    const CombatPosition playerAt{player.x, player.y,
-                                  !player.underground            ? CombatPlane::Surface
-                                  : player.colony == Side::Black ? CombatPlane::BlackNest
-                                                                 : CombatPlane::RedNest};
-    if (encounter.yellowFights > previousPlayerFights)
-        startAction(g, playerAt, false);
-    if (encounter.playerStarvations > previousStarvations)
-        startAction(g, playerAt, true);
-    if (encounter.hazardPlayerDeaths > previousHazards &&
-        encounter.lastPlayerHazard == HazardCause::Flood)
-        startAction(g, encounter.playerHazardAt, true);
-    previousPlayerFights = encounter.yellowFights;
-    if (events && encounter.hazardPlayerDeaths > previousHazards && encounter.lastPlayerHazard) {
-        const auto cause = *encounter.lastPlayerHazard;
-        if (cause == HazardCause::Flood)
-            showPictureText(9150, 0x2736);
-        else if (cause == HazardCause::Foot)
-            showPictureText(9155, 0x2732);
-        else
-            showPictureText(9152, 0x2734);
-    }
-    if (events && encounter.shared > previousShares && !encounter.gave) {
-        showComposedEvent(LocalEventClip::FoodShare, 9110);
-    }
-    if (events && encounter.yellowPitCaptures > previousPits) {
+    death = cause;
+    deathCardElapsed = 0;
+    skippedDeathClip = false;
+    rebirthMs = -1;
+    firstWorker = false;
+    eventPictures.clear();
+    founderMenu.cancel();
+    stack.cancelPointer();
+    brushCell.reset();
+    focus(g, cause.at.plane != CombatPlane::Surface,
+          cause.at.plane == CombatPlane::RedNest ? Side::Red : Side::Black, {cause.at.x, cause.at.y});
+    if (cause.cause == DeathCause::Starvation)
+        startAction(g, cause.at, cause.bodyType, true);
+    else
+        actionFrames.clear();
+    if (!events)
+        return;
+    switch (cause.cause) {
+    case DeathCause::Battle: showPictureText(9156, 0x2730); break;
+    case DeathCause::Starvation: showPictureText(9154, 0x2738); break;
+    case DeathCause::Spider:
+        showComposedEvent(LocalEventClip::Spider, 12000, EventPictureFinish::Hold, true);
+        break;
+    case DeathCause::Pit:
         showComposedEvent(LocalEventClip::Pit, 9200);
-        showEventPicture({9100, {{2600ms}}, windowPrompts.at(23)});
-    } else if (events && encounter.playerBattleDeaths > previousBattleDeaths)
-        showPictureText(9156, 0x2730);
-    else if (events && encounter.playerStarvations > previousStarvations)
-        showPictureText(9154, 0x2738);
-    previousPits = encounter.yellowPitCaptures;
-    previousBattleDeaths = encounter.playerBattleDeaths;
-    previousStarvations = encounter.playerStarvations;
-    observeResult(g);
-    previousShares = encounter.shared;
-    previousHazards = encounter.hazardPlayerDeaths;
-    if (encounter.yellowSpiderCaptures > previousSpiderCaptures) {
-        if (events && encounter.rebirths == previousRebirths) {
-            showComposedEvent(LocalEventClip::Spider, 12000, EventPictureFinish::Hold);
-        }
+        showEventPicture({9100, {{2600ms}}, windowPrompts.at(23), EventPictureFinish::Hold});
+        break;
+    case DeathCause::Flood: showPictureText(9150, 0x2736); break;
+    case DeathCause::Foot: showPictureText(9155, 0x2732); break;
+    case DeathCause::Mower: showPictureText(9152, 0x2734); break;
     }
-    previousSpiderCaptures = encounter.yellowSpiderCaptures;
+}
+
+void GameDesktop::State::startRebirth(QuickGame &g, Nest::Ant ant, bool brood, bool founding) {
+    firstWorker = founding;
+    if (founding)
+        cues.push_back({DesktopCue::FirstWorkerEgg, cueClock});
+    rebirthMs = brood ? 0 : -1;
+    focus(g, ant.underground, ant.colony, {ant.x, ant.y});
+}
+
+void GameDesktop::State::finishDeath(QuickGame &g) {
+    if (!death || !actionFrames.empty() || eventPictures.active())
+        return;
+    death.reset();
+    if (const auto brood = std::exchange(pendingRebirthFromBrood, std::nullopt); brood)
+        startRebirth(g, g.yellow(), *brood, false);
+}
+
+void GameDesktop::State::resetEncounterCues(const QuickGame &g) {
+    const auto &encounter = g.simulation().encounters();
+    observedColony = &g.simulation();
+    previousPlayerDeaths = encounter.playerDeaths();
+    previousPlayerFights = encounter.yellowFights;
+    previousRebirths = encounter.rebirths;
+    previousShares = encounter.shared;
+    previousFirstBroods = g.firstBroods();
+    actionFrames.clear();
+    death.reset();
+    pendingRebirthFromBrood.reset();
+    eventPictures.clear();
+    rebirthMs = -1;
+    firstWorker = false;
+}
+
+void GameDesktop::State::observe(QuickGame &g) {
+    const auto &simulation = g.simulation();
+    if (observedColony != &simulation)
+        resetEncounterCues(g);
+    const auto &encounter = simulation.encounters();
+    const auto player = g.yellow();
+    const bool newDeath = encounter.playerDeaths() > previousPlayerDeaths;
+    if (newDeath && simulation.latestPlayerDeath()) {
+        startDeath(g, *simulation.latestPlayerDeath());
+    } else if (!death && encounter.yellowFights > previousPlayerFights) {
+        const CombatPosition at{player.x, player.y,
+                                !player.underground            ? CombatPlane::Surface
+                                : player.colony == Side::Black ? CombatPlane::BlackNest
+                                                               : CombatPlane::RedNest};
+        focus(g, player.underground, at.plane == CombatPlane::RedNest ? Side::Red : Side::Black,
+              {at.x, at.y});
+        startAction(g, at, g.controlledType(), false);
+    }
+    previousPlayerDeaths = encounter.playerDeaths();
+    previousPlayerFights = encounter.yellowFights;
+    if (!death && events && encounter.shared > previousShares && !encounter.gave)
+        showComposedEvent(LocalEventClip::FoodShare, 9110);
+    previousShares = encounter.shared;
     const auto rebirths = encounter.rebirths;
     const auto brood = g.latestBroodStarted();
     const bool founderHandoff = brood && brood->sequence != previousFirstBroods;
     previousFirstBroods = g.firstBroods();
-    if (rebirths > previousRebirths || founderHandoff) {
-        firstWorker = founderHandoff;
-        if (founderHandoff)
-            cues.push_back({DesktopCue::FirstWorkerEgg, cueClock});
-        rebirthMs = 0;
-        const auto ant = founderHandoff ? brood->worker : g.yellow();
-        g.showPlane(ant.underground, ant.colony);
-        g.centerAt(ant.x, ant.y);
-        stack.show(Edit);
-        bar.close();
+    if (rebirths > previousRebirths) {
+        if (death)
+            pendingRebirthFromBrood = simulation.rebornFromBrood();
+        else
+            startRebirth(g, player, simulation.rebornFromBrood(), false);
     }
+    if (founderHandoff)
+        startRebirth(g, brood->worker, true, true);
     previousRebirths = rebirths;
+    finishDeath(g);
+    if (!death)
+        observeResult(g);
     const auto v = viewport();
+    const auto oldColumns = g.viewColumns(), oldRows = g.viewRows();
     g.setViewport((v.right() - v.left()) / 16, (v.bottom() - v.top()) / 16);
+    if (death && (oldColumns != g.viewColumns() || oldRows != g.viewRows()))
+        g.centerAt(death->at.x, death->at.y);
     if (const auto overlay = contextHelp.target()) {
         const auto *owner = stack.window(overlay->owner);
         if (!owner || !owner->visible)
@@ -1153,7 +1272,7 @@ IndexedCompositeFrame GameDesktop::State::layers(const QuickGame &g) {
             ? nullptr
             : &actionFrames[static_cast<std::size_t>(actionElapsed / actionInterval)];
     g.renderViewport(worldFrame, canvas.width(), canvas.height(), egg, editScent, pose,
-                     firstWorker && egg > 0);
+                     firstWorker && egg > 0, death ? &death->at : nullptr);
     if (editScent >= 0 && !g.underground())
         std::ranges::copy(g.heatTileIndices(), display.heatTiles.begin());
     canvas.fill(canvas.bounds(), desktopBackground);
@@ -1631,7 +1750,7 @@ void GameDesktop::setBuildLabel(std::string label) {
     state_->buildLabel = std::move(label);
 }
 void GameDesktop::setDoubleClickInterval(std::chrono::milliseconds interval) {
-    state_->doubleClickInterval = interval;
+    state_->doubleClickInterval = std::clamp(interval, std::chrono::milliseconds{}, maxEggPressInterval);
 }
 void GameDesktop::setAboutCredits(std::vector<std::string> credits) {
     state_->aboutCredits = std::move(credits);
@@ -1640,9 +1759,11 @@ void GameDesktop::setAboutCredits(std::vector<std::string> credits) {
 bool GameDesktop::advanceAbout(std::chrono::milliseconds elapsed) {
     return state_->advanceAbout(elapsed);
 }
-void GameDesktop::begin(QuickGame &g) {
+void GameDesktop::begin(QuickGame &g, bool preserveHeldMove) {
     state_->localPrimary.reset();
-    state_->releaseEggDropMove(g);
+    state_->eggDropPressDeadline.reset();
+    if (!preserveHeldMove)
+        g.releaseEggDropMove(false);
     state_->brushCell.reset();
     state_->registerWindows(g.mode() == GameMode::Full);
     if (g.mode() == GameMode::Full) {
@@ -1655,25 +1776,14 @@ void GameDesktop::begin(QuickGame &g) {
     state_->updateMenuAvailability();
     state_->contextHelp = {};
     state_->paused = false;
+    state_->simulationRemainder = 0;
     state_->yardPanel.reset();
     state_->editScent = -1;
-    state_->rebirthMs = -1;
-    state_->previousRebirths = g.simulation().encounters().rebirths;
-    state_->previousSpiderCaptures = g.simulation().encounters().yellowSpiderCaptures;
-    state_->previousHazards = g.simulation().encounters().hazardPlayerDeaths;
-    state_->previousShares = g.simulation().encounters().shared;
-    state_->previousPlayerFights = g.simulation().encounters().yellowFights;
+    state_->resetEncounterCues(g);
     state_->resultPhase = State::ResultPhase::None;
-    state_->previousFirstBroods = g.firstBroods();
     state_->founderMenu.cancel();
-    state_->firstWorker = false;
     state_->cues.clear();
     state_->cueClock = {};
-    state_->actionFrames.clear();
-    state_->previousPits = g.simulation().encounters().yellowPitCaptures;
-    state_->previousBattleDeaths = g.simulation().encounters().playerBattleDeaths;
-    state_->previousStarvations = g.simulation().encounters().playerStarvations;
-    state_->eventPictures.clear();
     state_->preset = {-1, -1};
     state_->triangleDrag.reset();
     state_->volumeDrag = false;
@@ -1738,6 +1848,11 @@ bool GameDesktop::advancePresentation(std::chrono::milliseconds elapsed) {
         return true;
     }
     if (s.eventPictures.active()) {
+        if (s.death) {
+            const auto room = std::numeric_limits<std::uint32_t>::max() - s.deathCardElapsed;
+            s.deathCardElapsed += static_cast<std::uint32_t>(
+                std::clamp<std::int64_t>(elapsed.count(), 0, room));
+        }
         s.eventPictures.advance(elapsed);
         s.finishFinale();
         return true;
@@ -1754,12 +1869,12 @@ bool GameDesktop::advancePresentation(std::chrono::milliseconds elapsed) {
         return true;
     }
     const int prior = s.rebirthMs;
-    const bool hatching = s.firstWorker && prior < State::eggEndMs;
+    const bool hatching = s.firstWorker && prior < eggEndMs;
     s.rebirthMs += static_cast<int>(std::clamp<std::int64_t>(elapsed.count(), 0, 10000));
-    if (hatching && s.rebirthMs >= State::eggEndMs)
+    if (hatching && s.rebirthMs >= eggEndMs)
         s.cues.push_back({DesktopCue::FirstWorkerHatch, cueStart +
-                          std::chrono::milliseconds{State::eggEndMs - prior}});
-    if (s.rebirthMs >= State::eggEndMs + (s.events ? 5493 : 0))
+                          std::chrono::milliseconds{eggEndMs - prior}});
+    if (s.rebirthMs >= eggEndMs + (s.events ? rebirthNoticeMs : 0))
         s.rebirthMs = -1;
     return true;
 }
@@ -1768,7 +1883,9 @@ bool GameDesktop::advancePresentation(QuickGame &game, std::chrono::milliseconds
     if (state_->eggDropPressDeadline && now >= *state_->eggDropPressDeadline)
         state_->releaseEggDropMove(game);
     state_->observe(game);
-    return advancePresentation(elapsed);
+    const bool active = advancePresentation(elapsed);
+    state_->finishDeath(game);
+    return active;
 }
 void GameDesktop::renderOpening(std::span<std::uint32_t> out) {
     if (out.size() != pixelCount)
@@ -1834,13 +1951,15 @@ bool GameDesktop::openingKey(int key) {
 void GameDesktop::down(QuickGame &g, int x, int y, bool alt) {
     down(g, x, y, alt ? DesktopClick::Secondary : DesktopClick::Primary);
 }
-void GameDesktop::down(QuickGame &g, int x, int y, DesktopClick click, bool modifier) {
+void GameDesktop::down(QuickGame &g, int x, int y, DesktopClick click, bool modifier,
+                       std::chrono::steady_clock::time_point now) {
     auto &s = *state_;
     auto previousPrimary = std::exchange(s.localPrimary, std::nullopt);
     s.releaseEggDropMove(g, click == DesktopClick::DoublePrimary && previousPrimary.has_value());
     s.founderMenu.cancel();
-    s.observeResult(g);
-    if (s.dismissPresentation())
+    if (!s.death)
+        s.observeResult(g);
+    if (s.dismissPresentation(g))
         return;
     if (s.resultPhase == State::ResultPhase::Score) {
         if (s.statusPanel.click(s.resultView(), s.statusLayout(s.resultPanel), x, y,
@@ -1884,7 +2003,7 @@ void GameDesktop::down(QuickGame &g, int x, int y, DesktopClick click, bool modi
                 // Pause the final step in case the second press changes the move to an egg drop.
                 const auto &target = *s.localPrimary;
                 if (g.commandAtWorld(target.point, alt, target.below, target.side) && g.holdEggDropMove())
-                    s.eggDropPressDeadline = std::chrono::steady_clock::now() + s.doubleClickInterval;
+                    s.eggDropPressDeadline = now + s.doubleClickInterval;
                 return;
             }
         }
@@ -1902,7 +2021,7 @@ void GameDesktop::move(QuickGame &g, int x, int y, std::optional<bool> erase) {
         state_->brushMove(g, x, y);
         return;
     }
-    if (state_->eventPictures.active() || state_->contextHelp.blocksPointerMotion())
+    if (state_->death || state_->eventPictures.active() || state_->contextHelp.blocksPointerMotion())
         return;
     if (state_->volumeDrag) {
         state_->dragVolume(x);
@@ -1931,7 +2050,7 @@ void GameDesktop::up(QuickGame &g, int x, int y) {
         return;
     }
     auto &s = *state_;
-    if (s.eventPictures.active() || s.contextHelp.pointerUp())
+    if (s.death || s.eventPictures.active() || s.contextHelp.pointerUp())
         return;
     if (s.volumeDrag) {
         s.dragVolume(x);
@@ -1964,7 +2083,7 @@ void GameDesktop::cancelPointer() {
     state_->volumeDrag = false;
 }
 bool GameDesktop::openMenu(wchar_t mnemonic) {
-    if (state_->eventPictures.active() || state_->resultPhase == State::ResultPhase::Score)
+    if (state_->death || state_->eventPictures.active() || state_->resultPhase == State::ResultPhase::Score)
         return true;
     const auto lower = [](wchar_t letter) {
         return letter >= L'A' && letter <= L'Z' ? static_cast<wchar_t>(letter - L'A' + L'a')
@@ -1980,14 +2099,15 @@ bool GameDesktop::openMenu(wchar_t mnemonic) {
 }
 bool GameDesktop::key(QuickGame &g, int key) {
     auto &s = *state_;
-    s.observeResult(g);
+    if (!s.death)
+        s.observeResult(g);
     if (s.founderMenu.tracking()) {
         s.founderMenu.cancel();
         return true;
     }
     s.localPrimary.reset();
     s.releaseEggDropMove(g);
-    if (s.dismissPresentation())
+    if (s.dismissPresentation(g))
         return true;
     if (s.resultPhase == State::ResultPhase::Score) {
         if (s.statusPanel.key(s.resultView(), key) == ColonyStatusPanel::Intent::Continue)
@@ -2046,6 +2166,16 @@ int GameDesktop::speedFactor() const {
     constexpr int mult[]{1, 2, 4, 12};
     return state_->paused ? 0 : mult[state_->speed];
 }
+std::chrono::milliseconds GameDesktop::simulationElapsed(std::chrono::milliseconds elapsed) {
+    using namespace std::chrono_literals;
+    // 21 and 7 Mac ticks round up to seven and three 18.2 Hz DOS ticks.
+    // The two uncapped DOS speeds use native finite rates.
+    const int speed = speedFactor();
+    const int rate = speed == 1 ? 325 : speed == 2 ? 759 : speed * 500;
+    const auto scaled = std::clamp(elapsed, 0ms, 250ms).count() * rate + state_->simulationRemainder;
+    state_->simulationRemainder = static_cast<std::uint16_t>(scaled % 1000);
+    return std::chrono::milliseconds{scaled / 1000};
+}
 std::array<int, 4> GameDesktop::viewBounds() const {
     return state_->viewport().edges;
 }
@@ -2061,6 +2191,144 @@ int GameDesktop::visibleYardMode() const {
 bool GameDesktop::yardInFront() const {
     return state_->stack.front() == Yard;
 }
+std::vector<std::uint8_t> GameDesktop::nativeOptions(std::chrono::steady_clock::time_point now) const {
+    const auto &s = *state_;
+    Byte flags{}, x{}, y{};
+    unsigned remaining{};
+    if (s.eggDropPressDeadline) {
+        flags = eggPressPending;
+        const auto duration = std::chrono::ceil<std::chrono::milliseconds>(*s.eggDropPressDeadline - now);
+        remaining = static_cast<unsigned>(std::clamp(duration, std::chrono::milliseconds{},
+                                                      maxEggPressInterval).count());
+        if (const auto &target = s.localPrimary) {
+            flags |= eggPressHasTarget;
+            if (target->below) flags |= eggPressUnderground;
+            if (target->side == Side::Red) flags |= eggPressRed;
+            if (target->enteringNest) flags |= eggPressEntering;
+            x = static_cast<Byte>(target->point.x);
+            y = static_cast<Byte>(target->point.y);
+        }
+    }
+    std::vector<Byte> base{3, static_cast<std::uint8_t>(s.speed), s.paused,
+            static_cast<std::uint8_t>(s.yardPanel.mode()), s.stack.front() == Yard,
+            s.autoTrack, s.music, s.effects, s.events, s.messages, s.balloons,
+            static_cast<std::uint8_t>(s.simulationRemainder),
+            static_cast<std::uint8_t>(s.simulationRemainder >> 8),
+            static_cast<std::uint8_t>(remaining), static_cast<std::uint8_t>(remaining >> 8), flags, x, y};
+    if (!s.death && (s.rebirthMs < 0 || s.firstWorker))
+        return base;
+
+    base[0] = 4;
+    SnapshotWriter writer;
+    writer.bytes(base);
+    if (s.death) {
+        writer.enumeration(SavedPresentation::Death);
+        writer.u8(static_cast<Byte>(s.death->at.x));
+        writer.u8(static_cast<Byte>(s.death->at.y));
+        writer.enumeration(s.death->at.plane);
+        writer.enumeration(s.death->cause);
+        writer.u8(static_cast<Byte>(s.death->bodyType));
+        writer.u16(s.actionFrames.empty() ? deathAnimationFinished
+                                         : static_cast<std::uint16_t>(s.actionElapsed));
+        writer.u32(s.deathCardElapsed);
+        writer.boolean(s.skippedDeathClip);
+        writer.u8(s.pendingRebirthFromBrood ? (*s.pendingRebirthFromBrood ? 2 : 1) : 0);
+    } else {
+        writer.enumeration(SavedPresentation::Rebirth);
+        writer.u16(static_cast<std::uint16_t>(s.rebirthMs));
+    }
+    return std::move(writer).take();
+}
+
+void GameDesktop::validateNativeOptions(std::span<const std::uint8_t> bytes) {
+    if (bytes.empty()) return;
+    const bool original = bytes.size() == 11 && bytes[0] == 1;
+    const bool pacing = bytes.size() == 13 && bytes[0] == 2;
+    const bool eggClick = bytes.size() == desktopOptionsBaseSize && bytes[0] == 3;
+    const bool presentation = bytes.size() > desktopOptionsBaseSize && bytes[0] == 4;
+    if ((!original && !pacing && !eggClick && !presentation) ||
+        bytes[1] > 3 || bytes[2] > 1 || bytes[3] > 3 ||
+        std::ranges::any_of(bytes.subspan(4, 7), [](auto b) { return b > 1; }))
+        throw std::runtime_error("Unsupported or invalid native desktop settings");
+    if (!original && littleWord(bytes, 11) >= 1000)
+        throw std::runtime_error("Invalid native desktop pacing remainder");
+    if (!eggClick && !presentation) return;
+
+    const auto flags = bytes[15];
+    const bool pending = (flags & eggPressPending) != 0;
+    const bool hasTarget = (flags & eggPressHasTarget) != 0;
+    const bool below = (flags & eggPressUnderground) != 0;
+    constexpr Byte knownFlags = eggPressPending | eggPressHasTarget | eggPressUnderground |
+                                eggPressRed | eggPressEntering;
+    if ((flags & ~knownFlags) || (!pending && (flags || littleWord(bytes, 13))) ||
+        (!hasTarget && ((flags & ~eggPressPending) || bytes[16] || bytes[17])) ||
+        (hasTarget && ((below && (flags & eggPressEntering)) ||
+                       bytes[16] >= (below ? Nest::width : SurfaceWorld::width) ||
+                       bytes[17] >= (below ? Nest::height : SurfaceWorld::height))))
+        throw std::runtime_error("Invalid native desktop egg-drop click state");
+    if (presentation)
+        static_cast<void>(readPresentationCheckpoint(bytes));
+}
+
+void GameDesktop::applyNativeOptions(QuickGame &game, std::span<const std::uint8_t> bytes,
+                                     std::chrono::steady_clock::time_point now) {
+    validateNativeOptions(bytes);
+    auto &s = *state_;
+    s.localPrimary.reset();
+    s.eggDropPressDeadline.reset();
+    const Byte flags = bytes.size() >= desktopOptionsBaseSize ? bytes[15] : 0;
+    if (flags & eggPressPending) {
+        s.eggDropPressDeadline = now + std::chrono::milliseconds{littleWord(bytes, 13)};
+        if (flags & eggPressHasTarget) {
+            s.localPrimary = State::LocalTarget{{bytes[16], bytes[17]}, (flags & eggPressUnderground) != 0,
+                                                (flags & eggPressRed) ? Side::Red : Side::Black,
+                                                (flags & eggPressEntering) != 0};
+        }
+    } else {
+        game.releaseEggDropMove(false);
+    }
+    if (bytes.empty()) return;
+    const auto remainder = bytes[0] >= 2 ? littleWord(bytes, 11) : 0u;
+    s.speed = bytes[1];
+    s.paused = bytes[2] != 0;
+    s.simulationRemainder = static_cast<std::uint16_t>(remainder);
+    s.yardPanel.setMode(bytes[3]);
+    if (bytes[4]) s.stack.show(Yard);
+    s.autoTrack = bytes[5] != 0;
+    s.music = bytes[6] != 0;
+    s.effects = bytes[7] != 0;
+    s.events = bytes[8] != 0;
+    s.messages = bytes[9] != 0;
+    s.balloons = bytes[10] != 0;
+    game.setTracking(s.autoTrack);
+    if (bytes[0] != 4)
+        return;
+
+    const auto checkpoint = readPresentationCheckpoint(bytes);
+    if (checkpoint.death) {
+        if (s.resultPhase == State::ResultPhase::Score) {
+            s.stack.setModal(s.resultPanel, false);
+            s.stack.hide(s.resultPanel);
+            s.resultPhase = State::ResultPhase::None;
+        }
+        s.startDeath(game, *checkpoint.death);
+        s.pendingRebirthFromBrood = checkpoint.pendingBrood;
+        if (checkpoint.actionElapsed == deathAnimationFinished)
+            s.actionFrames.clear();
+        else
+            s.actionElapsed = checkpoint.actionElapsed;
+        if (checkpoint.skippedClip)
+            s.eventPictures.dismiss();
+        s.eventPictures.advance(std::chrono::milliseconds{checkpoint.cardElapsed});
+        s.skippedDeathClip = checkpoint.skippedClip;
+        s.deathCardElapsed = checkpoint.cardElapsed;
+        s.finishDeath(game);
+    } else {
+        s.startRebirth(game, game.yellow(), true, false);
+        s.rebirthMs = checkpoint.rebirthElapsed;
+    }
+}
+
 void GameDesktop::writeDosOptions(DosSimSave &save) const {
     const auto &s = *state_;
     save.set("GamePaused", s.paused);

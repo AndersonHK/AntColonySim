@@ -11,6 +11,8 @@
 namespace antcolonysim {
 
 class GameRandom;
+class SnapshotReader;
+class SnapshotWriter;
 
 using CombatantId = std::uint64_t;
 enum class CombatSide { Black, Red };
@@ -83,6 +85,8 @@ class AntCombat {
     void setRaidOrder(CombatSide side, std::optional<CombatPosition> target);
     // A unit lost outside combat leaves its opponent free without a defeat event.
     void discard(CombatantId id) noexcept;
+    void writeSnapshot(SnapshotWriter &writer) const;
+    void readSnapshot(SnapshotReader &reader);
 
     // Supply all live units each turn using nonzero IDs. A unit's state follows it across planes.
     // Output spans and state pointers remain valid until the next successful step or discard.
@@ -94,6 +98,7 @@ class AntCombat {
     }
 
   private:
+    template <class Archive, class Self> static void transferSnapshot(Archive &archive, Self &self);
     struct Entry {
         Combatant unit;
         CombatState result;

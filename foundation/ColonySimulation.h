@@ -15,6 +15,8 @@
 
 namespace antcolonysim {
 class DosSimSave;
+class SnapshotReader;
+class SnapshotWriter;
 enum class AntCorpse : std::uint8_t { None, Black, Red, Yellow };
 [[nodiscard]] constexpr int corpsePoseAt(GridPoint at) noexcept {
     return (at.x + at.y) & 3;
@@ -54,17 +56,26 @@ class ColonySimulation {
     Nest::StepResult stepPlayer();
     void readDos(const DosSimSave &save);
     void writeDos(DosSimSave &save) const;
+    // Restore into a colony with the saved session's mode, sine table and raid policy.
+    void writeSnapshot(SnapshotWriter &writer) const;
+    void readSnapshot(SnapshotReader &reader);
     void rebuildDosRoutes();
     bool wetSurfaceCell(GridPoint at, unsigned homeLoss = 40) noexcept;
     [[nodiscard]] SurfaceScentField::Concentration alarmScent(GridPoint at) const noexcept;
     HazardOutcome setFloodDepth(int leastFloodedRow);
     HazardOutcome strikeSurface(HazardArea area, HazardCause cause);
     bool activateQueen(Nest::Colony side);
+    bool settleQueen(Nest::Colony side, const YardFounder &founder);
+    void initializeYardPopulation(Nest::Colony side, int adults);
+    enum class PlayerBody { None, Brood, Living };
+    bool takePlayerControl();
+    void releasePlayerControl();
     bool addAnt(GridPoint at, bool inside, Nest::Colony physical, Nest::Colony side);
     bool removeAnt(GridPoint at, bool inside, Nest::Colony physical);
     bool editScent(GridPoint at, unsigned channel, bool erase);
     [[nodiscard]] bool breederFlightReady(Nest::Colony side, unsigned swarm) const;
-    unsigned flyBreeders(Nest::Colony side, unsigned recruitmentTurns, unsigned &swarm);
+    unsigned flyBreeders(Nest::Colony side, unsigned recruitmentTurns, unsigned &swarm,
+                         std::vector<YardFounder> *departures = nullptr);
     unsigned flyBreeders(unsigned recruitmentTurns, unsigned &swarm) {
         return flyBreeders(Nest::Colony::Black, recruitmentTurns, swarm);
     }
@@ -87,6 +98,12 @@ class ColonySimulation {
         GridPoint tile{};
         CombatantId ant{};
     };
+    enum class PlayerDeathCause { Battle, Starvation, Spider, Pit, Flood, Foot, Mower };
+    struct PlayerDeath {
+        CombatPosition at;
+        PlayerDeathCause cause;
+        int bodyType;
+    };
     struct Encounter {
         unsigned fights{}, yellowFights{}, deaths{}, rebirths{}, shared{}, amount{}, refused{};
         unsigned caught{}, yellowPitCaptures{}, playerBattleDeaths{}, playerStarvations{},
@@ -105,10 +122,18 @@ class ColonySimulation {
         unsigned hazardPlayerDeaths{};
         std::optional<HazardCause> lastPlayerHazard;
         CombatPosition playerHazardAt{};
+        [[nodiscard]] unsigned playerDeaths() const noexcept {
+            return yellowPitCaptures + yellowSpiderCaptures + playerBattleDeaths +
+                   playerStarvations + hazardPlayerDeaths;
+        }
     };
     const Encounter &encounters() const {
         return encounters_;
     }
+    [[nodiscard]] const std::optional<PlayerDeath> &latestPlayerDeath() const noexcept {
+        return latestPlayerDeath_;
+    }
+    [[nodiscard]] bool rebornFromBrood() const noexcept { return rebornFromBrood_; }
     std::optional<GridPoint> nearestAnt(bool enemy, bool offer = false) const;
     bool chooseAnt(int x, int y, bool inside, Nest::Colony plane, bool offer);
     void cancelInteraction() {
@@ -188,6 +213,7 @@ class ColonySimulation {
     }
 
   private:
+    template <class Archive, class Self> static void transferSnapshot(Archive &archive, Self &self);
     enum class RaidPhase { Idle, Advancing, Returning, Delivering };
     enum class DigTask { Grow, Yield, Escape };
     struct WorkerDig {
@@ -304,6 +330,9 @@ class ColonySimulation {
     Encounter encounters_;
     unsigned emptyHealthTurns_{};
     bool defeatedPlayer_{};
+    // Desktop cues are reconstructed from new encounters after loading a snapshot.
+    std::optional<PlayerDeath> latestPlayerDeath_;
+    bool rebornFromBrood_{};
     GameMode mode_;
     std::optional<RaidPolicy> raidPolicy_;
     SurfaceScentField alarmScent_{};
@@ -331,7 +360,9 @@ class ColonySimulation {
     void leaveCorpse(CombatPosition at, CorpseAppearance appearance);
     void decayCorpses();
     void readDosCorpses();
-    void defeatPlayer() noexcept;
+    void defeatPlayer(PlayerDeathCause cause, CombatPosition at) noexcept;
+    PlayerBody findPlayerBody();
+    void normalizePlayerMarkers();
     void reproduce(Colony &group, Nest::Colony c);
     void matureBrood(Colony &group, Nest::Colony side);
     [[nodiscard]] std::optional<GridPoint> hatchSite(GridPoint layingSite, Nest::Colony side) const;
@@ -388,7 +419,10 @@ class ColonySimulation {
     SpiderOrganism *spiderActor_{};
     CaterpillarOrganism *caterpillarActor_{};
     unsigned redDepartureGrace_ = YardCampaign::matingTurns;
-    unsigned flyRedBreeders(unsigned recruitmentTurns, unsigned &swarm);
+    void writeWildlifeSnapshot(SnapshotWriter &writer) const;
+    void readWildlifeSnapshot(SnapshotReader &reader);
+    unsigned flyRedBreeders(unsigned recruitmentTurns, unsigned &swarm,
+                            std::vector<YardFounder> *departures);
     std::vector<PredatorPrey> prey_;
     struct LionState {
         int frame{}, remaining{};

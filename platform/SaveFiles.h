@@ -17,6 +17,7 @@ enum class PathKind { Missing, File, Directory, Other };
 [[nodiscard]] bool publish(const std::filesystem::path& from, const std::filesystem::path& to, bool replace);
 void remove(const std::filesystem::path& path);
 void checkReplaceable(const std::filesystem::path& path);
+void writeAtomic(const std::filesystem::path &path, std::span<const std::uint8_t> bytes, bool replace = true);
 [[nodiscard]] unsigned long long processId() noexcept;
 
 class DirectoryLock {

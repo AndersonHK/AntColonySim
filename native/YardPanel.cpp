@@ -150,7 +150,7 @@ YardPanel::Intent YardPanel::selectPatch(QuickGame &game, GridPoint at) {
     if (placingQueen_) {
         if (game.placeQueen(at.x, at.y)) {
             placingQueen_ = false;
-            message_ = "Colony founded. Click its patch to transfer there.";
+            message_ = "Colony founded. Transfer once it has black brood or workers.";
         } else if (!game.yard().queens()) {
             placingQueen_ = false;
             message_ = "There are no stored queens left to place.";
@@ -164,8 +164,12 @@ YardPanel::Intent YardPanel::selectPatch(QuickGame &game, GridPoint at) {
         message_ = {};
         return Intent::ShowEdit;
     }
-    message_ = at == game.yard().current() ? "This is your current patch."
-                                           : "Transfer requires an established black colony.";
+    if (at == game.yard().current())
+        message_ = "This is your current patch.";
+    else if (game.yard().canTransfer(at.x, at.y))
+        message_ = "No black egg or ant is available in that patch.";
+    else
+        message_ = "Transfer requires an established black colony.";
     return Intent::None;
 }
 
@@ -362,14 +366,17 @@ void YardPanel::drawArchive(Canvas &canvas, const QuickGame &game, const Layout 
                 }
             }
             if (view_ == View::Population) {
+                constexpr int plotLimit = 250;
                 const int bottom = dy + art_.barBottom;
                 const int blackLeft = dx + art_.blackBarLeft;
                 const int redLeft = dx + art_.redBarLeft;
                 if (b)
-                    canvas.fill({{blackLeft, bottom - (b + 3) / 4, blackLeft + art_.blackBarWidth,
+                    canvas.fill({{blackLeft, bottom - (std::min(b, plotLimit) + 3) / 4,
+                                  blackLeft + art_.blackBarWidth,
                                   bottom}}, ink);
                 if (r)
-                    canvas.fill({{redLeft, bottom - (r + 3) / 4, redLeft + art_.redBarWidth,
+                    canvas.fill({{redLeft, bottom - (std::min(r, plotLimit) + 3) / 4,
+                                  redLeft + art_.redBarWidth,
                                   bottom}}, red);
             }
         }

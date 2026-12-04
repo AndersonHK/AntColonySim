@@ -26,7 +26,6 @@ WM_LBUTTONDOWN, WM_LBUTTONUP = 0x0201, 0x0202
 VK_RETURN, VK_ESCAPE = 0x0D, 0x1B
 MK_LBUTTON = 0x0001
 AUTOSAVE_SECONDS = 120
-DOS_SAVE_BYTES = 48_386
 FIXED_SEED = 0x3751
 
 
@@ -246,15 +245,16 @@ def describe_windows(api, process):
 
 
 def restore_autosave(verifier, snapshot, data):
-    if snapshot.stat().st_size != DOS_SAVE_BYTES:
-        raise RuntimeError("The current autosave does not have the exact English DOS save length")
+    with snapshot.open("rb") as checkpoint:
+        if checkpoint.read(8) != b"ACSNAP\r\n":
+            raise RuntimeError("The current autosave lacks its native snapshot header")
     command = [str(verifier), "--verify-session", str(snapshot)]
     if data is not None:
         command.append(str(data))
     result = subprocess.run(command, cwd=verifier.parent, creationflags=subprocess.CREATE_NO_WINDOW,
                             capture_output=True, encoding="utf-8", errors="replace", timeout=45)
     if result.returncode != 0:
-        raise RuntimeError(f"The published DOS autosave could not restore: {result.stderr.strip()}")
+        raise RuntimeError(f"The published native autosave could not restore: {result.stderr.strip()}")
     return result.stdout.strip()
 
 
@@ -382,7 +382,7 @@ def smoke(candidate, data, report, require_audio, forage, verifier=None,
         if responsive and normal_size != (800, 600):
             raise RuntimeError(f"125% startup scale produced {normal_size} instead of 800x600")
         session_started = time.monotonic()
-        snapshot = settings / "Saves" / "Autosave.ant"
+        snapshot = settings / "Saves" / "Autosave.antx"
         if verifier:
             if "autosaves_written" not in initial:
                 raise RuntimeError("The runtime report lacks the autosave counter")
@@ -445,14 +445,14 @@ def smoke(candidate, data, report, require_audio, forage, verifier=None,
             timeout = AUTOSAVE_SECONDS + 30 - (time.monotonic() - session_started)
             saved_report, elapsed = wait_for(process, max(0, timeout), "real-time autosave",
                                              autosave, poll_interval=0.25)
-            if any(path != snapshot for path in snapshot.parent.glob("*.ant")):
+            if any(path != snapshot for path in snapshot.parent.glob("*.antx")):
                 raise RuntimeError("A first autosave unexpectedly published an older generation")
             if int(saved_report["turn"]) <= 0:
                 raise RuntimeError("The autosave test never advanced the live game")
             restored = restore_autosave(verifier, snapshot, data)
             if api.display_configuration() != display_before or api.foreground_window() != foreground_before:
                 raise RuntimeError("Desktop display settings or foreground focus changed during the autosave test")
-            print(f"DOS autosave written after {elapsed:.2f} real seconds and restored directly. {restored}")
+            print(f"Native autosave written after {elapsed:.2f} real seconds and restored directly. {restored}")
         if require_audio:
             # Weather and wildlife submit ambient cues as the simulation advances.
             channels = ("music_clips", "ambient_clips", "effects_clips", "dig_voices_started")

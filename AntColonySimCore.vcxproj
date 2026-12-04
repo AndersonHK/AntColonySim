@@ -38,6 +38,10 @@
     <ClInclude Include="foundation\ChamberSteering.h" />
     <ClCompile Include="foundation\PatchSeeds.cpp" />
     <ClInclude Include="foundation\PatchSeeds.h" />
+    <ClInclude Include="foundation\NativeSnapshot.h" />
+    <ClInclude Include="foundation\PatchExecutor.h" />
+    <ClInclude Include="foundation\SnapshotFiles.h" />
+    <ClInclude Include="native\SessionFiles.h" />
     <ClCompile Include="foundation\Predator.cpp" />
     <ClInclude Include="foundation\Predator.h" />
     <ClCompile Include="foundation\SceneAudio.cpp" />
@@ -71,6 +75,14 @@
     <ClInclude Include="foundation\DosSimSave.h" />
     <ClInclude Include="foundation\DosSimPoint.h" />
     <ClCompile Include="foundation\Autosave.cpp" />
+    <ClCompile Include="foundation\NativeSnapshot.cpp" />
+    <ClCompile Include="foundation\ColonyNativeSnapshot.cpp" />
+    <ClCompile Include="foundation\WorldNativeSnapshot.cpp" />
+    <ClCompile Include="foundation\PatchExecutor.cpp" />
+    <ClCompile Include="foundation\SnapshotFiles.cpp" />
+    <ClCompile Include="platform\AtomicSave.cpp" />
+    <ClCompile Include="native\QuickGameNativeSave.cpp" />
+    <ClCompile Include="native\SessionFiles.cpp" />
     <ClCompile Include="platform\win32\SaveFiles.cpp" />
     <ClCompile Include="platform\win32\UserDirectories.cpp" />
     <ClCompile Include="platform\UserProfilePaths.cpp" />

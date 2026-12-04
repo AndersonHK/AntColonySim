@@ -7,12 +7,14 @@
 #include "Opening.h"
 #include "QuickGame.h"
 #include "Resources.h"
+#include "SessionFiles.h"
 #include "DosSimSave.h"
 #include "Tiles.h"
 #include "YardPanel.h"
 #include "YardView.h"
 
 #include "../foundation/MapProjection.h"
+#include "../foundation/SnapshotFiles.h"
 #include "../platform/SaveFiles.h"
 
 #include <algorithm>
@@ -53,12 +55,24 @@ class SaveFixture {
     ~SaveFixture() {
         std::error_code error;
         std::filesystem::remove(path(), error);
+        std::filesystem::remove(nativePath(), error);
+        std::filesystem::remove(previousNativePath(), error);
+        std::filesystem::remove(previousDosPath(), error);
         std::filesystem::remove(dir_, error);
     }
     SaveFixture(const SaveFixture &) = delete;
     SaveFixture &operator=(const SaveFixture &) = delete;
     [[nodiscard]] std::filesystem::path path() const {
         return dir_ / L"scenario.ant";
+    }
+    [[nodiscard]] std::filesystem::path nativePath() const {
+        return dir_ / L"scenario.antx";
+    }
+    [[nodiscard]] std::filesystem::path previousNativePath() const {
+        return dir_ / L"scenario.colony";
+    }
+    [[nodiscard]] std::filesystem::path previousDosPath() const {
+        return dir_ / L"scenario.SIM";
     }
 
   private:
@@ -123,6 +137,32 @@ void fileEvent(GameDesktop &desktop, QuickGame &game, int row, DesktopAction act
     const auto event = desktop.takeEvent();
     require(event && event->action == action && !desktop.takeEvent(),
             "Scenario desktop did not dispatch the requested file action");
+}
+
+void checkSaveExtensions(const Resources &resources) {
+    const SaveFixture files;
+    QuickGame game(resources, seed, GameMode::Quick);
+    game.update(125ms);
+    GameDesktop desktop(resources, 30);
+    desktop.begin(game);
+    const auto native = game.toNative(desktop.nativeOptions());
+    require(storage::create(files.previousNativePath(), native), "Could not create an earlier native save");
+    const auto previous = loadSessionFile(resources, files.previousNativePath());
+    require(!previous.imported && previous.game->toNative(previous.options) == native,
+            "The session loader changed the state of an earlier native save");
+    saveNativeFile(files.nativePath(), previous.game->toNative(previous.options));
+    const auto current = loadSessionFile(resources, files.nativePath());
+    require(!current.imported && current.game->toNative(current.options) == native &&
+                loadNativeFile(files.previousNativePath()) == native,
+            "Resaving as .antx changed the earlier native save or the resumed session");
+
+    const auto dos = game.toDos();
+    for (const auto &path : {files.path(), files.previousDosPath()}) {
+        saveDosSimSave(path, dos);
+        const auto imported = loadSessionFile(resources, path);
+        require(imported.imported && *imported.imported == dos && imported.game->turns() == game.turns(),
+                "The session loader did not import a supported DOS save");
+    }
 }
 
 std::unique_ptr<QuickGame> roundTrip(const Resources &resources, GameDesktop &desktop,
@@ -625,7 +665,7 @@ void checkYardMatingControls(const Resources &resources) {
     constexpr GridPoint destination{0, 15};
     auto saved = game.toDos();
     saved.set("MeNestStarted", 1);
-    saved.set("YMapPopB", 1, destination.x * YardCampaign::height + destination.y);
+    saved.set("YMapPopB", 2, destination.x * YardCampaign::height + destination.y);
     auto established = QuickGame::fromDos(resources, saved);
     desktop.begin(*established);
     click(desktop, *established, 112, 8);
@@ -821,8 +861,20 @@ void checkDesktopYardFlight(const Resources &resources, const std::filesystem::p
                     session.yard().queens() + 1 == reserve && session.yard().current() == home,
                 "The Yard placement did not spend a queen at the clicked patch");
         click(host, session, pixel.x, pixel.y);
+        require(session.yard().current() == home && host.yardInFront(),
+                "Clicking the new patch switched away before it had black brood or a mobile ant");
+        const auto &colony = session.simulationAt(target.x, target.y);
+        const auto &black = colony.census(Side::Black);
+        for (int t = 0; t < 512 && !black.eggs; ++t)
+            session.update(125ms);
+        require(black.eggs > 0, "The new desktop colony never laid brood for transfer");
+        const auto eggs = black.eggs;
+        const auto hatches = black.hatched;
+        click(host, session, pixel.x, pixel.y);
         require(session.yard().current() == target && !host.yardInFront(),
-                "Clicking the new black patch did not transfer and reopen the local view");
+                "Clicking the black patch with brood did not transfer and reopen the local view");
+        require(colony.playerAlive() && black.eggs == eggs - 1 && black.hatched == hatches + 1,
+                "The desktop transfer did not hatch an existing local egg");
     };
 
     constexpr GridPoint delta{24, 18};
@@ -884,25 +936,27 @@ DosSimSave matureHome(QuickGame &game) {
                 ++next;
             }
         require(next == start + count, "The strategic fixture lacked open ground for mature ants");
-        // Model a completed strategic census. Only these totals travel with the old patch.
+        // Project the initial census alongside the detailed imported home patch.
         save.set(red ? "YMapPopR" : "YMapPopB", expected, yardIndex(home));
         save.set(red ? "RpopT" : "BpopT", expected);
-        // Deliberate local edits demonstrate what gets regenerated when the patch is revisited.
+        // A marked tunnel, stock and brood distinguish this nest from a seeded replacement.
         const auto map = red ? "MapR" : "MapB";
         for (int y = 8; y <= 18; ++y)
             save.set(map, y == 18 ? 0x13 : 0x14, 32 * Nest::height + y);
         save.set(red ? "TilesDugR" : "TilesDugB", 11);
         const auto list = red ? "ListIndexR" : "ListIndexB";
-        const auto brood = save.get(list);
-        save.set(red ? "RlistX" : "BlistX", 32, brood);
-        save.set(red ? "RlistY" : "BlistY", 17, brood);
-        save.set(red ? "RlistT" : "BlistT", red ? 0x81 : 1, brood);
-        save.set(red ? "RlistM" : "BlistM", 8, brood);
-        save.set(red ? "RlistS" : "BlistS", 0, brood);
-        save.set(list, brood + 1);
+        auto brood = save.get(list);
+        for (int y = red ? 17 : 16; y <= 17; ++y, ++brood) {
+            save.set(red ? "RlistX" : "BlistX", 32, brood);
+            save.set(red ? "RlistY" : "BlistY", y, brood);
+            save.set(red ? "RlistT" : "BlistT", red ? 0x81 : 1, brood);
+            save.set(red ? "RlistM" : "BlistM", 8, brood);
+            save.set(red ? "RlistS" : "BlistS", 0, brood);
+        }
+        save.set(list, brood);
     }
     save.set("ListIndexA", next);
-    save.set("YMapPopB", 1, yardIndex(strategicDestination));
+    save.set("YMapPopB", 2, yardIndex(strategicDestination));
     save.set("YMapPopR", 0, yardIndex(strategicDestination));
     save.set("BColoniesStarted", 2);
     save.set("ColonyTotalBlack", 2);
@@ -916,7 +970,7 @@ void requireMatureReturn(QuickGame &game) {
     const auto ant = game.yellow();
     require(save.get("FoodA") > 0 && ant.underground && ant.colony == Side::Black &&
                 game.underground() && game.lifeAt(ant.x, ant.y) == 0xff && !game.foundingQueen(),
-            "The rebuilt patch lacked starting food or a visible controlled black ant");
+                "The persistent patch lacked starting food or a visible controlled black ant");
     for (const auto side : {Side::Black, Side::Red}) {
         const bool red = side == Side::Red;
         const auto &census = game.simulation().census(side);
@@ -924,20 +978,20 @@ void requireMatureReturn(QuickGame &game) {
         const int regulars = census.workers + census.soldiers + census.breeders;
         require(census.queenAlive && census.workers > 0 && census.soldiers > 0 &&
                     regulars >= yardPopulation / 2 && regulars <= yardPopulation * 5 / 4,
-                "Strategic return did not rebuild both sides' mature adult populations");
+                "Returning to the patch lost one of its mature populations");
         game.showPlane(true, side);
         int open = 0;
         for (int x = 0; x < Nest::width; ++x)
             for (int y = 1; y < Nest::height; ++y)
                 open += game.groundAt(x, y) < 0x20;
-        require(open > 16, "Strategic return did not regenerate a mature excavated nest");
+        require(open > 16, "Returning to the patch lost its excavated nest");
         const int entrance = game.lastEntranceColumn(side);
         require(game.groundAt(entrance, 0) == 0x18 && game.surfaceEntrance(side, entrance),
-                "The regenerated nest entrance was disconnected from the surface");
-        require(census.food == 0 && census.eggs == 0,
-                "Strategic return reused the previous local nest stock or brood");
-        require(save.get(red ? "ListIndexR" : "ListIndexB") == 2,
-                "The rebuilt nest had regular ants underground alongside its resident queen");
+                "The persistent nest entrance was disconnected from the surface");
+        require(census.food >= 4 && census.eggs > 0 && game.groundAt(32, 18) == 0x13,
+                "Returning to the patch lost the marked tunnel, stored food or brood");
+        require(save.get(red ? "ListIndexR" : "ListIndexB") >= 3,
+                "The persistent nest lost its saved underground roster");
     }
     require(game.simulation().census(Side::Black).adults() >
                 game.simulation().census(Side::Red).adults(),
@@ -945,7 +999,7 @@ void requireMatureReturn(QuickGame &game) {
     requireSeededRocks(game, seed);
 }
 
-void checkDesktopStrategicReturn(const Resources &resources, const std::filesystem::path &path) {
+void checkDesktopPersistentReturn(const Resources &resources, const std::filesystem::path &path) {
     QuickGame starting(resources, seed, GameMode::Full);
     GameDesktop desktop(resources, 30);
     desktop.begin(starting);
@@ -971,12 +1025,25 @@ void checkDesktopStrategicReturn(const Resources &resources, const std::filesyst
                 game->lastEntranceColumn(Side::Red) == 0,
             "The destination did not use its own seed and colony demographics");
     requireSeededRocks(*game, strategicDestinationSeed);
-    auto restored = roundTrip(resources, desktop, *game, path);
+    const auto &offscreenHome = game->simulationAt(home.x, home.y);
+    const auto departureTurn = offscreenHome.turns();
+    fileEvent(desktop, *game, 5, DesktopAction::SaveAs);
+    saveNativeFile(path, game->toNative(desktop.nativeOptions()));
+    fileEvent(desktop, *game, 3, DesktopAction::Load);
+    auto loaded = loadSessionFile(resources, path);
+    auto restored = std::move(loaded.game);
+    desktop.begin(*restored, true);
+    loaded.applyOptions(desktop, *restored);
     require(restored->yard().current() == strategicDestination &&
                 restored->yard().patch(home.x, home.y).black == homeBlackPopulation &&
                 restored->yard().patch(home.x, home.y).red == homeRedPopulation &&
                 restored->yard().seedAt(home.x, home.y) == seed,
-            "The away save lost the home patch's strategic population or terrain seed");
+            "The away save lost the home patch's population or terrain seed");
+    game->update(125ms);
+    restored->update(125ms);
+    require(offscreenHome.turns() == departureTurn + 1 &&
+                restored->simulationAt(home.x, home.y).turns() == offscreenHome.turns(),
+            "The home patch did not simulate identically while the player was away");
     selectStrategicPatch(resources, desktop, *restored, home);
     requireMatureReturn(*restored);
 
@@ -988,7 +1055,7 @@ void checkDesktopStrategicReturn(const Resources &resources, const std::filesyst
         const auto &afterLoad = restored->simulation().census(side);
         require(direct.workers == afterLoad.workers && direct.soldiers == afterLoad.soldiers &&
                     direct.breeders == afterLoad.breeders,
-                "Saving away changed the seeded castes rebuilt at home");
+                "Saving away changed the persistent roster at home");
     }
 }
 
@@ -1009,11 +1076,17 @@ std::unique_ptr<QuickGame> houseCampaign(const Resources &resources, GameDesktop
     desktop.begin(home);
     establishDesktopColony(resources, desktop, home);
     auto save = home.toDos();
-    for (const auto patch : {home.yard().current(), kitchenPatch, checkerPatch, carpetPatch})
+    for (const auto patch : {home.yard().current(), kitchenPatch})
         save.set("YMapPopB", 1, patch.x * YardCampaign::height + patch.y);
+    for (const auto patch : {checkerPatch, carpetPatch})
+        save.set("YMapPopB", 2, patch.x * YardCampaign::height + patch.y);
     save.set("BColoniesStarted", 4);
     save.set("ColonyTotalBlack", 4);
     auto game = QuickGame::fromDos(resources, save);
+    const auto &kitchen = game->simulationAt(kitchenPatch.x, kitchenPatch.y).census(Side::Black);
+    for (int t = 0; t < 512 && !kitchen.eggs; ++t)
+        game->update(125ms);
+    require(kitchen.eggs > 0, "The kitchen colony did not raise brood for transfer");
     desktop.begin(*game);
     return game;
 }
@@ -1147,6 +1220,7 @@ void checkDesktopHouseArtwork(const Resources &resources, const std::filesystem:
     selectStrategicPatch(resources, desktop, *game, home);
     require(game->toDos().get("TERRAINset") == 0,
             "An outdoor transfer retained the indoor terrain bank");
+    game->showPlane(true, Side::Black);
     checkGroundArtwork(desktop, *game, yard, {23, 9}, {{{19, 10}, 0x2e}});
     requireSeededRocks(*game, seed);
     constexpr GridPoint outdoor{45, 20};
@@ -1327,6 +1401,7 @@ antcolonysim::DosSimSave persistScenarioSave(const antcolonysim::DosSimSave &sav
 }
 
 void checkScenarioDesktop(const antcolonysim::Resources &resources) {
+    checkSaveExtensions(resources);
     SaveFixture fixture;
     Opening opening(resources);
     GameDesktop desktop(resources, 30);
@@ -1338,7 +1413,7 @@ void checkScenarioDesktop(const antcolonysim::Resources &resources) {
     checkFinishedYardPrompt(resources);
     checkRestoredFullResult(resources);
     checkDesktopYardFlight(resources, fixture.path());
-    checkDesktopStrategicReturn(resources, fixture.path());
+    checkDesktopPersistentReturn(resources, fixture.nativePath());
     checkDesktopHouseArtwork(resources, fixture.path());
     checkRockAdjacentFounding(resources);
     checkDesktopExperimental(resources, desktop, opening, fixture.path());

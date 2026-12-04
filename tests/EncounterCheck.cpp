@@ -107,8 +107,16 @@ void verifyFight(const Resources &resources) {
     require(restored->lifeAt(tile.x, tile.y) == 0x12 && restored->lifeAt(origin.x, origin.y) == 0xb6,
             "Saving during a fight did not keep both live ants in distinct tiles");
 
-    for (int turn = 0; turn < 512 && game->simulation().encounters().deaths == 0; ++turn)
+    const auto checkpoint = game->toNative();
+    auto resumed = QuickGame::fromNative(resources, checkpoint, 2);
+    requireFightTile(*resumed, tile, origin);
+    require(resumed->toNative() == checkpoint, "The native checkpoint changed an active fight");
+    for (int turn = 0; turn < 512 && game->simulation().encounters().deaths == 0; ++turn) {
         (void)game->update(125ms);
+        (void)resumed->update(125ms);
+        require(resumed->toNative() == game->toNative(),
+                "A native checkpoint changed combat on continuation");
+    }
     const auto &encounter = simulation.encounters();
     const auto winner = game->lifeAt(tile.x, tile.y);
     const bool redWon = (winner & 0x80) != 0;
@@ -126,6 +134,51 @@ void verifyFight(const Resources &resources) {
     require(cells[0].sprite && cells[0].sprite->index == (winner & 0x7f) &&
                 cells[0].corpse && cells[0].corpse->bank == TileSprite::Bank::Corpse,
             "A released fight tile did not draw the survivor over the corpse");
+
+    (void)game->update(125ms * 29);
+    (void)resumed->update(125ms * 29);
+    const auto agedCorpse = game->toNative();
+    require(resumed->toNative() == agedCorpse, "The resumed fight changed recovery or corpse aging");
+    auto afterCombat = QuickGame::fromNative(resources, agedCorpse);
+    require(simulation.corpseAt(tile) &&
+                afterCombat->simulation().corpseAt(tile) == simulation.corpseAt(tile) &&
+                afterCombat->toNative() == agedCorpse,
+            "The native checkpoint lost the aged corpse or its remaining lifetime");
+}
+
+void verifyRelinquishedAntFights(const Resources &resources) {
+    auto save = combatFixture(resources);
+    constexpr GridPoint worker{31, 9}, enemy{32, 9};
+    save.set("MeMode", 0);
+    save.set("MeType", 0x10);
+    save.set("MeHealth", 100);
+    save.set("MePlane", 2);
+    save.set("MeLocX", worker.x);
+    save.set("MeLocY", worker.y);
+    save.set("ListIndexB", 3);
+    putCombatant(save, Side::Black, 2, enemy, 0xb6, 7);
+
+    SurfaceWorld world(1);
+    Nest nest(world);
+    ColonySimulation colony(world, nest, {}, GameMode::Experimental);
+    world.readDos(save);
+    nest.readDos(save);
+    colony.readDos(save);
+    nest.restoreDosPlayerMarker();
+    colony.rebuildDosRoutes();
+
+    colony.releasePlayerControl();
+    colony.step();
+    require(!nest.playerActive() && colony.encounters().fights == 1 &&
+                colony.encounters().yellowFights == 0 &&
+                colony.fightingAt(worker.x, worker.y, true, Side::Black),
+            "A relinquished ant was treated as the controlled ant during offscreen combat");
+    for (int turn = 0; turn < 512 && colony.encounters().deaths == 0; ++turn)
+        colony.step();
+    const auto corpse = colony.corpseAt({worker.x, worker.y, CombatPlane::BlackNest});
+    require(colony.encounters().deaths == 1 && colony.encounters().playerBattleDeaths == 0 &&
+                corpse && corpse != AntCorpse::Yellow,
+            "Defeat in offscreen combat was treated as a controlled-ant death");
 }
 
 void verifyQueenFight(const Resources &resources) {
@@ -166,6 +219,8 @@ void verifyQueenFight(const Resources &resources) {
                     restored->lifeAt(tile.x, tile.y) == (attackTail ? 0xea : 0xe2),
                 "A saved yellow-queen fight did not preserve both actors");
 
+        GameDesktop desktop(resources, 30);
+        desktop.begin(*game);
         for (int turn = 0; turn < 512 && game->simulation().encounters().deaths == 0; ++turn)
             (void)game->update(125ms);
         const auto &simulation = game->simulation();
@@ -179,12 +234,22 @@ void verifyQueenFight(const Resources &resources) {
         queenWon |= queenAlive;
         soldierWon |= !queenAlive;
         if (queenAlive) {
-            const auto defeated = game->toDos();
+            show(*game, CombatPlane::BlackNest);
+            desktop.observe(*game);
+            const auto [left, top] = game->viewOrigin();
+            require(game->viewedColony() == Side::Red && game->underground() &&
+                        left + game->viewColumns() / 2 == tile.x && top == 0,
+                    "A red nest battle death did not focus its actual plane and fight cell");
+            auto defeated = game->toDos();
             require(defeated.get("MeMode") == 1 && defeated.get("MeHealth") == 0,
                     "The defeated yellow soldier was exported as alive");
+            const auto slot = defeated.get("ListIndexB");
+            putCombatant(defeated, Side::Black, static_cast<std::size_t>(slot), {40, 10}, 1, 8);
+            defeated.set("ListIndexB", slot + 1);
             auto rebirth = QuickGame::fromDos(resources, defeated);
             (void)rebirth->update(125ms);
-            require(rebirth->simulation().encounters().rebirths == 1,
+            require(rebirth->simulation().encounters().rebirths == 1 &&
+                        rebirth->simulation().rebornFromBrood(),
                     "A loaded combat defeat did not allow the yellow ant to be reborn");
         }
     }
@@ -687,13 +752,15 @@ void verifyCaptureAndRebirth(const Resources &resources) {
             require(!from.underground && victim.plane == CombatPlane::Surface &&
                         GridPoint{victim.x, victim.y} == spider.position,
                     "The capture did not happen on the predator's occupied surface cell");
-            require(!game.simulation().playerAlive(),
-                    "The captured yellow ant remained alive before rebirth");
+            require(game.simulation().playerAlive() == (after.rebirths > before.rebirths),
+                    "The captured yellow ant remained active without a replacement");
             captureCell = spider.position;
             captureTurn = turn;
             const auto first = desktopFrame(dismissal, game);
-            require(desktopFrame(timeout, game) == first && timeout.advancePresentation(160ms),
-                    "The independent capture presentation did not start on the same frame");
+            const auto deathView = game.viewOrigin();
+            require(!game.underground() && desktopFrame(timeout, game) == first &&
+                        timeout.advancePresentation(160ms),
+                    "The independent capture picture did not start on the same frame");
             require(dismissal.advancePresentation(160ms), "Spider attack presentation stopped early");
             require((desktopFrame(dismissal, game) != first) == importedCapture,
                     "Spider attack did not use the prepared overlay or static fallback");
@@ -704,14 +771,10 @@ void verifyCaptureAndRebirth(const Resources &resources) {
             }
             require(desktopFrame(dismissal, game) == desktopFrame(timeout, game),
                     "Capture animation phase depended on how elapsed time was split");
+            require(!game.underground() && game.viewOrigin() == deathView,
+                    "The spider picture moved away from the death site before dismissal");
             require(dismissal.key(game, 13) && timeout.key(game, 13),
                     "Spider attack picture did not dismiss");
-
-            QuickGame replacement(resources, seed);
-            desktopFrame(timeout, replacement);
-            require(!timeout.advancePresentation(0ms),
-                    "Changing to a session with a lower capture count replayed the capture");
-            timeout.begin(game);
         }
         if (captureTurn && after.rebirths > before.rebirths) {
             const auto player = game.yellow();
@@ -725,7 +788,12 @@ void verifyCaptureAndRebirth(const Resources &resources) {
             require(game.lifeAt(captureCell.x, captureCell.y) != 0xff,
                     "The captured player marker survived at the old surface position");
             require(rayTurn != 0, "No heading-aligned player pursuit occurred before capture");
+            show(game, CombatPlane::BlackNest);
             verifyRebirthPresentation(resources, dismissal, timeout, game);
+            QuickGame replacement(resources, seed);
+            desktopFrame(timeout, replacement);
+            require(!timeout.advancePresentation(0ms),
+                    "Changing to a session with a lower capture count replayed the capture");
             std::cout << "Encounter seed " << seed << " rendered " << pixels
                       << " predator pixels, acquired a ray target at " << rayTurn
                       << ", captured at " << captureTurn << ", and rebirthed at " << turn << ".\n";
@@ -791,6 +859,7 @@ void checkRaidPolicy() {
 void checkEncounter(const antcolonysim::Resources &resources) {
     const auto policy = readEditionProfile(resources.dataDirectory() / editionProfileFilename).raidPolicy;
     verifyFight(resources);
+    verifyRelinquishedAntFights(resources);
     verifyQueenFight(resources);
     verifyRaidBalance(resources, policy);
     if (policy)

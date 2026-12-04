@@ -46,6 +46,60 @@ struct YardActorData {
 
 inline constexpr std::size_t yardActorBytes = 148;
 
+[[nodiscard]] inline bool validYardActorData(const YardActorData &data, bool allowInactiveRules = false) noexcept {
+    const auto bounded = [](GridPoint point, int columns, int rows) {
+        return point.x >= 0 && point.x < columns && point.y >= 0 && point.y < rows;
+    };
+    const auto offset = [](GridPoint point, int limit) {
+        return point.x >= -limit && point.x <= limit && point.y >= -limit && point.y <= limit;
+    };
+    const auto inRange = [](int value, int minimum, int maximum) {
+        return value >= minimum && value <= maximum;
+    };
+    for (const auto point : {data.start.child, data.start.dog, data.start.cat, data.route.mowingStart,
+                             data.art.parkedMower, data.art.saleSign}) {
+        if (!bounded(point, 512, 256))
+            return false;
+    }
+    for (const auto point : {data.route.garage, data.route.porch, data.route.firstCut}) {
+        if (!bounded(point, 12, 16))
+            return false;
+    }
+    const auto &start = data.start;
+    const auto &route = data.route;
+    const auto &doors = data.doors;
+    const auto &art = data.art;
+    const int inactive = allowInactiveRules ? -1 : 0;
+    if (!inRange(start.childFacing, 0, 3) || !inRange(start.dogFacing, 0, 5) ||
+        !inRange(start.catFacing, 0, 7) || !inRange(start.birdFrame, 0, 1) ||
+        !inRange(start.childDelay, 0, 256) || !inRange(start.dogDelay, 0, 256) ||
+        !inRange(route.standDelay, 0, 256) || !inRange(route.mowChance, 0, 0xffff) ||
+        !inRange(route.shelterChance, 0, 0xffff) || !inRange(route.parkChance, 0, 0xffff) ||
+        !inRange(doors.yardNode, 30, 38) || !inRange(doors.exitNode, inactive, 21) ||
+        !inRange(doors.entranceNode, inactive, 21) || !inRange(doors.exitVisibleFrom, 0, 31) ||
+        !inRange(doors.entranceVisibleUntil, 0, 31) || !inRange(art.mowerPicture, 1, 32765) ||
+        !inRange(art.salePicture, 1, 32767))
+        return false;
+    for (const int room : doors.safeRooms) {
+        if (!inRange(room, inactive, 191))
+            return false;
+    }
+    for (const auto &pose : art.workingMower) {
+        if (!inRange(pose.count, allowInactiveRules ? 0 : 1, 12) ||
+            (pose.count && !inRange(pose.firstFrame, 100, 112 - pose.count)) || !offset(pose.offset, 64))
+            return false;
+    }
+    for (const auto point : data.childStride) {
+        if (!offset(point, 16))
+            return false;
+    }
+    for (const auto point : data.dogStride) {
+        if (!offset(point, 16))
+            return false;
+    }
+    return true;
+}
+
 [[nodiscard]] inline YardActorData decodeYardActorData(std::span<const std::uint8_t> bytes) {
     const auto invalid = [] { throw std::runtime_error("Invalid private Yard actor data"); };
     if (bytes.size() != yardActorBytes) invalid();
@@ -74,32 +128,7 @@ inline constexpr std::size_t yardActorBytes = 148;
     };
     data.route.next = {activity(), activity(), activity(), activity(),
                        activity(), activity(), activity()};
-    if (cursor != bytes.size()) invalid();
-
-    const auto bounded = [](GridPoint p, int columns, int rows) {
-        return p.x >= 0 && p.x < columns && p.y >= 0 && p.y < rows;
-    };
-    for (const auto p : {data.start.child, data.start.dog, data.start.cat, data.route.mowingStart,
-                         data.art.parkedMower, data.art.saleSign})
-        if (!bounded(p, 512, 256)) invalid();
-    for (const auto p : {data.route.garage, data.route.porch, data.route.firstCut})
-        if (!bounded(p, 12, 16)) invalid();
-    if (data.start.childFacing > 3 || data.start.dogFacing > 5 || data.start.catFacing > 7 ||
-        data.start.childDelay > 256 || data.start.dogDelay > 256 || data.start.birdFrame > 1 ||
-        data.route.standDelay > 256 || data.doors.yardNode < 30 || data.doors.yardNode > 38 ||
-        data.doors.exitNode >= 22 || data.doors.entranceNode >= 22 ||
-        data.doors.exitVisibleFrom >= 32 || data.doors.entranceVisibleUntil >= 32 ||
-        data.art.mowerPicture < 1 || data.art.mowerPicture > 32765 ||
-        data.art.salePicture < 1 || data.art.salePicture > 32767) invalid();
-    for (const auto room : data.doors.safeRooms)
-        if (room >= 192) invalid();
-    for (const auto &pose : data.art.workingMower)
-        if (pose.firstFrame < 100 || pose.count == 0 || pose.firstFrame + pose.count > 112 ||
-            !bounded({pose.offset.x + 64, pose.offset.y + 64}, 129, 129)) invalid();
-    for (const auto p : data.childStride)
-        if (!bounded({p.x + 16, p.y + 16}, 33, 33)) invalid();
-    for (const auto p : data.dogStride)
-        if (!bounded({p.x + 16, p.y + 16}, 33, 33)) invalid();
+    if (cursor != bytes.size() || !validYardActorData(data)) invalid();
     return data;
 }
 

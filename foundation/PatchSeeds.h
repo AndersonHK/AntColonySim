@@ -14,6 +14,7 @@ class CrtRandom15 final {
     explicit CrtRandom15(std::uint32_t seed) noexcept;
 
     void reset(std::uint32_t seed) noexcept;
+    [[nodiscard]] std::uint32_t state() const noexcept { return state_; }
     [[nodiscard]] std::uint16_t next() noexcept;
     void discard(std::uint64_t draws) noexcept;
 

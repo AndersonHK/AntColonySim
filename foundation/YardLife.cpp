@@ -52,6 +52,7 @@ void YardLife::resetPatch() noexcept {
     drops_.fill({});
     clearImportedRain_ = false;
     foot_.reset();
+    footPatch_.reset();
 }
 
 int YardLife::surfaceTile(int x, int y, int original) const noexcept {
@@ -61,7 +62,7 @@ int YardLife::surfaceTile(int x, int y, int original) const noexcept {
     return tile ? tile : original;
 }
 
-void YardLife::advanceRain(bool indoor, SurfaceWorld &surface, ColonySimulation &colony) {
+bool YardLife::advanceRain(bool indoor, SurfaceWorld *surface, ColonySimulation *colony) {
     if (clearImportedRain_) {
         clearImportedRain_ = false;
         wetTiles_.fill(0);
@@ -71,28 +72,33 @@ void YardLife::advanceRain(bool indoor, SurfaceWorld &surface, ColonySimulation 
         if (rainTurns_ || waterTable_ != 64) {
             rainTurns_ = 0;
             resetPatch();
-            colony.setFloodDepth(64);
+            colony->setFloodDepth(64);
         }
-        return;
+        return false;
     }
     if (!rainTurns_ && rainLocations_.next() % 32 == 0 && rainLocations_.next() % 128 == 0)
         rainTurns_ = 150 + weather_.draw(150);
     if (rainTurns_) {
         if (weather_.draw(50) == 0)
             ++rainSounds_;
-        if (weather_.draw(10) == 0 && waterTable_ > 4)
-            colony.setFloodDepth(--waterTable_);
+        if (weather_.draw(10) == 0 && waterTable_ > 4) {
+            --waterTable_;
+            if (colony)
+                colony->setFloodDepth(waterTable_);
+        }
+        const auto clearGround = [&](const Drop &at) { return !surface || surface->tile(at.x, at.y) < 14; };
         for (auto &d : drops_) {
-            if (d.frame >= 0 && d.frame < 3 && surface.tile(d.x, d.y) < 14)
+            if (d.frame >= 0 && d.frame < 3 && clearGround(d))
                 ++d.frame;
             else {
                 if (d.frame >= 0)
                     wetTiles_[d.y * 128 + d.x] = 0;
                 d = {rainLocations_.next() % 128, rainLocations_.next() % 64, -1};
-                if (surface.tile(d.x, d.y) >= 14)
+                if (!clearGround(d))
                     continue;
                 d.frame = 0;
-                colony.wetSurfaceCell({d.x, d.y});
+                if (colony)
+                    colony->wetSurfaceCell({d.x, d.y});
             }
             wetTiles_[d.y * 128 + d.x] = static_cast<std::uint8_t>(0x74 + d.frame);
         }
@@ -100,8 +106,14 @@ void YardLife::advanceRain(bool indoor, SurfaceWorld &surface, ColonySimulation 
             wetTiles_.fill(0);
             drops_.fill({});
         }
-    } else if (waterTable_ < 64 && weather_.draw(10) == 0)
-        colony.setFloodDepth(++waterTable_);
+        return true;
+    }
+    if (waterTable_ < 64 && weather_.draw(10) == 0) {
+        ++waterTable_;
+        if (colony)
+            colony->setFloodDepth(waterTable_);
+    }
+    return false;
 }
 
 int YardLife::mowDirection(GridPoint p) {
@@ -176,12 +188,12 @@ void YardLife::advanceOutdoorItinerary(GridPoint at, GameMode mode) {
     mowing_ = false;
 }
 
-void YardLife::advanceHuman(GridPoint current, GameMode mode, ColonySimulation &colony,
-                            YardCampaign &yard) {
+bool YardLife::advanceHuman(std::optional<GridPoint> current, GameMode mode) {
     const auto &art = localTables().yard;
     if (sold_) {
         foot_.reset();
-        return;
+        footPatch_.reset();
+        return false;
     }
     const auto &doors = actorData_.doors;
     const bool inside = node_ < doors.yardNode;
@@ -214,7 +226,7 @@ void YardLife::advanceHuman(GridPoint current, GameMode mode, ColonySimulation &
             humanDir_ = humanFrame_ >= 0 && humanFrame_ < 12 ? art.frameDir[humanFrame_] : 2;
     } else {
         if (foot_ && (turn_ & 3))
-            return;
+            return false;
         const auto p = yardPatch(human_);
         if (mowing_ && p != lastMow_)
             humanDir_ = mowDirection(p);
@@ -253,31 +265,35 @@ void YardLife::advanceHuman(GridPoint current, GameMode mode, ColonySimulation &
         }
     }
     foot_.reset();
+    footPatch_.reset();
     leftFoot_ = !leftFoot_;
-    if (!importedActors_) return;
+    if (!importedActors_)
+        return false;
     const auto at = yardPatch(human_);
-    if (at != current) {
-        if (mowing_)
-            yard.mow(at);
-        return;
-    }
+    if (current && at != *current)
+        return false;
     const int room = at.x * YardCampaign::height + at.y;
     if (inside && (humanFrame_ < 0 ||
                    std::ranges::find(doors.safeRooms, room) != doors.safeRooms.end()))
-        return;
+        return false;
     const int x = (((human_.x + human_.y - 200) % 28) * 4 + 6) & 127,
               y = (((human_.y - 38) % 10 + 1) * 6) & 63;
     foot_ = GridPoint{x + (humanDir_ % 2 ? 0
                            : leftFoot_   ? 6
                                          : -6),
                       y + (humanDir_ % 2 ? (leftFoot_ ? 6 : -6) : 0)};
-    if (mode != GameMode::Tutorial) {
-        const int w = humanDir_ % 2 ? 16 : 6, h = humanDir_ % 2 ? 6 : 16;
-        colony.strikeSurface({foot_->x, foot_->y, w, h}, HazardCause::Foot);
-        if (mowing_) {
-            mowerAt_ = {x + art.footDx[humanDir_], y + art.footDy[humanDir_]};
-            colony.strikeSurface({mowerAt_.x, mowerAt_.y, w, h}, HazardCause::Mower);
-        }
+    footPatch_ = at;
+    if (mowing_)
+        mowerAt_ = {x + art.footDx[humanDir_], y + art.footDy[humanDir_]};
+    return mode != GameMode::Tutorial;
+}
+
+void YardLife::applyFoot(GridPoint patch, ColonySimulation &colony) const {
+    if (const auto foot = this->foot(patch)) {
+        const int width = humanDir_ % 2 ? 16 : 6, height = humanDir_ % 2 ? 6 : 16;
+        colony.strikeSurface({foot->x, foot->y, width, height}, HazardCause::Foot);
+        if (mowing_)
+            colony.strikeSurface({mowerAt_.x, mowerAt_.y, width, height}, HazardCause::Mower);
     }
 }
 
@@ -372,15 +388,26 @@ void YardLife::Dog::step(unsigned turn, GridPoint human, bool humanInside, bool 
         direction = landing.y < 1 ? 2 : 0;
 }
 
-void YardLife::Bird::step(unsigned turn, GridPoint current, GridPoint swarmAnchor, YardCampaign &yard,
-                         GameRandom &random) {
+void YardLife::Bird::locateTarget(GridPoint swarmAnchor, std::optional<GridPoint> fallback) noexcept {
+    const int vertical = goal.y - swarmAnchor.y;
+    const int row = vertical / 10;
+    const int horizontal = goal.x - swarmAnchor.x + row * 10;
+    const int column = horizontal / 28;
+    const bool namedPatch = vertical % 10 == 0 && horizontal % 28 == 0 &&
+                            YardCampaign::contains(column, row);
+    targetPatch = namedPatch ? std::optional{GridPoint{column, row}} : fallback;
+}
+
+void YardLife::Bird::step(unsigned turn, std::optional<GridPoint> swarmSite, GridPoint swarmAnchor,
+                         YardCampaign &yard, GameRandom &random) {
     if (!active()) {
         if (turn >= nextArrival) {
             nextArrival = turn + 20;
-            if (current.x >= 5 && yard.hasSwarm() && !random.draw(2)) {
+            if (swarmSite && !random.draw(2)) {
                 at = {0, random.draw(64) + 4};
-                goal = {current.x * 28 - current.y * 10 + swarmAnchor.x,
-                        current.y * 10 + swarmAnchor.y};
+                goal = {swarmSite->x * 28 - swarmSite->y * 10 + swarmAnchor.x,
+                        swarmSite->y * 10 + swarmAnchor.y};
+                targetPatch = swarmSite;
                 flight = Flight::Approach;
             }
         }
@@ -394,27 +421,51 @@ void YardLife::Bird::step(unsigned turn, GridPoint current, GridPoint swarmAncho
     if (at.x > 511 || at.y < 0 || at.y > 255) {
         flight = Flight::Absent;
         nextArrival = turn + 30;
+        targetPatch.reset();
     } else if (approaching && at.x >= goal.x && std::abs(at.y - goal.y) <= 4) {
-        yard.birdTakesQueens();
+        yard.birdTakesQueens(targetPatch.value_or(yard.current()));
         flight = Flight::Depart;
     }
 }
 
-void YardLife::advancePets(GridPoint current, YardCampaign &yard) {
+void YardLife::advancePets(std::optional<GridPoint> swarmSite, YardCampaign &yard) {
     cat_.step(turn_, dog_, outdoor_ != Outdoor::Hidden, random_, actorData_.start);
     if (!sold_)
         dog_.step(turn_, human_, node_ < actorData_.doors.yardNode, cat_.active(), random_,
                   localTables().yard, actorData_.dogStride);
-    bird_.step(turn_, current, swarmAnchor_, yard, random_);
+    bird_.step(turn_, swarmSite, swarmAnchor_, yard, random_);
 }
 
 void YardLife::step(GridPoint patch, GameMode mode, bool sold, bool indoor, SurfaceWorld &world,
                     ColonySimulation &colony, YardCampaign &yard) {
     sold_ = sold;
-    advanceHuman(patch, mode, colony, yard);
-    advancePets(patch, yard);
-    advanceRain(indoor, world, colony);
+    if (advanceHuman(patch, mode))
+        applyFoot(patch, colony);
+    advancePets(patch.x >= 5 && yard.hasSwarm() ? std::optional{patch} : std::nullopt, yard);
+    advanceRain(indoor, &world, &colony);
     ++turn_;
+}
+
+YardLife::TurnEffects YardLife::stepFull(YardCampaign &yard) {
+    sold_ = yard.houseSold();
+    const bool footStrike = advanceHuman(std::nullopt, GameMode::Full);
+    advancePets(yard.firstSwarmSite(), yard);
+    const bool fallingRain = advanceRain(false, nullptr, nullptr);
+    ++turn_;
+    return {fallingRain, footStrike};
+}
+
+void YardLife::applyPatchEffects(GridPoint patch, TurnEffects effects, SurfaceWorld &surface,
+                                ColonySimulation &colony) const {
+    if (effects.footStrike)
+        applyFoot(patch, colony);
+    if (surface.house())
+        return;
+    colony.setFloodDepth(waterTable_);
+    if (effects.fallingRain)
+        for (const auto &drop : drops_)
+            if (drop.frame == 0 && surface.tile(drop.x, drop.y) < 14)
+                colony.wetSurfaceCell({drop.x, drop.y});
 }
 std::array<YardSprite, 6> YardLife::sprites(bool house) const {
     std::array<YardSprite, 6> out{};

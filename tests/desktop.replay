@@ -1,0 +1,117 @@
+# Exercise the prepared edition's logical 640x480 desktop through normal inputs.
+seed 0x3751
+expect scene == logo
+remember logo frame
+click 320 240
+expect scene == intro
+expect frame != $logo
+tick 16
+expect music-clips == 1
+expect audio-samples == 768
+key Enter
+expect scene == chooser
+remember chooser frame
+click 370 165
+expect frame != $chooser
+tick 250
+expect scene == chooser
+expect mixed-frames > 0
+tick 25
+expect scene == game
+expect mode == quick
+expect view == black
+expect turns == 0
+
+# Open Window with the mouse and activate its Map row by dragging.
+remember edit frame
+down 65 8
+expect frame != $edit
+move 65 40
+up 65 40
+expect frame != $edit
+expect actions == 0
+menu W
+key Enter
+
+# Restore Edit from maximized, then maximize it again with the desktop button.
+remember maximized frame
+click 633 25
+expect frame != $maximized
+click 411 32
+expect frame == $maximized
+expect actions == 0
+
+# Verify the volume modal responds to keys and a slider drag and blocks the map.
+click 160 8
+click 160 130
+key Right
+expect event == volume
+expect volume == 35
+down 319 240
+expect volume == 50
+move 381 240
+up 381 240
+expect volume == 74
+click 120 90
+expect actions == 0
+key Escape
+
+# Pause via the Speed menu, resume by key, and switch local view.
+click 218 8
+click 218 25
+expect speed == 0
+tick 125 4
+expect turns == 0
+key Space
+expect speed == 2
+key Tab
+expect view == surface
+key Tab
+expect view == black
+
+# Save through the File menu and replay the same input interval after loading.
+tick 17
+remember saved session
+choose continuation
+click 20 8
+click 20 100
+expect event == save-as
+tick 127 7
+expect turns > 0
+remember future session
+key Space
+expect speed == 0
+choose continuation
+click 20 8
+click 20 70
+expect event == load
+expect speed == 2
+expect session == $saved
+tick 127 7
+expect session == $future
+
+# Save to the active slot, then issue a dig order through the Edit viewport.
+click 20 8
+click 20 85
+expect event == save
+click 380 425 secondary
+expect actions == 1
+tick 125 108
+expect dig-starts > 0
+expect effect-volume == 74
+expect device-opens == 0
+
+# Load from the chooser and activate its Quit button with the keyboard.
+key Escape
+expect scene == chooser
+choose continuation
+key L
+tick 275
+expect event == load
+expect scene == game
+expect session == $future
+key Escape
+expect scene == chooser
+key Escape
+tick 275
+expect scene == closed

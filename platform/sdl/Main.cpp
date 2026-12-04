@@ -1,5 +1,7 @@
 #include "AudioSettings.h"
 #include "GameDesktop.h"
+#include "SessionFiles.h"
+#include <future>
 #include "GameAudio.h"
 #include "Opening.h"
 #include "QuickGame.h"
@@ -81,7 +83,7 @@ Options parseOptions(int argc, char** argv) {
             options.seed = static_cast<std::uint16_t>(seed);
         } else {
             throw std::invalid_argument(std::string("Usage: ") + launcher +
-                                        " [--data directory] [--load save.ant] [--seed number]"
+                                        " [--data directory] [--load save.antx] [--seed number]"
                                         " [--settings-dir directory] [--offline-audio]");
         }
     }
@@ -368,8 +370,8 @@ private:
     std::optional<AutosaveStore> autosaves_;
     std::optional<AutosaveStore> legacyAutosaves_;
     AutosaveScheduler autosaveClock_;
+    std::future<AutosaveResult> pendingAutosave_;
     std::chrono::milliseconds audioClock_{};
-    std::int64_t fraction_{};
     bool running_ = true, fullscreen_ = false, volumeDirty_ = false;
 
     bool persistDisplay() const noexcept {
@@ -495,56 +497,43 @@ private:
         beginSession();
     }
 
-    void beginSession() {
-        desktop_.begin(*session_);
+    void beginSession(bool preserveHeldMove = false) {
+        desktop_.begin(*session_, preserveHeldMove);
         autosaveClock_.reset();
-        fraction_ = 0;
         audio_.beginSession(*session_);
     }
 
     void leave() {
         session_.reset();
+        savePath_.clear();
         opening_.resetChooser();
         desktop_.beginOpening();
         audio_.leaveSession();
     }
 
     [[nodiscard]] bool recoveryFile(const fs::path& file) const {
-        if (file.empty()) return false;
-        const auto inStore = [&](const AutosaveStore &store) {
-            std::error_code error;
-            if (!fs::equivalent(file.parent_path(), store.directory(), error)) return false;
-            for (const auto generation :
-                 {AutosaveGeneration::Current, AutosaveGeneration::Old, AutosaveGeneration::Older}) {
-                const auto checkpoint = store.path(generation);
-                if (fs::equivalent(file, checkpoint, error) || file.filename() == checkpoint.filename())
-                    return true;
-            }
-            return false;
-        };
-        return (autosaves_ && inStore(*autosaves_)) || (legacyAutosaves_ && inStore(*legacyAutosaves_));
+        return (autosaves_ && autosaves_->contains(file)) || (legacyAutosaves_ && legacyAutosaves_->contains(file));
     }
 
-    [[nodiscard]] DosSimSave snapshot() const {
-        auto save = session_->toDos();
-        desktop_.writeDosOptions(save);
-        return save;
+    [[nodiscard]] std::vector<std::uint8_t> snapshot() const {
+        return session_->toNative(desktop_.nativeOptions());
     }
 
     void load(const fs::path& path) {
-        const auto save = loadDosSimSave(path);
-        session_ = QuickGame::fromDos(resources_, save);
-        savePath_ = recoveryFile(path) ? fs::path{} : path;
-        beginSession();
-        desktop_.readDosOptions(*session_, save);
+        if (pendingAutosave_.valid()) pendingAutosave_.get();
+        auto loaded = loadSessionFile(resources_, path);
+        savePath_ = isCurrentNativeSavePath(path) && !recoveryFile(path) ? path : fs::path{};
+        session_ = std::move(loaded.game);
+        beginSession(!loaded.imported);
+        loaded.applyOptions(desktop_, *session_);
     }
 
-    void save(fs::path path) {
+    void save(const fs::path &path) {
         if (!session_) return;
-        if (path.extension().empty()) path += ".ant";
-        if (recoveryFile(path)) throw std::runtime_error("Choose a name outside the autosave history.");
-        saveDosSimSave(path, snapshot());
-        savePath_ = std::move(path);
+        auto target = nativeSavePath(path);
+        if (recoveryFile(target)) throw std::runtime_error("Choose a name outside the autosave history.");
+        saveNativeFile(target, snapshot(), target == path);
+        savePath_ = std::move(target);
     }
 
     void requestFile(DesktopAction action) {
@@ -563,28 +552,36 @@ private:
                 return;
             }
             auto selected = std::make_shared<DialogResult>(action);
-            if (!savePath_.empty()) {
-                const auto path = fs::absolute(savePath_).u8string();
-                selected->startingPath.assign(path.begin(), path.end());
-            } else if (autosaves_) {
-                if (action == DesktopAction::Load && autosaves_->recover() == AutosaveResult::Busy)
+            const bool load = action == DesktopAction::Load;
+            const auto recoveryFolder = autosaves_ ? autosaves_->directory() : fs::path{};
+            const auto legacyFolder = legacyAutosaves_ ? legacyAutosaves_->directory() : fs::path{};
+            if (load && autosaves_) {
+                if (pendingAutosave_.valid()) pendingAutosave_.get();
+                if (autosaves_->recover() == AutosaveResult::Busy)
                     throw std::runtime_error("Another AntColonySim process is updating autosaves.");
-                const auto legacy = legacyAutosaves_ ? legacyAutosaves_->directory() : fs::path{};
-                const auto directory = action == DesktopAction::Load
-                    ? initialSaveDirectory(autosaves_->directory(), legacy) : autosaves_->directory();
-                if (directory == autosaves_->directory()) fs::create_directories(directory);
-                const auto path = directory.u8string();
-                selected->startingPath.assign(path.begin(), path.end());
-                selected->startingPath += '/';
             }
+            auto directory = load ? initialSaveDirectory(recoveryFolder, legacyFolder) : recoveryFolder;
+            if (!directory.empty() && directory == recoveryFolder) {
+                std::error_code error;
+                fs::create_directories(directory, error);
+                if (error) directory.clear();
+            }
+            const auto location = !load && !savePath_.empty() ? fs::absolute(savePath_)
+                                : directory.empty() ? fs::path{} : directory / "";
+            const auto path = location.u8string();
+            selected->startingPath.assign(path.begin(), path.end());
             auto token = std::make_unique<std::shared_ptr<DialogResult>>(selected);
             dialog_ = selected;
-            static constexpr SDL_DialogFileFilter filters[]{{"DOS game saves", "ant;sim;ANT;SIM"}};
+            static constexpr SDL_DialogFileFilter loadFilters[]{
+                {"Ant colony games", "antx;colony;ant;sim;ANTX;COLONY;ANT;SIM"},
+                {"All files", "*"},
+            };
+            static constexpr SDL_DialogFileFilter saveFilter{"AntColonySim saves", "antx"};
             const auto* startingPath = selected->startingPath.empty() ? nullptr : selected->startingPath.c_str();
-            if (action == DesktopAction::Load)
-                SDL_ShowOpenFileDialog(dialogCallback, token.release(), window_.get(), filters, 1, startingPath, false);
+            if (load)
+                SDL_ShowOpenFileDialog(dialogCallback, token.release(), window_.get(), loadFilters, 2, startingPath, false);
             else
-                SDL_ShowSaveFileDialog(dialogCallback, token.release(), window_.get(), filters, 1, startingPath);
+                SDL_ShowSaveFileDialog(dialogCallback, token.release(), window_.get(), &saveFilter, 1, startingPath);
         } catch (const std::exception& error) {
             report(error.what());
         }
@@ -793,14 +790,10 @@ private:
     void update(std::chrono::milliseconds elapsed) {
         if (dialog_) return;
         if (session_) {
-            desktop_.advancePresentation(*session_, elapsed);
+            const bool animating = desktop_.advancePresentation(*session_, elapsed);
             const auto before = session_->yellow();
-            const int speed = desktop_.speedFactor();
-            const int rate = speed == 1 ? 325 : speed == 2 ? 759 : speed * 500;
-            fraction_ += elapsed.count() * rate;
-            const auto delay = std::chrono::milliseconds(fraction_ / 1000);
-            fraction_ %= 1000;
-            switch (session_->update(delay)) {
+            switch (animating ? Nest::StepResult::Idle
+                              : session_->update(desktop_.simulationElapsed(elapsed), true)) {
             case Nest::StepResult::Digging:
             case Nest::StepResult::Dug: play(SoundEffect::Dig); break;
             case Nest::StepResult::Rejected: play(SoundEffect::Reject); break;
@@ -808,9 +801,15 @@ private:
             default: break;
             }
             if (before.underground != session_->yellow().underground) audio_.travel();
+            desktop_.observe(*session_);
             if (autosaves_ && autosaveClock_.advance(elapsed)) {
                 try {
-                    static_cast<void>(autosaves_->save(snapshot()));
+                    if (pendingAutosave_.valid() && pendingAutosave_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+                        pendingAutosave_.get();
+                    if (!pendingAutosave_.valid())
+                        pendingAutosave_ = std::async(std::launch::async, [store = *autosaves_, bytes = snapshot()] {
+                            return store.save(bytes);
+                        });
                 } catch (const std::exception& error) {
                     report(error.what());
                 }

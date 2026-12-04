@@ -36,9 +36,11 @@ void verifyQueenCare(Side side, QueenCare situation) {
     const bool outside = situation == QueenCare::Outside;
     const bool local = situation == QueenCare::LocalFood || situation == QueenCare::LocalAndCargo;
     const bool loaded = situation == QueenCare::Carrying || situation == QueenCare::LocalAndCargo;
-    const bool worker = situation != QueenCare::NoWorker && situation != QueenCare::LocalFood;
+    const bool seeksFood = situation == QueenCare::NoWorker;
+    const bool worker = !seeksFood && situation != QueenCare::LocalFood;
     const bool stock = situation != QueenCare::NoFood;
     constexpr int shaft = 32;
+    constexpr GridPoint initialHead{35, 9};
     if (outside) {
         save.set("MapA", 0x60, SurfaceWorld::surfaceX(red, shaft) * SurfaceWorld::height + shaft);
         world.readDos(save);
@@ -63,7 +65,7 @@ void verifyQueenCare(Side side, QueenCare situation) {
     const std::string list = red ? "Rlist" : "Blist";
     save.set(red ? "ListIndexR" : "ListIndexB", situation == QueenCare::Lost ? 4 : worker && !outside ? 3 : 2);
     save.set(red ? "HealthR" : "HealthB", 2);
-    putActor(save, list, 0, {35, 9}, color + 0x62, 9);
+    putActor(save, list, 0, initialHead, color + 0x62, 9);
     putActor(save, list, 1, {34, 9}, color + 0x6a, 9);
     if (situation == QueenCare::CarryingBrood) {
         putActor(save, list, 2, {30, 9}, color + 0x0a, 1);
@@ -117,7 +119,8 @@ void verifyQueenCare(Side side, QueenCare situation) {
     }
     const auto &outcome = colony.census(side);
     const bool supplied = situation == QueenCare::Home || situation == QueenCare::Outside ||
-                          situation == QueenCare::Carrying || situation == QueenCare::Lost || local;
+                          situation == QueenCare::Carrying || situation == QueenCare::Lost ||
+                          seeksFood || local;
     if (supplied) {
         const unsigned fetched = situation == QueenCare::Carrying ? 0u : (situation == QueenCare::Lost ? 2u : 1u);
         require(rescueTurn && outcome.queenAlive && outcome.queenMeals == 1 && outcome.eaten == 1 &&
@@ -126,7 +129,10 @@ void verifyQueenCare(Side side, QueenCare situation) {
                     outcome.queenRationsFetched == fetched &&
                     outcome.food == 2 - static_cast<int>(fetched) + static_cast<int>(outcome.delivered),
                 "Queen delivery did not preserve physical ration custody and credit a single meal");
-        require(local || loaded || visibleLoad, "Queen provision never occupied a worker's carry slot");
+        require(local || loaded || seeksFood || visibleLoad,
+                "Queen provision never occupied a worker's carry slot");
+        require(!seeksFood || (outcome.adults() == 1 && colony.queen(side) != initialHead),
+                "A queen without a courier did not reach her own food");
         require(!outside || entered, "A surface courier fed without entering its nest");
         require(situation != QueenCare::Lost || lostCarrier,
                 "The replacement courier fixture did not lose its first loaded worker");

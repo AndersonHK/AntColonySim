@@ -11,6 +11,8 @@ namespace antcolonysim {
 class SurfaceWorld;
 class ColonySimulation;
 class DosSimSave;
+class SnapshotReader;
+class SnapshotWriter;
 
 class Nest {
   public:
@@ -45,6 +47,8 @@ class Nest {
     Nest(SurfaceWorld &surface, Start start);
     void readDos(const DosSimSave &save);
     void writeDos(DosSimSave &save) const;
+    void readSnapshot(SnapshotReader &reader);
+    void writeSnapshot(SnapshotWriter &writer) const;
     void restoreDosPlayerMarker();
     void restoreDosPlayerOrder(const DosSimSave &save);
     [[nodiscard]] std::uint8_t tile(int x, int y, Colony colony = Colony::Black) const;
@@ -208,6 +212,7 @@ class Nest {
     void relocatePlayer(Pose destination);
     void digEstablishedNest(Colony colony, int size, int entranceColumn);
     void placeQueen(Colony colony, int entranceColumn);
+    bool settleQueen(Colony colony);
     void dig(Colony colony, Position at);
     DigResult digStep(Colony colony, Position at, bool linkSurface);
     DigResult excavateWorker(Colony colony, Position at);

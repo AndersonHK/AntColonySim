@@ -2,10 +2,12 @@
 #include "../native/EventPictures.h"
 #include "../native/GameDesktop.h"
 #include "../native/GuiResources.h"
+#include "../native/LocalWorldScene.h"
 #include "../native/MenuBar.h"
 #include "../native/QuickGame.h"
 #include "../foundation/DosSimSave.h"
 
+#include <algorithm>
 #include <array>
 #include <limits>
 #include <stdexcept>
@@ -60,6 +62,13 @@ bool showsArtwork(std::span<const std::uint32_t> frame, const Palette &palette,
 void checkDesktopDialogLocations(const Resources &resources) {
     QuickGame fixture(resources, 16);
     auto save = fixture.toDos();
+    const auto initial = fixture.yellow();
+    const auto broodSlot = save.get("ListIndexB");
+    save.set("BlistX", initial.x, broodSlot);
+    save.set("BlistY", initial.y, broodSlot);
+    save.set("BlistT", 1, broodSlot);
+    save.set("BlistM", 8, broodSlot);
+    save.set("ListIndexB", broodSlot + 1);
     save.set("MeHealth", 0);
     save.set("SpidOn", 0);
     auto game = QuickGame::fromDos(resources, save);
@@ -84,9 +93,33 @@ void checkDesktopDialogLocations(const Resources &resources) {
         game->update(125ms);
     const auto plane = !deathSite.underground ? CombatPlane::Surface
         : deathSite.colony == Nest::Colony::Black ? CombatPlane::BlackNest : CombatPlane::RedNest;
+    const CombatPosition deathAt{deathSite.x, deathSite.y, plane};
     require(game->simulation().encounters().playerStarvations == 1 &&
-                game->simulation().corpseAt({deathSite.x, deathSite.y, plane}) == AntCorpse::Yellow,
+                game->simulation().rebornFromBrood() &&
+                game->simulation().corpseAt(deathAt) == AntCorpse::Yellow,
             "The centered dialog fixture did not leave a corpse at the player's starvation site");
+
+    const auto replacement = game->yellow();
+    game->showPlane(true, Nest::Colony::Black);
+    require(game->adultAt(replacement.x, replacement.y) == 0xff,
+            "The death rendering fixture did not have a replacement adult marker");
+    std::vector<LocalWorldCell> cells(Nest::width * Nest::height);
+    LocalWorldScene scene{{0, 0}, Nest::width, Nest::height, cells, {}};
+    const auto &corpseCell = cells[deathAt.y * Nest::width + deathAt.x];
+    const auto countYellow = [&] {
+        return std::ranges::count_if(cells, [](const LocalWorldCell &cell) {
+            return cell.sprite && cell.sprite->inversion == TileSprite::Inversion::None;
+        });
+    };
+    const auto originalBody = game->simulation().latestPlayerDeath()->bodyType;
+    const YellowPose dancing{{deathAt.x > 0 ? deathAt.x - 1 : deathAt.x + 1, deathAt.y, plane},
+                             deathSite.direction, originalBody, false};
+    describeLocalWorld(*game, scene, -1, -1, &dancing, false, &deathAt);
+    require(countYellow() == 1 && !corpseCell.corpse,
+            "The death dance drew both the controlled replacement or corpse and the dying pose");
+    describeLocalWorld(*game, scene, -1, -1, nullptr, false, &deathAt);
+    require(countYellow() == 0 && corpseCell.corpse,
+            "The death card exposed the replacement or hid the fallen ant");
 
     const auto palette = resources.palette();
     const auto starved = resources.picture(9154);

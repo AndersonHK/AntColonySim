@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Organisms.h"
+#include "PatchExecutor.h"
 
 #include <cstddef>
 #include <memory>
@@ -49,8 +50,7 @@ class PatchScheduler {
                                                        std::span<ScheduledPatch *const> patches);
 
   private:
-    struct Crew;
-    std::unique_ptr<Crew> crew_;
+    PatchExecutor executor_;
 };
 
 } // namespace antcolonysim

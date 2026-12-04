@@ -10,9 +10,9 @@ The save codec exposes the named fields its callers use and preserves the rest o
 
 Source review also checked the candidate for assembly listings and long duplicate fragments against the pinned reference. The token comparison included a pass with identifiers normalized, followed by file-level review of behavior, data and development history. A restructured translation can escape a text match, so each component needs its own provenance decision.
 
-## Documentation screenshot
+## Documentation screenshots
 
-The README's Full Game screenshot is a player-supplied documentation image. It depicts original game artwork and is outside the MIT grant and the Windows package inventory. Its public redistribution needs separate review. EA's fan-content policy distinguishes fan sites from game revivals and fan games. [EA content policy](https://help.ea.com/en/articles/security-and-rules/ea-content-policy/)
+The Full Game and Strategic Yard screenshots in the README were supplied by the player for publication in the project documentation. They depict original game artwork and are outside the MIT grant and the Windows package inventory. EA's fan-content policy distinguishes fan sites from game revivals and fan games. [EA content policy](https://help.ea.com/en/articles/security-and-rules/ea-content-policy/)
 
 ## Application icon
 

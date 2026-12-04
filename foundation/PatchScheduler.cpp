@@ -1,10 +1,7 @@
 #include "PatchScheduler.h"
 
 #include <algorithm>
-#include <condition_variable>
-#include <exception>
 #include <iterator>
-#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -12,65 +9,10 @@
 
 namespace antcolonysim {
 
-struct PatchScheduler::Crew {
-    using Job = std::function<void(std::size_t)>;
-
-    explicit Crew(std::size_t size) {
-        threads.reserve(size);
-        for (std::size_t i = 0; i < size; ++i)
-            threads.emplace_back([this](std::stop_token stop) { work(stop); });
-    }
-
-    void run(std::size_t size, const Job &job) {
-        std::unique_lock lock(mutex);
-        operation = &job;
-        next = 0;
-        count = unfinished = size;
-        failure = {};
-        ready.notify_all();
-        done.wait(lock, [this] { return unfinished == 0; });
-        operation = nullptr;
-        if (failure)
-            std::rethrow_exception(failure);
-    }
-
-  private:
-    void work(std::stop_token stop) {
-        std::unique_lock lock(mutex);
-        while (ready.wait(lock, stop, [this] { return next < count; })) {
-            const auto index = next++;
-            const auto *job = operation;
-            lock.unlock();
-            std::exception_ptr error;
-            try {
-                (*job)(index);
-            } catch (...) {
-                error = std::current_exception();
-            }
-            lock.lock();
-            if (error && !failure)
-                failure = error;
-            if (--unfinished == 0)
-                done.notify_one();
-        }
-    }
-
-    std::mutex mutex;
-    std::condition_variable_any ready;
-    std::condition_variable done;
-    const Job *operation{};
-    std::size_t next{}, count{}, unfinished{};
-    std::exception_ptr failure;
-    std::vector<std::jthread> threads;
-};
-
-PatchScheduler::PatchScheduler(std::size_t workers) {
+PatchScheduler::PatchScheduler(std::size_t workers)
+    : executor_(std::min<std::size_t>(workers, std::max(1u, std::thread::hardware_concurrency()))) {
     if (!workers)
         throw std::invalid_argument("A patch scheduler needs at least one worker");
-    const auto bound = std::max(1u, std::thread::hardware_concurrency());
-    const auto count = std::min(workers, static_cast<std::size_t>(bound));
-    if (count > 1)
-        crew_ = std::make_unique<Crew>(count);
 }
 
 PatchScheduler::~PatchScheduler() = default;
@@ -92,11 +34,7 @@ std::vector<TransferDecision> PatchScheduler::advance(std::uint64_t tick,
         PatchTurn turn{tick};
         ordered[index]->advance(turn, outboxes[index]);
     };
-    if (crew_ && ordered.size() > 1)
-        crew_->run(ordered.size(), advancePatch);
-    else
-        for (std::size_t i = 0; i < ordered.size(); ++i)
-            advancePatch(i);
+    executor_.run(ordered.size(), advancePatch);
 
     std::vector<PatchTransfer> moves;
     for (std::size_t i = 0; i < outboxes.size(); ++i) {

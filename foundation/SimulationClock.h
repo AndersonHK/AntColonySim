@@ -5,9 +5,17 @@
 
 namespace antcolonysim {
 
+class SnapshotReader;
+class SnapshotWriter;
+
 class SimulationClock {
   public:
-    void admit(std::chrono::milliseconds delta) noexcept { pending_ += delta; }
+    void readSnapshot(SnapshotReader &reader);
+    void writeSnapshot(SnapshotWriter &writer) const;
+    void admit(std::chrono::milliseconds delta) noexcept {
+        if (delta > std::chrono::milliseconds::zero())
+            pending_ += delta;
+    }
     [[nodiscard]] bool ready() const noexcept { return pending_ >= interval; }
     [[nodiscard]] std::uint64_t turns() const noexcept { return turns_; }
 

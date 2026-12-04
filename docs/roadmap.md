@@ -6,7 +6,7 @@
 
 Surface gathering remains an open experiment. First trace a worker through a repeated circuit and record its heading, legal steps, and local food and home scent at each choice. If the loop occurs on flat or weak scent, try retaining the current heading more often. Compare repeated laps, first discovery and successful deliveries on an established trail against 0.1.7.
 
-**0.2 — Parallel yard simulation and versioned saves.** Keep every patch alive as a real simulated patch and advance patches in parallel. Exchange migrants and other cross-patch events in a deterministic order at tick boundaries. Verify that changing thread scheduling produces the same yard state. The native save stores all patches and can resume a game while the player is elsewhere. Loading a DOS save converts its representable state into the new model; DOS cannot load a 0.2+ native save.
+**0.2 candidate — Parallel yard simulation and versioned saves.** Full Game advances all 192 patches and settles founders at turn boundaries. The native save stores the yard and each patch. DOS import generates missing patches once from their saved seed and population. Compare worker counts, save/load continuation, and viewed and offscreen play using the [headless replays](headless-replay.md) and [yard benchmarks](benchmarking.md).
 
 **0.3 — Player symmetry and multiplayer (proposed).** Give red the same colony controls and simulation rules as black, with AI issuing commands through the player interface. Start multiplayer validation with two local game instances: one hosts a saved yard, the other joins through a lobby, and each controls a colony. Compare both views of the world after orders and after saving and resuming the session.
 

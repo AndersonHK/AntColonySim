@@ -6,6 +6,7 @@
 #include "GameDesktop.h"
 #include "GuiResources.h"
 #include "LocalTables.h"
+#include "NativeSnapshot.h"
 #include "Resources.h"
 #include "Tiles.h"
 #include <algorithm>
@@ -593,12 +594,15 @@ void checkFounderCapture(const Resources &resources) {
                 lost.get("IsGameOver") && !lost.get("MeNestStarted"),
             "The save represented a captured founder as a live queen");
     desktop.observe(*game);
-    for (int i = 0; i < 4 && desktop.eventPictureActive(); ++i)
-        require(desktop.advancePresentation(12s), "Loss presentation did not advance");
+    require(desktop.advancePresentation(*game, 12s) && desktop.advancePresentation(*game, 12s) &&
+                desktop.eventPictureActive(),
+            "The loss presentation did not reach its held cause card");
+    require(desktop.key(*game, 13) && !desktop.eventPictureActive() && !desktop.takeEvent(),
+            "Dismissing the cause card skipped the Full Game result");
     const auto finalTurn = game->turns();
     game->update(10s);
     require(game->turns() == finalTurn && !desktop.eventPictureActive() &&
-                desktop.advancePresentation(100ms) && !desktop.takeEvent() &&
+                desktop.advancePresentation(*game, 100ms) && !desktop.takeEvent() &&
                 desktop.key(*game, 13),
             "Full Game loss resumed simulation or skipped its result");
     const auto next = desktop.takeEvent();
@@ -705,19 +709,36 @@ void checkCampaign(const Resources &resources) {
                 visibleBreeders(*restoredFailure, false) == visibleBreeders(noFounder, false),
             "The unsuccessful flight lost its saved surface and storage state");
 
-    const auto successfulFlight = blackFlightFixture(resources, 3, true);
+    const auto successfulFlight = blackFlightFixture(resources, 11, true);
     observeFlight(*successfulFlight, true);
+    const auto origin = successfulFlight->yard().current();
+    const auto founders = successfulFlight->yard().foundersAt(origin, false);
+    require(!founders.empty() && founders.front().sequence && founders.front().sourceActor &&
+                founders.front().reserve > 0 && founders.front().reserve < Nourishment::maximumReserve,
+            "The completed flight lost its departing breeder identity or reserve");
+    const auto resumedFlight = QuickGame::fromNative(resources, successfulFlight->toNative());
+    require(std::ranges::equal(founders, resumedFlight->yard().foundersAt(origin, false)),
+            "A native save lost the airborne founders' identities or nourishment");
     const auto savedFlight = persistScenarioSave(successfulFlight->toDos());
-    const auto resumedFlight = QuickGame::fromDos(resources, savedFlight);
+    const auto dosFlight = QuickGame::fromDos(resources, savedFlight);
+    require(dosFlight->yard().queens() == founders.size() &&
+                dosFlight->yard().flightSize() == successfulFlight->yard().flightSize() &&
+                dosFlight->yard().foundersAt(origin, false).front() == YardFounder{1},
+            "DOS import did not give its aggregate reserve deterministic founder defaults");
     auto &game = *resumedFlight;
-    require(game.yard().queens() == successfulFlight->yard().queens() &&
-                game.yard().flightSize() == successfulFlight->yard().flightSize(),
-            "Full Game lost the available founder or swarm when loading before placement");
     game.setAllocation(true, {0, 0, 100});
     const auto stored = game.yard().queens();
     require(!game.yard().automatic() && !game.placeQueen(7, 4) && game.placeQueen(8, 8) &&
                 game.yard().queens() + 1 == stored && !game.placeQueen(8, 8),
             "Full Game queen placement did not enforce range and ownership");
+    const auto reserve = std::min(Nourishment::maximumReserve,
+                                  static_cast<unsigned>(founders.front().reserve) + founders.front().carriedFood);
+    require(game.simulationAt(8, 8).census(Side::Black).queenReserve == reserve,
+            "The settled queen did not receive the emigrant's reserve and carried food");
+    require(!game.transferPatch(8, 8) && game.yard().current() == origin,
+            "A new colony without any brood or mobile ants accepted transfer");
+    until(game, 512, [&] { return game.simulationAt(8, 8).census(Side::Black).eggs > 0; },
+          "The emigrant queen did not lay brood for transfer");
     require(game.transferPatch(8, 8) && game.yard().current() == GridPoint{8, 8} &&
                 game.simulation().census(Side::Black).queenAlive &&
                 game.simulation().allocation(true) == ColonySimulation::Weights{0, 0, 100},
@@ -735,7 +756,7 @@ void checkCampaign(const Resources &resources) {
     yard.storeQueens(2);
     require(!yard.placeQueen(7, 8) && yard.placeQueen(8, 8), "Three-patch placement radius failed");
     yard.transfer(8, 8);
-    require(!yard.queens(), "Unused queens survived a transfer");
+    require(!yard.queens(), "The new patch inherited another colony's queen reserve");
     for (int x : {5, 2}) {
         yard.storeQueens(1);
         require(yard.placeQueen(x, 8), "Campaign expansion rejected");
@@ -985,12 +1006,16 @@ void checkRedFlight(const Resources &resources) {
                 exposed.flightSize() == 7,
             "The bird did not debit occupied swarms and stored queens of both sides");
     exposed.transfer(8, 8);
-    require(!exposed.hasSwarm() && exposed.redSwarmTurns() == YardCampaign::matingTurns,
-            "Transfer did not clear airborne ants while retaining the recruitment timer");
+    require(!exposed.hasSwarm() && !exposed.redSwarmTurns(),
+            "The destination inherited its source's swarm or recruitment timer");
+    exposed.transfer(YardCampaign::startingPatch.x, YardCampaign::startingPatch.y);
+    require(exposed.redQueens() == 1 && exposed.redFlightSize() == 7 && exposed.queens() == 7 &&
+                exposed.redSwarmTurns() == YardCampaign::matingTurns,
+            "Returning to the flight origin lost its swarm or recruitment timer");
 }
 
 void checkNaturalRedExpansion(const Resources &resources) {
-    for (const auto seed : {std::uint16_t{32}, std::uint16_t{7}}) {
+    for (const auto seed : {std::uint16_t{2}, std::uint16_t{7}}) {
         QuickGame game(resources, seed, GameMode::Full);
         foundColony(game);
         const auto origin = game.yard().current();
@@ -1021,25 +1046,15 @@ void checkNaturalRedExpansion(const Resources &resources) {
                 "A naturally raised red pair did not depart and establish a second colony");
         require(std::max(std::abs(second->x - origin.x), std::abs(second->y - origin.y)) <= 4,
                 "A red founder landed beyond its source patch's flight range");
-        const int publishedPopulation = game.yard().patch(second->x, second->y).red;
-        const auto settled = [&] {
-            const auto &yard = game.yard();
-            return !yard.redSwarmTurns() && !yard.redFlightSize() && !yard.redQueens() &&
-                   yard.patch(second->x, second->y).red > publishedPopulation;
-        };
-        // A late pair can take two further 32-turn yard updates to leave the swarm count.
-        const unsigned settlingTurns = YardCampaign::matingTurns + 2 * 32;
-        for (unsigned turn = 0; turn < settlingTurns && !settled(); ++turn)
+        const auto &landing = game.simulationAt(second->x, second->y);
+        require(landing.census(Side::Red).queenAlive && landing.census(Side::Red).adults() == 1 &&
+                    !landing.census(Side::Red).eggs,
+                "A founder did not create a live resident queen at the tick boundary");
+        for (unsigned turn = 0; turn < 768 && !landing.census(Side::Red).hatched; ++turn)
             game.update(125ms);
-        if (!settled()) {
-            const auto &yard = game.yard();
-            throw std::runtime_error("Seed " + std::to_string(seed) + " red expansion ended with " +
-                                     std::to_string(yard.redSwarmTurns()) + " recruitment turns, " +
-                                     std::to_string(yard.redFlightSize()) + " airborne breeders, " +
-                                     std::to_string(yard.redQueens()) + " stored founders, and patch population " +
-                                     std::to_string(yard.patch(second->x, second->y).red) + " (started at " +
-                                     std::to_string(publishedPopulation) + ")");
-        }
+        require(landing.census(Side::Red).hatched && landing.census(Side::Red).adults() > 1 &&
+                    game.yard().patch(second->x, second->y).red == landing.census(Side::Red).adults(),
+                "The offscreen queen did not raise brood or publish the resulting adult census");
     }
 }
 
@@ -1152,7 +1167,7 @@ void checkGeneratedStartingShafts(const Resources &resources) {
 }
 
 void checkDosTransferredMaps(const Resources &resources) {
-    const auto verify = [&](GridPoint destination, int blackAdults, int redAdults, bool indoor) {
+    const auto verify = [&](GridPoint destination, bool indoor) {
         QuickGame source(resources, 18727, GameMode::Full);
         auto input = source.toDos();
         const auto home = source.yard().current();
@@ -1160,9 +1175,21 @@ void checkDosTransferredMaps(const Resources &resources) {
         const auto index = destination.x * YardCampaign::height + destination.y;
         input.set("YMapPopB", 48, index);
         input.set("YMapPopR", 32, index);
+        input.set("YMapPopB", 1, 8 * YardCampaign::height + 8);
+        input.set("YMapPopR", 1, 8 * YardCampaign::height + 9);
         input.set("YMapSeeds", 14161, destination.y * YardCampaign::width + destination.x);
         const auto transfer = [&] {
             auto game = QuickGame::fromDos(resources, input);
+            for (std::size_t i = 0; i < YardCampaign::patchCount; ++i) {
+                const auto at = YardCampaign::position(i);
+                if (at == home)
+                    continue;
+                const auto &patch = game->simulationAt(at.x, at.y);
+                const auto wire = static_cast<std::size_t>(at.x * YardCampaign::height + at.y);
+                require(patch.census(Side::Black).adults() == input.get("YMapPopB", wire) &&
+                            patch.census(Side::Red).adults() == input.get("YMapPopR", wire),
+                        "An imported live patch changed its recorded black or red census");
+            }
             require(game->transferPatch(destination.x, destination.y), "DOS transfer fixture rejected");
             return game;
         };
@@ -1189,12 +1216,12 @@ void checkDosTransferredMaps(const Resources &resources) {
             require(std::ranges::equal(actual.record(record), regenerated.record(record)),
                     "Repeating a transfer changed its generated maps or entrance links");
         }
-        require(actual.get("BpopT") == blackAdults && actual.get("RpopT") == redAdults &&
+        require(actual.get("BpopT") == 48 && actual.get("RpopT") == 32 &&
                     (indoor || actual.get("FoodA") > 0) && actual.get("MeType") == 0x10,
                 "Transfer lost its expected populations, outdoor food, or player caste");
     };
-    verify({10, 8}, 58, 35, false);
-    verify({0, 0}, 31, 17, true);
+    verify({10, 8}, false);
+    verify({0, 0}, true);
 
     QuickGame source(resources, 18727, GameMode::Full);
     auto boundary = source.toDos();
@@ -1211,6 +1238,117 @@ void checkDosTransferredMaps(const Resources &resources) {
         require(game->yard().current() == GridPoint{2, y} && game->houseTerrain() == isRoom,
                 "DOS restore lost the terrain bank at the room catalog boundary");
     }
+}
+
+void checkTransferCargo(const Resources &resources) {
+    QuickGame initial(resources, 13, GameMode::Full);
+    foundColony(initial);
+    auto saved = initial.toDos();
+    const auto home = initial.yard().current();
+    constexpr GridPoint away{8, 8};
+    constexpr GridPoint queenOnly{9, 8};
+    initial.showPlane(false, Side::Black);
+    std::optional<GridPoint> landing;
+    for (int y = 4; y < SurfaceWorld::height && !landing; ++y) {
+        for (int x = 0; x < SurfaceWorld::nestColumns && !landing; ++x) {
+            if (initial.groundAt(x, y) < 0x10 && !initial.lifeAt(x, y))
+                landing = GridPoint{x, y};
+        }
+    }
+    require(landing.has_value(), "The cargo transfer fixture lacked a free surface cell");
+    saved.set("MePlane", 1);
+    saved.set("MapPlane", 1);
+    saved.set("MeLocX", landing->x);
+    saved.set("MeLocY", landing->y);
+    saved.set("MeType", 0x18);
+    saved.set("MeHealth", 63);
+    for (auto &type : saved.record("AlistT"))
+        if (type < 0x80)
+            type = 0;
+    for (auto &type : saved.record("BlistT"))
+        if (type < 0x60)
+            type = 0;
+    saved.set("YMapPopB", 2, away.x * YardCampaign::height + away.y);
+    saved.set("YMapPopB", 1, queenOnly.x * YardCampaign::height + queenOnly.y);
+    auto game = QuickGame::fromDos(resources, saved);
+    const auto departing = game->yellow();
+    const auto &source = game->simulationAt(home.x, home.y);
+    const auto &destination = game->simulationAt(away.x, away.y);
+    const auto &empty = game->simulationAt(queenOnly.x, queenOnly.y);
+    require(departing.carryingFood && source.census(Side::Black).adults() == 1 &&
+                source.census(Side::Black).eggs == 0 && destination.census(Side::Black).workers == 1 &&
+                destination.census(Side::Black).eggs == 0 && empty.census(Side::Black).adults() == 1,
+            "The transfer fixture did not isolate the reserved bodies");
+    const auto before = game->actionCount();
+    require(!game->transferPatch(queenOnly.x, queenOnly.y) && game->yard().current() == home &&
+                game->actionCount() == before && game->adultAt(landing->x, landing->y) == 0xff,
+            "A queen-only transfer changed the source without an available body");
+    const auto beforeDeparting = game->toNative();
+    require(game->transferPatch(away.x, away.y) && !game->yellow().carryingFood &&
+                !source.playerAlive() && source.census(Side::Black).workers == 1 &&
+                destination.playerAlive() && destination.census(Side::Black).workers == 0 &&
+                destination.census(Side::Black).hatched == 0,
+            "Transfer did not release the original worker and possess the existing destination worker");
+
+    const auto clean = game->toNative();
+    const auto archive = NativeSnapshot::read(clean);
+    auto sections = std::vector<NativeSnapshot::Section>(archive.patches().begin(), archive.patches().end());
+    auto &homeSection = sections.at(YardCampaign::index(home.x, home.y));
+    auto oldHome = std::vector<std::uint8_t>(homeSection.bytes.begin(), homeSection.bytes.end());
+    // The surface life grid follows the surface terrain grid in a native patch.
+    const auto bodyCell = (SurfaceWorld::width + landing->x) * SurfaceWorld::height + landing->y;
+    require(oldHome.at(bodyCell) == 0x18 + departing.direction,
+            "The offscreen worker did not replace the yellow surface marker with its food pose");
+    oldHome[bodyCell] = 0xff;
+    homeSection.bytes = oldHome;
+    game = QuickGame::fromNative(resources, NativeSnapshot::write(archive.yard(), sections));
+    require(game->toNative() == clean, "Restoring a stale yellow marker did not restore its black occupant");
+
+    const auto oldControl = NativeSnapshot::read(beforeDeparting);
+    homeSection.bytes = oldControl.patches()[homeSection.index].bytes;
+    auto oldRules = NativeSnapshot::write(archive.yard(), sections);
+    constexpr std::size_t rulesOffset = 10;
+    oldRules.at(rulesOffset) = 1;
+    oldRules.at(rulesOffset + 1) = 0;
+    require(NativeSnapshot::read(oldRules).storedRules() == 1,
+            "The offscreen body fixture did not load with the earlier rules version");
+    game = QuickGame::fromNative(resources, oldRules);
+    const auto migrated = game->toNative();
+    require(NativeSnapshot::read(migrated).storedRules() == NativeSnapshot::rulesVersion &&
+                migrated == clean,
+            "An offscreen legacy yellow body did not become an autonomous black ant under the current rules");
+    require(game->transferPatch(home.x, home.y), "Returning to a cargo carrier failed");
+    const auto ant = game->yellow();
+    require(!ant.underground && GridPoint{ant.x, ant.y} == *landing && ant.carryingFood &&
+                game->yellowHealth() == 63 * Nourishment::unitsPerPoint &&
+                game->lifeAt(ant.x, ant.y) == 0xff,
+            "Control transfer changed the worker's surface pose, health, cargo or occupancy");
+
+    initial.showPlane(true, Side::Black);
+    std::optional<GridPoint> eggSite;
+    for (int y = 2; y < Nest::height && !eggSite; ++y)
+        for (int x = 0; x < Nest::width && !eggSite; ++x)
+            if (initial.groundAt(x, y) < 0x20 && !initial.lifeAt(x, y))
+                eggSite = GridPoint{x, y};
+    require(eggSite.has_value(), "The egg transfer fixture lacked an open tunnel tile");
+    const auto eggRecord = saved.get("ListIndexB");
+    saved.set("BlistX", eggSite->x, eggRecord);
+    saved.set("BlistY", eggSite->y, eggRecord);
+    saved.set("BlistT", 3, eggRecord);
+    saved.set("BlistM", 8, eggRecord);
+    saved.set("BlistS", 0, eggRecord);
+    saved.set("ListIndexB", eggRecord + 1);
+    game = QuickGame::fromDos(resources, saved);
+    require(game->transferPatch(away.x, away.y), "The egg fixture could not leave its home patch");
+    const auto &homeBrood = game->simulationAt(home.x, home.y).census(Side::Black);
+    require(homeBrood.eggs == 1 && homeBrood.workers == 1 && homeBrood.hatched == 0,
+            "The home patch did not have both an egg and a replacement ant");
+    require(game->transferPatch(home.x, home.y), "Transfer with both a replacement egg and ant failed");
+    const auto hatched = game->yellow();
+    require(hatched.underground && GridPoint{hatched.x, hatched.y} == *eggSite && !hatched.carryingFood &&
+                game->adultAt(eggSite->x, eggSite->y) == 0xff && homeBrood.eggs == 0 &&
+                homeBrood.hatched == 1 && homeBrood.workers == 1,
+            "Transfer did not hatch the egg before selecting the existing worker");
 }
 
 void checkYardHistory() {
@@ -1505,6 +1643,7 @@ void checkScenarios(const antcolonysim::Resources &resources) {
     checkAutomaticQueens();
     checkAutomaticMating(resources);
     checkDosTransferredMaps(resources);
+    checkTransferCargo(resources);
     checkRedFlight(resources);
     checkNaturalRedExpansion(resources);
     checkRedLandingRules();

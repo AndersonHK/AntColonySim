@@ -264,11 +264,7 @@ void checkFilename(const fs::path &path) {
     if (!path.has_filename() || path.native().find(Character{}) != fs::path::string_type::npos ||
         path.filename().native().find(static_cast<Character>(':' )) != fs::path::string_type::npos)
         throw std::invalid_argument("Choose a regular DOS save file.");
-    auto extension = path.extension().u8string();
-    for (auto& letter : extension) {
-        if (letter >= u8'A' && letter <= u8'Z') letter = static_cast<char8_t>(letter - u8'A' + u8'a');
-    }
-    if (extension != u8".ant" && extension != u8".sim")
+    if (!isDosSavePath(path))
         throw std::invalid_argument("Choose a DOS .ANT save or its .SIM filename alias.");
 }
 
@@ -315,37 +311,15 @@ void checkSafetyFields(const DosSimSave &save) {
     }
 }
 
-class PendingSave {
-  public:
-    PendingSave(const fs::path &directory, std::span<const std::uint8_t> bytes) {
-        static std::atomic<std::uint64_t> sequence{};
-        for (int attempt = 0; attempt < 16; ++attempt) {
-            path_ = directory / (".dos-save-" + std::to_string(storage::processId()) + "-" +
-                                 std::to_string(sequence.fetch_add(1, std::memory_order_relaxed)) + ".tmp");
-            if (storage::create(path_, bytes)) return;
-        }
-        throw std::runtime_error("Could not reserve a temporary DOS save name.");
-    }
-
-    ~PendingSave() {
-        if (!path_.empty()) {
-            try {
-                storage::remove(path_);
-            } catch (...) {
-            }
-        }
-    }
-
-    void publish(const fs::path &destination, bool replace) {
-        if (!storage::publish(path_, destination, replace))
-            throw std::runtime_error("The DOS save destination was created during the write.");
-        path_.clear();
-    }
-
-  private:
-    fs::path path_;
-};
 } // namespace
+
+bool isDosSavePath(const std::filesystem::path &path) {
+    auto extension = path.extension().u8string();
+    for (auto &letter : extension) {
+        if (letter >= u8'A' && letter <= u8'Z') letter = static_cast<char8_t>(letter - u8'A' + u8'a');
+    }
+    return extension == u8".ant" || extension == u8".sim";
+}
 
 DosSimSave::DosSimSave() {
     set("CurGameType", 1); // Quick Game
@@ -374,6 +348,14 @@ DosSimSave::DosSimSave() {
         for (std::size_t x = 0; x < 64; ++x)
             map[x * 64] = 0xff;
     }
+}
+
+DosSimSave DosSimSave::fromBytes(std::span<const std::uint8_t> bytes) {
+    checkLength(bytes.size());
+    DosSimSave save;
+    std::ranges::copy(bytes, save.bytes_.begin());
+    checkSafetyFields(save);
+    return save;
 }
 
 const DosSimRecord &DosSimSave::descriptor(std::string_view name) {
@@ -445,8 +427,8 @@ void saveDosSimSave(const fs::path &path, const DosSimSave &save) {
         static_cast<void>(storage::read(destination, {}, &length));
         checkLength(length);
     }
-    PendingSave pending(destination.parent_path(), save.bytes());
-    pending.publish(destination, kind == storage::PathKind::File);
+    storage::writeAtomic(destination, save.bytes(), kind == storage::PathKind::File);
 }
+
 
 } // namespace antcolonysim

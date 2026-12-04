@@ -1,4 +1,6 @@
 #include "Autosave.h"
+#include "NativeSnapshot.h"
+#include "SnapshotFiles.h"
 #include "DosSimSave.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -124,8 +126,8 @@ void verifyScheduler() {
 
 void verifyRotation() {
     TestDirectory temp;
-    const AutosaveStore store(temp.path);
-    const AutosaveStore second(temp.path);
+    const AutosaveStore store(temp.path, AutosaveFormat::Dos);
+    const AutosaveStore second(temp.path, AutosaveFormat::Dos);
     const AutosaveStore absent(temp.path / L"absent");
     require(absent.recover() == AutosaveResult::Saved && !fs::exists(absent.directory()),
             "Opening recovery created a directory without autosaves");
@@ -191,7 +193,7 @@ void verifyRotation() {
 
 void verifyInterruptedRotation() {
     TestDirectory temp;
-    const AutosaveStore store(temp.path);
+    const AutosaveStore store(temp.path, AutosaveFormat::Dos);
     for (const auto seed : {std::uint16_t{10}, std::uint16_t{11}, std::uint16_t{12}})
         require(store.save(fixture(seed)) == AutosaveResult::Saved,
                 "Could not seed the crash fixture");
@@ -220,7 +222,7 @@ void verifyInterruptedRotation() {
         require(loadDosSimSave(stage / L"before-older.ant") == fixture(11),
                 "Blocked recovery discarded the prior valid oldest snapshot");
     }
-    const AutosaveStore reopened(temp.path);
+    const AutosaveStore reopened(temp.path, AutosaveFormat::Dos);
     require(reopened.recover() == AutosaveResult::Saved, "Pending rotation did not recover");
     assertSlots(reopened, 14, 13, 12);
     require(fs::is_empty(stage) && reopened.recover() == AutosaveResult::Saved,
@@ -233,5 +235,12 @@ void verifyInterruptedRotation() {
 void checkAutosave() {
     verifyScheduler();
     verifyRotation();
+    TestDirectory temp;
+    const AutosaveStore native(temp.path);
+    const std::array<std::uint8_t, 1> marker{7};
+    const std::array sections{NativeSnapshot::Section{0, marker}};
+    const auto snapshot = NativeSnapshot::write(marker, sections);
+    require(native.save(snapshot) == AutosaveResult::Saved && native.save(snapshot) == AutosaveResult::Saved &&
+                loadNativeFile(native.path(Generation::Old)) == snapshot, "Native autosave rotation lost a snapshot");
     verifyInterruptedRotation();
 }

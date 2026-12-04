@@ -63,7 +63,10 @@ bool ColonySimulation::defeatByHazard(HazardCause cause) {
         return false;
     const auto ant = nest_.yellow();
     const auto at = position({ant.x, ant.y}, ant.underground, ant.colony);
-    defeatPlayer();
+    const auto deathCause = cause == HazardCause::Flood ? PlayerDeathCause::Flood
+                          : cause == HazardCause::Foot  ? PlayerDeathCause::Foot
+                                                       : PlayerDeathCause::Mower;
+    defeatPlayer(deathCause, at);
     releaseFight(playerId_);
     ++colonies_[index(Side::Black)].census.casualties;
     ++encounters_.hazardPlayerDeaths;

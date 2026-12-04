@@ -1,5 +1,7 @@
 #include "UserDirectories.h"
 #include "SaveFiles.h"
+#include "../foundation/DosSimSave.h"
+#include "../foundation/SnapshotFiles.h"
 
 #include <algorithm>
 #include <array>
@@ -36,17 +38,11 @@ fs::path rememberedLocation(const fs::path &settings) {
 
 bool hasSaves(const fs::path &directory) {
     if (directory.empty()) return false;
-    const fs::path ant = ".ant", sim = ".sim";
     std::error_code error;
     for (fs::directory_iterator it(directory, error), end; !error && it != end;
          it.increment(error)) {
-        auto extension = it->path().extension().native();
-        for (auto &letter : extension) {
-            if (letter >= 'A' && letter <= 'Z')
-                letter = static_cast<fs::path::value_type>(letter + 'a' - 'A');
-        }
         std::error_code status;
-        if ((extension == ant.native() || extension == sim.native()) && it->is_regular_file(status))
+        if ((isNativeSavePath(it->path()) || isDosSavePath(it->path())) && it->is_regular_file(status))
             return true;
     }
     return false;
@@ -115,7 +111,11 @@ fs::path preferUserFile(const fs::path &current, const fs::path &legacy) {
 }
 
 fs::path initialSaveDirectory(const fs::path &current, const fs::path &legacy) {
-    return !legacy.empty() && !hasSaves(current) && hasSaves(legacy) ? legacy : current;
+    if (legacy.empty() || hasSaves(current)) return current;
+    if (hasSaves(legacy)) return legacy;
+    std::error_code error;
+    if (!fs::is_directory(current, error) && fs::is_directory(legacy, error)) return legacy;
+    return current;
 }
 
 } // namespace antcolonysim

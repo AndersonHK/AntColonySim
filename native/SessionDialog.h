@@ -12,7 +12,7 @@ namespace antcolonysim {
 [[nodiscard]] std::optional<std::filesystem::path>
 chooseSessionPath(HWND owner, bool save, const std::filesystem::path &initial = {},
                   const std::filesystem::path &recoveryFolder = {},
-                  const std::filesystem::path &legacyProfileFolder = {});
+                  const std::filesystem::path &legacySaveFolder = {});
 
 // With an active session, revalidate the existing data directory without swapping its resources.
 [[nodiscard]] std::optional<std::filesystem::path>

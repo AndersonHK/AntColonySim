@@ -8,6 +8,9 @@
 
 namespace antcolonysim {
 
+class SnapshotReader;
+class SnapshotWriter;
+
 struct GridPoint {
     int x;
     int y;
@@ -35,6 +38,8 @@ inline constexpr std::array clockwiseDirections{
 class DistanceField {
   public:
     explicit DistanceField(int width, int height);
+    void writeSnapshot(SnapshotWriter &writer) const;
+    void readSnapshot(SnapshotReader &reader);
 
     // Each nonzero row-major cell is passable. Diagonal steps have unit cost,
     // like cardinal steps. Targets outside the grid or on blocked cells are ignored.

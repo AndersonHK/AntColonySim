@@ -6,6 +6,9 @@
 
 namespace antcolonysim {
 
+class SnapshotReader;
+class SnapshotWriter;
+
 // Owns an actor's nourishment and carry slot. A turn with movement spends
 // both the basal cost and the successful step cost.
 class Nourishment {
@@ -23,6 +26,8 @@ class Nourishment {
     static constexpr unsigned donorReserve = 10;
 
     explicit Nourishment(unsigned initial = maximumHealth);
+    void writeSnapshot(SnapshotWriter &writer) const;
+    void readSnapshot(SnapshotReader &reader);
 
     [[nodiscard]] std::uint16_t health() const noexcept { return health_; }
     [[nodiscard]] bool alive() const noexcept { return health_ != 0; }

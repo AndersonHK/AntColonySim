@@ -22,6 +22,7 @@ class DosSimSave {
     static constexpr std::size_t wireSize = 48'386;
 
     DosSimSave();
+    [[nodiscard]] static DosSimSave fromBytes(std::span<const std::uint8_t> bytes);
     // Named views cover the fields used by the native DOS save adapters.
     [[nodiscard]] static const DosSimRecord &descriptor(std::string_view name);
     [[nodiscard]] std::span<std::uint8_t> record(std::string_view name);
@@ -42,6 +43,7 @@ class DosSimSave {
     friend DosSimSave loadDosSimSave(const std::filesystem::path &path);
 };
 
+[[nodiscard]] bool isDosSavePath(const std::filesystem::path &path);
 [[nodiscard]] DosSimSave loadDosSimSave(const std::filesystem::path &path);
 void saveDosSimSave(const std::filesystem::path &path, const DosSimSave &save);
 

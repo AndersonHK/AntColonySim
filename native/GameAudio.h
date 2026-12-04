@@ -24,8 +24,14 @@ class GameAudio {
     const PcmPlayer &player() const noexcept { return player_; }
     [[nodiscard]] std::uint64_t digEvents() const noexcept { return digEvents_; }
     [[nodiscard]] std::uint64_t digStarts() const { return queue_ ? queue_->digStarts() : 0; }
+    [[nodiscard]] std::uint64_t mixedFrames() const { return queue_ ? queue_->mixedFrames() : 0; }
     [[nodiscard]] bool waitIdle(std::chrono::milliseconds timeout) {
-        return !queue_ || queue_->waitIdle(timeout);
+        if (!queue_)
+            return true;
+        if (!queue_->waitIdle(timeout))
+            return false;
+        queue_->rethrowFailure();
+        return true;
     }
 
   private:
